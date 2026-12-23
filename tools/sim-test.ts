@@ -84,5 +84,5 @@ console.log('PASS stealth SHA-256 commit-reveal verified');
   assert.equal(alice.astral, 15);
   assert.equal(sim.planets[homeId].ships, 45); // 30 + 15 Vanguard drop
   assert.ok(sim.spendAstralBoost('GALICE', homeId) !== null, 'Insufficient $ASTRAL should fail');
-  console.log('PASS SEP-41 $ASTRAL token & CAP-0084 shard verified');
+  console.log('PASS On-chain $ASTRAL currency & commander shard verified');
 }

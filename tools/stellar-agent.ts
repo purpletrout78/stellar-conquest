@@ -3,7 +3,7 @@
  *
  * Reads the live persistent galaxy & a commander's On-Chain AdmiralDoctrine from Soroban Testnet,
  * evaluates all 4 contract-enforced postures (`Defensive`, `Expansionist`, `Relic Hunter`,
- * `Stealth Raider`), and submits real `execute_doctrine_order` transactions strictly inside
+ * `Aggressive Raider`), and submits real `execute_doctrine_order` transactions strictly inside
  * on-chain spending & destination caps.
  *
  * Usage:
@@ -34,7 +34,7 @@ const CONTRACT_ID =
 const DEMO_MODE = process.argv.includes('--demo');
 const WATCH_MODE = process.argv.includes('--watch');
 const POLL_MS = 12_000;
-const POSTURES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+const POSTURES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
 
 function orbitRing(p: any): number {
   if (Number(p.biome) === 4) return 0;
@@ -236,7 +236,7 @@ async function evaluateOnce(server: rpc.Server, kp: Keypair, contract: Contract,
       return;
     }
   } else if (posture === 3 && strongOrigin) {
-    // Stealth Raider: raid weakest rival or neutral world
+    // Aggressive Raider: raid weakest rival or neutral world
     const sendShips = Math.max(1, Math.floor(((Number(strongOrigin.ships) - 1) * ratio) / 100));
     const targets = galaxy.planets
       .filter(
@@ -248,7 +248,7 @@ async function evaluateOnce(server: rpc.Server, kp: Keypair, contract: Contract,
       .sort((a: any, b: any) => (a.owner ? 0 : 1) - (b.owner ? 0 : 1) || Number(a.ships) - Number(b.ships));
     if (targets[0]) {
       console.log(
-        `[AI Admiral · Stealth Raider] Raiding P#${targets[0].id} with ${sendShips} ships from P#${strongOrigin.id}...`,
+        `[AI Admiral · Aggressive Raider] Raiding P#${targets[0].id} with ${sendShips} ships from P#${strongOrigin.id}...`,
       );
       const res = await submitOrder(server, kp, contract, owner, 0, Number(strongOrigin.id), Number(targets[0].id), sendShips);
       console.log(`[AI Admiral] CONFIRMED Raid TX: https://stellar.expert/explorer/testnet/tx/${res.hash}`);

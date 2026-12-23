@@ -26,7 +26,7 @@ export interface CommanderState {
   address: string;
   name: string;
   faction: FactionId;
-  shardId: number; // Protocol 30 (Bell / CAP-0084) muxed W-address shard ID
+  shardId: number; // On-chain Commander Shard ID
   alloy: number;
   crystal: number;
   flux: number;

@@ -56,7 +56,7 @@ pub struct AdmiralDoctrine {
     pub owner: Address,
     pub delegate_agent: Address, // Zipper CAP-0071 delegated AI agent wallet
     pub active: bool,
-    pub posture: u32,           // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=StealthRaider
+    pub posture: u32,           // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=AggressiveRaider
     pub auto_defend_ratio: u32, // 25..=75 % of garrison allowed to scramble
     pub max_alloy_spend: i128,
     pub max_astral_spend: i128,
@@ -70,7 +70,7 @@ pub struct AdmiralDoctrine {
 pub struct Commander {
     pub owner: Address,
     pub faction: u32,
-    pub shard_id: u64, // Protocol 30 (Bell / CAP-0084) muxed W-address player shard ID
+    pub shard_id: u64, // On-chain Commander Shard ID
     pub alloy: i128,
     pub crystal: i128,
     pub flux: i128,
@@ -878,7 +878,7 @@ impl StellarConquestContract {
         env.storage().persistent().get(&DataKey::Commander(owner))
     }
 
-    // ---- Feature #3: SEP-41 $ASTRAL Galactic Token (minted on conquest/exploration) ----
+    // ---- Feature #3: On-Chain $ASTRAL Game Currency (minted on conquest/exploration) ----
 
     pub fn astral_balance(env: Env, owner: Address) -> i128 {
         env.storage()
@@ -1108,7 +1108,7 @@ impl StellarConquestContract {
                         }
                     }
                     3 => {
-                        // Stealth Raider: may dispatch to any non-self target within `auto_defend_ratio`
+                        // Aggressive Raider: may dispatch to any non-self target within `auto_defend_ratio`
                     }
                     _ => return Err(ConquestError::Unauthorized),
                 }

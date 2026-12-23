@@ -29,8 +29,10 @@ try {
   page.on('pageerror', (e) => errs.push(e.message));
 
   await page.goto(url);
-  await page.waitForSelector('text=Launch Conquest');
-  await page.click('text=Launch Conquest');
+  await page.waitForSelector('text=Practice vs AI Bots');
+  await page.click('text=Practice vs AI Bots');
+  await page.waitForSelector('text=Launch Practice Match');
+  await page.click('text=Launch Practice Match');
 
   // Verify mandatory wallet confirmation popup appears BEFORE entering galaxy
   await page.waitForSelector('#wallet-modal:not([hidden])');
@@ -39,7 +41,7 @@ try {
 
   await page.waitForSelector('#dock:not([hidden])');
   const count = await page.evaluate(() => window.qa.sim.planets.length);
-  ok('48-world spiral galaxy loaded', count === 48, `worlds=${count}`);
+  ok('42-world spiral galaxy loaded', count === 42, `worlds=${count}`);
 
   // Test Surface View zoom-in
   await page.click('#btn-surface');

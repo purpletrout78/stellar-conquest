@@ -670,7 +670,7 @@ export class StellarBridge {
       dataKey: `sc_bst_${this.txSeq}`,
       dataVal: `25ASTRAL>P${planetId}@L${this.latestLedger}`,
       details: [
-        `Token: SEP-41 $ASTRAL Galactic Currency`,
+        `Token: On-Chain $ASTRAL Game Currency`,
         `Burn: 25 $ASTRAL`,
         `Drop Target: ${planetName} (+15 Elite Vanguard ships)`,
       ],
@@ -688,7 +688,7 @@ export class StellarBridge {
       dataKey: 'sc_claim_astral',
       dataVal: `L${this.latestLedger}`,
       details: [
-        `Mints earned SEP-41 $ASTRAL directly to your commander W-address shard`,
+        `Mints earned On-Chain $ASTRAL directly to your commander shard`,
       ],
       contractArgs: this.ownerAddress ? [new Address(this.ownerAddress).toScVal()] : [],
     });
@@ -703,7 +703,7 @@ export class StellarBridge {
     maxAstralSpend: number;
     ttlLedgers: number;
   }): Promise<ActionResult> {
-    const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+    const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
     const agentAddr =
       opts.delegateAgent && StrKey.isValidEd25519PublicKey(opts.delegateAgent)
         ? opts.delegateAgent

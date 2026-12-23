@@ -113,10 +113,10 @@ async function syncOnChainDoctrine(): Promise<void> {
 }
 
 // On-Chain AI Admiral Doctrine state (stored in Soroban via set_admiral_doctrine)
-const POSTURE_NAMES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+const POSTURE_NAMES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
 const doctrine = {
   active: false,
-  posture: 0, // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=StealthRaider
+  posture: 0, // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=AggressiveRaider
   autoDefendRatio: 50,
   maxAlloySpend: 150,
   maxAstralSpend: 50,
@@ -394,7 +394,7 @@ function runAdmiralKeeperTick(): void {
         }
       }
     } else if (doctrine.posture === 3) {
-      // Posture 3 (Stealth Raider): Cloaked Stealth Ambushes toward rival/neutral targets + Shipyard upgrades
+      // Posture 3 (Aggressive Raider): Cloaked Stealth Ambushes toward rival/neutral targets + Shipyard upgrades
       const raidSrc = byShips.find((p) => p.ships >= 22 && hostilesTo(p.id) === 0);
       if (raidSrc) {
         const send = Math.max(9, Math.floor((raidSrc.ships - 6) * 0.65));
@@ -435,7 +435,7 @@ function runAdmiralKeeperTick(): void {
                 arriveLedger: fleetRef.arriveLedger,
               });
             });
-            const msg = `[Stealth Raider] Cloaked ambush (${send} ships) → ${raidTarget.def.name}`;
+            const msg = `[Aggressive Raider] Cloaked ambush (${send} ships) → ${raidTarget.def.name}`;
             pushFeed(`AI Admiral: ${msg}`);
             recordAdmiralActivity(msg, true);
             drainSimEvents();
@@ -1525,7 +1525,7 @@ function showWalletModal(back: () => void): void {
   );
 
   const cmd = sim.commanders.get(myAddr());
-  const shardLabel = cmd ? `W-Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : 'W-Shard unassigned';
+  const shardLabel = cmd ? `Commander Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : 'Commander Shard unassigned';
   const walletModeLabel =
     st.walletKind === 'varial'
       ? 'Varial Wallet'
@@ -1536,7 +1536,7 @@ function showWalletModal(back: () => void): void {
   box.innerHTML =
     `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live · P${st.protocolVersion} Bell (L#${st.latestLedger.toLocaleString()})` : 'Offline / Local Emulator'}<br>` +
     `<b>Active Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)} ↗</a> · ${walletModeLabel} (${st.xlmBalance} XLM)` : 'Not connected'} <small style="opacity:0.76">(Switch wallets from the Main Menu)</small><br>` +
-    `<b>CAP-0084:</b> ${shardLabel}<br>` +
+    `<b>Shard:</b> ${shardLabel}<br>` +
     `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)} · View on Stellar.Expert ↗</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
 
   const cidLabel = el('span', 'field-label', 'Soroban Contract ID (from scripts/deploy-testnet.sh)');
@@ -1608,7 +1608,7 @@ function showAdmiralModal(back: () => void): void {
     `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
     `<b>Current Activity:</b> ${doctrine.lastAction}`;
 
-  const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+  const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
   const pLabel = el('span', 'field-label', 'Tactical Posture');
   const pSeg = el('div', 'seg');
   let draftPosture = doctrine.posture;
