@@ -747,13 +747,16 @@ export class PlanetSurfaceScene {
   cam = new T.PerspectiveCamera(56, 1, 0.3, 1400);
 
   planetId = -1;
-  walkNormal = new T.Vector3(0.22, 0.91, 0.35).normalize();
+  walkNormal = new T.Vector3(0.34, 0.76, 0.55).normalize();
   moveFwd = new T.Vector3(0, 0, -1);
   lookYaw = 0;
   lookPitch = -0.22;
   aerialAlt = 1.18; // [1.10 .. 1.85] * SURFACE_R — near-surface hover above terrain & props
 
+  private baseSunDir = new T.Vector3(0.55, 0.45, -0.7).normalize();
   private sunDir = new T.Vector3(0.55, 0.45, -0.7).normalize();
+  private rotSpeed = 0.08;
+  private rotAngle = 0;
   private dayFactor = 1;
   private walkVelF = 0;
   private walkVelR = 0;
@@ -1243,7 +1246,7 @@ export class PlanetSurfaceScene {
           transparent: true,
           depthWrite: false,
           uniforms: {
-            uSunDir: { value: this.sunDir.clone() },
+            uSunDir: { value: this.baseSunDir.clone() },
             uColA: { value: new T.Color(pal.low) },
             uColB: { value: new T.Color(pal.high) },
             uAtmo: { value: new T.Color(pal.atmo) },
@@ -1413,7 +1416,7 @@ export class PlanetSurfaceScene {
   loadPlanet(bp: PlanetBlueprint, sys: StarSystemBlueprint, sim?: Sim, galaxyTime = 0): void {
     this.clearWorld();
     this.planetId = bp.id;
-    this.walkNormal.set(0.22, 0.91, 0.35).normalize();
+    this.walkNormal.set(0.34, 0.76, 0.55).normalize();
     this.moveFwd.set(0, 0, -1);
     this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
     this.lookYaw = 0;
@@ -1441,21 +1444,34 @@ export class PlanetSurfaceScene {
     if (rawToSun.lengthSq() < 1e-4) rawToSun.set(0.7, 0, -0.7);
     rawToSun.normalize();
 
-    // Tilt the galactic plane ~33° around an axis perpendicular to rawToSun so the Sun has a clean
-    // sunlit elevation above the equator and the Milky Way + Core Black Hole arch across the sky!
+    // Realistic planetary obliquity (~10°) so the Sun rises high on the day side and sets deep below the
+    // horizon at night, while rolling the galactic plane ~36° so the Spiral Galaxy & Core Black Hole arch overhead!
     const tiltAxis = v2.crossVectors(rawToSun, upY);
     if (tiltAxis.lengthSq() < 1e-4) tiltAxis.set(1, 0, 0);
     else tiltAxis.normalize();
-    const galToSkyQuat = new T.Quaternion().setFromAxisAngle(tiltAxis, 0.58);
-    galToSkyQuat.multiply(new T.Quaternion().setFromAxisAngle(rawToSun, bp.tilt * 0.6));
+    const galToSkyQuat = new T.Quaternion().setFromAxisAngle(tiltAxis, 0.18);
+    galToSkyQuat.multiply(new T.Quaternion().setFromAxisAngle(rawToSun, 0.62 + bp.tilt * 0.5));
 
-    this.sunDir.copy(rawToSun).applyQuaternion(galToSkyQuat).normalize();
+    this.baseSunDir.copy(rawToSun).applyQuaternion(galToSkyQuat).normalize();
+
+    // Unique per-planet axial rotation speed from bp.spin (occasional retrograde worlds spin backwards like Venus!)
+    const spinSign = bp.seed % 7 === 0 ? -1 : 1;
+    this.rotSpeed = (0.045 + Math.abs(bp.spin) * 0.14) * spinSign;
+
+    // Land at a scenic sunlit late-afternoon angle so sunset approaches naturally while hovering in place
+    const walkAz = Math.atan2(this.walkNormal.x, this.walkNormal.z);
+    const sunAz = Math.atan2(this.baseSunDir.x, this.baseSunDir.z);
+    const timeOffset = ((galaxyTime * Math.abs(this.rotSpeed)) % 0.25) * spinSign;
+    this.rotAngle = sunAz - walkAz + spinSign * 0.72 + timeOffset;
+
+    this.sunDir.copy(this.baseSunDir).applyAxisAngle(upY, -this.rotAngle).normalize();
     this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
     this.nightFill.position.copy(this.sunDir).multiplyScalar(-220);
 
     if (sim) {
       this.buildRealGalaxySky(bp, sys, sim, galaxyTime, myPos, galToSkyQuat);
     }
+    this.celestialGroup.rotation.set(0, -this.rotAngle, 0);
     this.celestialGroup.position.copy(this.cam.position);
 
     const pal = BIOMES[bp.biome].palette;
@@ -1921,7 +1937,15 @@ export class PlanetSurfaceScene {
     this.time += dt;
     this.skyMat.uniforms.uTime.value = this.time;
 
-    // Real spherical Day / Twilight / Night lighting based on where you are relative to the Sun!
+    // Continuous per-planet axial rotation: Sun, sibling planets, Black Holes & 4-arm Spiral Galaxy revolve in lockstep
+    this.rotAngle += this.rotSpeed * dt;
+    this.sunDir.copy(this.baseSunDir).applyAxisAngle(upY, -this.rotAngle).normalize();
+    this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
+    this.nightFill.position.copy(this.sunDir).multiplyScalar(-220);
+    this.skyMat.uniforms.uSunDir.value.copy(this.sunDir);
+    this.celestialGroup.rotation.y = -this.rotAngle;
+
+    // Real spherical Day / Twilight / Night lighting based on where you are relative to the live rotated Sun!
     const sunDot = this.walkNormal.dot(this.sunDir);
     this.dayFactor = T.MathUtils.smoothstep(sunDot, -0.24, 0.30);
     this.skyMat.uniforms.uLocalUp.value.copy(this.walkNormal);
