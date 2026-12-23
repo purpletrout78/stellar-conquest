@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { BIOMES, FACTIONS } from './defs';
-import { GALAXY_RADIUS } from './galaxy';
+import { GALAXY_RADIUS, getPlanetOrbitPos } from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
 import type { FleetSim, Sim, SimEvent } from './sim';
@@ -29,6 +29,11 @@ interface ShockRing {
   radius: number;
 }
 
+interface BlackHoleVis {
+  disk: T.Mesh;
+  halo: T.Mesh;
+}
+
 const m4 = new T.Matrix4();
 const q4 = new T.Quaternion();
 const v1 = new T.Vector3();
@@ -42,22 +47,23 @@ const FACTION_COLS = FACTIONS.map((f) => new T.Color(f.hex));
 export class GalaxyView {
   renderer: T.WebGLRenderer;
   scene = new T.Scene();
-  cam = new T.PerspectiveCamera(50, 1, 0.3, 3200);
+  cam = new T.PerspectiveCamera(48, 1, 0.25, 3600);
 
   planetVisuals: PlanetVisual[] = [];
+  planetLivePos: T.Vector3[] = [];
   hitMeshes: T.Object3D[] = [];
+  blackHoleVis: BlackHoleVis[] = [];
 
-  // Camera state: galaxy orbital view + seamless planetary surface vista mode
   camTarget = new T.Vector3(0, 0, 0);
   camGoal = new T.Vector3(0, 0, 0);
-  camYaw = 0.6;
-  camPitch = 0.72;
-  camDist = 560;
-  goalYaw = 0.6;
-  goalPitch = 0.72;
-  goalDist = 560;
+  camYaw = 0.65;
+  camPitch = 0.68;
+  camDist = 660;
+  goalYaw = 0.65;
+  goalPitch = 0.68;
+  goalDist = 660;
 
-  surfacePlanetId = -1; // >= 0 when zoomed RIGHT AT the planet's surface!
+  surfacePlanetId = -1;
   surfaceYaw = 0;
 
   shake = 0;
@@ -67,7 +73,6 @@ export class GalaxyView {
   private ndc = new T.Vector2();
   private galaxyStars!: T.Points;
   private nebulaGroup = new T.Group();
-  private coreGlow!: T.Sprite;
   private surfaceSky!: T.Mesh;
   private ships!: T.InstancedMesh;
   private particles!: T.InstancedMesh;
@@ -88,11 +93,11 @@ export class GalaxyView {
   constructor(public canvas: HTMLCanvasElement, sim: Sim) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
 
     this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
-    this.dustTex = this.makeRadialTex('rgba(255,255,255,0.52)', 'rgba(180,210,255,0.18)', 'rgba(0,0,0,0)');
+    this.dustTex = this.makeRadialTex('rgba(255,255,255,0.5)', 'rgba(180,210,255,0.16)', 'rgba(0,0,0,0)');
 
     this.buildSkyAndLights();
     this.buildSpiralGalaxy(sim);
@@ -115,7 +120,6 @@ export class GalaxyView {
   }
 
   private buildSkyAndLights(): void {
-    // Deep-space distant stars & cosmic gradient dome
     const skyMat = new T.ShaderMaterial({
       side: T.BackSide,
       depthWrite: false,
@@ -130,10 +134,10 @@ export class GalaxyView {
         float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
         void main() {
           vec3 d = normalize(vDir);
-          vec3 base = mix(vec3(0.01, 0.015, 0.045), vec3(0.025, 0.038, 0.095), smoothstep(-0.6, 0.8, d.y));
-          vec3 g = d * 210.0;
+          vec3 base = mix(vec3(0.008, 0.012, 0.036), vec3(0.02, 0.032, 0.082), smoothstep(-0.6, 0.8, d.y));
+          vec3 g = d * 220.0;
           float r = hash3(floor(g));
-          float s = step(0.986, r) * smoothstep(0.35, 0.0, length(fract(g) - 0.5));
+          float s = step(0.986, r) * smoothstep(0.34, 0.0, length(fract(g) - 0.5));
           base += s * (0.7 + 0.3 * sin(uTime * 1.4 + r * 700.0)) * mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.86, 0.68), fract(r * 31.0));
           gl_FragColor = vec4(base, 1.0);
           #include <tonemapping_fragment>
@@ -141,11 +145,10 @@ export class GalaxyView {
         }
       `,
     });
-    const dome = new T.Mesh(new T.SphereGeometry(2400, 32, 20), skyMat);
+    const dome = new T.Mesh(new T.SphereGeometry(2800, 32, 20), skyMat);
     dome.name = 'sky';
     this.scene.add(dome);
 
-    // Local atmospheric sky shell that fades in when zoomed right down onto a planet's surface
     this.surfaceSky = new T.Mesh(
       new T.SphereGeometry(280, 24, 16),
       new T.ShaderMaterial({
@@ -168,7 +171,7 @@ export class GalaxyView {
           void main() {
             float h = smoothstep(-0.22, 0.58, vDir.y);
             vec3 c = mix(uHorizon, uTop, h);
-            gl_FragColor = vec4(c, uAlpha * (0.35 + 0.65 * (1.0 - smoothstep(0.35, 0.95, vDir.y))));
+            gl_FragColor = vec4(c, uAlpha * (0.35 + 0.65 * (1.0 - smoothstep(0.38, 0.95, vDir.y))));
           }
         `,
       }),
@@ -176,57 +179,54 @@ export class GalaxyView {
     this.surfaceSky.visible = false;
     this.scene.add(this.surfaceSky);
 
-    this.scene.add(new T.HemisphereLight(0xb5d6ff, 0x262248, 1.25));
-    const key = new T.DirectionalLight(0xfff1d6, 1.55);
-    key.position.set(160, 240, 120);
+    this.scene.add(new T.HemisphereLight(0xb5d6ff, 0x241f42, 1.15));
+    const key = new T.DirectionalLight(0xfff1d6, 1.45);
+    key.position.set(180, 260, 140);
     this.scene.add(key);
 
-    const coreLight = new T.PointLight(0xffd48f, 6.0, 900, 0.42);
-    coreLight.position.set(0, 4, 0);
+    const coreLight = new T.PointLight(0xffb866, 5.5, 1100, 0.42);
+    coreLight.position.set(0, 6, 0);
     this.scene.add(coreLight);
   }
 
-  /** Builds a sweeping 4-arm barred spiral galaxy with 7,500 stars, glowing dust nebulae, and 48 sculpted worlds. */
   private buildSpiralGalaxy(sim: Sim): void {
     const r = rng(sim.seed + 2026);
-    const starCount = 7500;
+
+    // 1. 9,000 multi-colored spiral arm stars
+    const starCount = 9000;
     const positions = new Float32Array(starCount * 3);
     const colors = new Float32Array(starCount * 3);
-
-    const coreCol = new T.Color(0xfff3cc);
+    const coreCol = new T.Color(0xffe8b8);
     const midCol = new T.Color(0x70c4ff);
-    const outerCol = new T.Color(0xb07cff);
+    const outerCol = new T.Color(0xa78bfa);
     const roseCol = new T.Color(0xff6b9d);
     const tmp = new T.Color();
 
     for (let i = 0; i < starCount; i++) {
-      const isBulge = i < 1600;
+      const isBulge = i < 1800;
       let x = 0;
       let y = 0;
       let z = 0;
-
       if (isBulge) {
-        const rad = Math.pow(r(), 1.65) * 92;
+        const rad = 18 + Math.pow(r(), 1.6) * 105;
         const ang = r() * Math.PI * 2;
-        x = Math.cos(ang) * rad * 1.15;
-        z = Math.sin(ang) * rad * 0.92;
-        y = (r() - 0.5) * 34 * (1 - rad / 110);
-        tmp.copy(coreCol).lerp(new T.Color(0xffb866), rad / 100);
+        x = Math.cos(ang) * rad * 1.1;
+        z = Math.sin(ang) * rad * 0.95;
+        y = (r() - 0.5) * 32 * (1 - rad / 135);
+        tmp.copy(coreCol).lerp(new T.Color(0xffa94d), rad / 130);
       } else {
         const arm = i % 4;
         const t = Math.pow(r(), 0.78);
-        const dist = 42 + t * (GALAXY_RADIUS + 85);
-        const twist = t * 2.45;
-        const spread = (r() + r() - 1) * (0.14 + t * 0.42);
+        const dist = 62 + t * (GALAXY_RADIUS + 110);
+        const twist = t * 2.35;
+        const spread = (r() + r() - 1) * (0.14 + t * 0.4);
         const angle = (arm / 4) * Math.PI * 2 + twist + spread;
         x = Math.cos(angle) * dist;
         z = Math.sin(angle) * dist;
-        y = (r() - 0.5) * (24 * (1 - t * 0.55) + 8);
-
-        if (r() < 0.08 && t > 0.15 && t < 0.85) tmp.copy(roseCol);
-        else tmp.copy(coreCol).lerp(midCol, Math.min(1, t * 1.2)).lerp(outerCol, Math.max(0, t - 0.45));
+        y = (r() - 0.5) * (24 * (1 - t * 0.55) + 10);
+        if (r() < 0.085 && t > 0.12 && t < 0.85) tmp.copy(roseCol);
+        else tmp.copy(coreCol).lerp(midCol, Math.min(1, t * 1.15)).lerp(outerCol, Math.max(0, t - 0.45));
       }
-
       positions[i * 3] = x;
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
@@ -244,7 +244,7 @@ export class GalaxyView {
         size: 3.1,
         vertexColors: true,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.9,
         blending: T.AdditiveBlending,
         depthWrite: false,
         map: this.glowTex,
@@ -252,67 +252,164 @@ export class GalaxyView {
     );
     this.scene.add(this.galaxyStars);
 
-    // Volumetric Spiral Arm Nebula Dust Clouds
+    // 2. Sweeping Volumetric Nebula Clouds along spiral arms
     this.scene.add(this.nebulaGroup);
     const nebPalette = [0x38bdf8, 0x8b5cf6, 0xec4899, 0xfbbf24];
     for (let arm = 0; arm < 4; arm++) {
       for (let s = 0; s < 14; s++) {
         const t = s / 13;
-        const dist = 56 + t * (GALAXY_RADIUS - 10);
-        const angle = (arm / 4) * Math.PI * 2 + t * 2.2 + (r() - 0.5) * 0.18;
+        const dist = 85 + t * (GALAXY_RADIUS - 35);
+        const angle = (arm / 4) * Math.PI * 2 + t * 2.2 + (r() - 0.5) * 0.16;
         const sp = new T.Sprite(
           new T.SpriteMaterial({
             map: this.dustTex,
             color: nebPalette[(arm + (s % 2)) % nebPalette.length],
             transparent: true,
-            opacity: 0.12 + (1 - t) * 0.08,
+            opacity: 0.1 + (1 - t) * 0.08,
             blending: T.AdditiveBlending,
             depthWrite: false,
           }),
         );
         sp.position.set(Math.cos(angle) * dist, (r() - 0.5) * 14, Math.sin(angle) * dist);
-        sp.scale.setScalar(85 + r() * 75);
+        sp.scale.setScalar(95 + r() * 85);
         this.nebulaGroup.add(sp);
       }
     }
 
-    // Luminous Supermassive Galactic Core
-    this.coreGlow = new T.Sprite(
-      new T.SpriteMaterial({
-        map: this.glowTex,
-        color: 0xffe0a3,
-        transparent: true,
-        opacity: 0.95,
-        blending: T.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.coreGlow.scale.setScalar(160);
-    this.scene.add(this.coreGlow);
+    // 3. Black Holes (Supermassive Galactic Core + 3 Rogue Gravity Wells)
+    for (const bh of sim.blackHoles) {
+      const grp = new T.Group();
+      grp.position.set(bh.x, bh.y, bh.z);
 
-    // Hyperlane filaments along spiral arms
-    const lanePts: T.Vector3[] = [];
-    const seen = new Set<string>();
-    for (const bp of sim.blueprints) {
-      for (const nId of bp.lanes) {
-        const key = bp.id < nId ? `${bp.id}-${nId}` : `${nId}-${bp.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const nb = sim.blueprints[nId];
-        lanePts.push(new T.Vector3(bp.x, bp.y, bp.z), new T.Vector3(nb.x, nb.y, nb.z));
+      // Pitch-black Event Horizon sphere
+      const horizon = new T.Mesh(
+        new T.SphereGeometry(bh.horizonRadius, 28, 20),
+        new T.MeshBasicMaterial({ color: 0x000000 }),
+      );
+      grp.add(horizon);
+
+      // Swirling golden-orange relativistic Accretion Disk shader
+      const disk = new T.Mesh(
+        new T.RingGeometry(bh.horizonRadius * 1.15, bh.horizonRadius * 3.1, 64).rotateX(-Math.PI / 2),
+        new T.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          side: T.DoubleSide,
+          blending: T.AdditiveBlending,
+          uniforms: {
+            uTime: { value: 0 },
+            uInner: { value: bh.horizonRadius * 1.15 },
+            uOuter: { value: bh.horizonRadius * 3.1 },
+          },
+          vertexShader: `
+            varying vec2 vPos;
+            void main() { vPos = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+          `,
+          fragmentShader: `
+            varying vec2 vPos;
+            uniform float uTime, uInner, uOuter;
+            void main() {
+              float r = length(vPos);
+              float t = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
+              float ang = atan(vPos.y, vPos.x);
+              float swirl = 0.65 + 0.35 * sin(ang * 5.0 - uTime * 3.5 + t * 14.0);
+              vec3 hot = vec3(1.0, 0.92, 0.65);
+              vec3 mid = vec3(1.0, 0.45, 0.12);
+              vec3 outer = vec3(0.55, 0.15, 0.72);
+              vec3 c = mix(hot, mid, smoothstep(0.0, 0.45, t));
+              c = mix(c, outer, smoothstep(0.45, 1.0, t));
+              float alpha = (1.0 - t) * smoothstep(0.0, 0.15, t) * swirl * 0.95;
+              gl_FragColor = vec4(c * 1.4, alpha);
+            }
+          `,
+        }),
+      );
+      disk.rotation.x = bh.isSupermassive ? 0.12 : 0.25;
+      grp.add(disk);
+
+      // Subtle glowing Einstein lensing halo ring
+      const lensing = new T.Mesh(
+        new T.RingGeometry(bh.horizonRadius * 1.02, bh.horizonRadius * 1.32, 48),
+        new T.MeshBasicMaterial({
+          color: 0xffc978,
+          transparent: true,
+          opacity: 0.65,
+          side: T.DoubleSide,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      grp.add(lensing);
+
+      // Crimson Danger Zone Ring showing where fleets suffer gravitational loss!
+      const danger = new T.Mesh(
+        new T.RingGeometry(bh.dangerRadius - 0.85, bh.dangerRadius, 64).rotateX(-Math.PI / 2),
+        new T.MeshBasicMaterial({
+          color: 0xf43f5e,
+          transparent: true,
+          opacity: 0.48,
+          side: T.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      grp.add(danger);
+
+      this.blackHoleVis.push({ disk, halo: lensing });
+      this.scene.add(grp);
+    }
+
+    // 4. 16 Star Systems with real glowing Suns & Keplerian orbital tracks!
+    const orbitMat = new T.LineBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    for (const sys of sim.systems) {
+      const sun = new T.Mesh(
+        new T.IcosahedronGeometry(sys.sunRadius, 3),
+        new T.MeshBasicMaterial({ color: sys.color, toneMapped: false }),
+      );
+      sun.position.set(sys.x, sys.y, sys.z);
+      this.scene.add(sun);
+
+      const corona = new T.Sprite(
+        new T.SpriteMaterial({
+          map: this.glowTex,
+          color: sys.coronaColor,
+          transparent: true,
+          opacity: 0.88,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      corona.position.set(sys.x, sys.y, sys.z);
+      corona.scale.setScalar(sys.sunRadius * 6.5);
+      this.scene.add(corona);
+
+      // Draw crisp orbit rings for every planet belonging to this Sun
+      for (const pid of sys.planetIds) {
+        const bp = sim.blueprints[pid];
+        const pts: T.Vector3[] = [];
+        for (let k = 0; k <= 64; k++) {
+          const ang = (k / 64) * Math.PI * 2;
+          pts.push(
+            new T.Vector3(
+              sys.x + Math.cos(ang) * bp.orbitRadius,
+              sys.y + Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination),
+              sys.z + Math.sin(ang) * bp.orbitRadius,
+            ),
+          );
+        }
+        this.scene.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), orbitMat));
       }
     }
-    this.scene.add(
-      new T.LineSegments(
-        new T.BufferGeometry().setFromPoints(lanePts),
-        new T.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.14, depthWrite: false }),
-      ),
-    );
 
-    // 48 Sculpted 3D Worlds
+    // 5. Compact Realistic Orbiting Planets
     for (const bp of sim.blueprints) {
       const vis = buildPlanetVisual(bp);
       this.planetVisuals.push(vis);
+      this.planetLivePos.push(new T.Vector3(bp.x, bp.y, bp.z));
       this.hitMeshes.push(vis.hitSphere);
       this.scene.add(vis.root);
     }
@@ -330,7 +427,7 @@ export class GalaxyView {
     this.scene.add(this.ships);
 
     this.particles = new T.InstancedMesh(
-      new T.OctahedronGeometry(0.55, 0),
+      new T.OctahedronGeometry(0.45, 0),
       new T.MeshBasicMaterial({ toneMapped: false }),
       640,
     );
@@ -340,7 +437,7 @@ export class GalaxyView {
     this.scene.add(this.particles);
 
     this.beams = new T.InstancedMesh(
-      new T.CylinderGeometry(0.18, 0.18, 1, 5).translate(0, 0.5, 0),
+      new T.CylinderGeometry(0.16, 0.16, 1, 5).translate(0, 0.5, 0),
       new T.MeshBasicMaterial({ transparent: true, blending: T.AdditiveBlending, depthWrite: false, toneMapped: false }),
       140,
     );
@@ -401,11 +498,11 @@ export class GalaxyView {
     (this.surfaceSky.material as T.ShaderMaterial).uniforms.uAlpha.value = 0;
   }
 
-  focusPlanet(sim: Sim, planetId: number, zoomDist = 175): void {
-    const p = sim.planets[planetId];
-    if (!p) return;
+  focusPlanet(sim: Sim, planetId: number, zoomDist = 92): void {
+    const pos = this.planetLivePos[planetId];
+    if (!pos || !sim.planets[planetId]) return;
     this.exitSurfaceView();
-    this.camGoal.set(p.def.x, p.def.y, p.def.z);
+    this.camGoal.copy(pos);
     this.goalDist = zoomDist;
   }
 
@@ -419,8 +516,8 @@ export class GalaxyView {
     const rightZ = -Math.sin(this.camYaw);
     const fwdX = -Math.sin(this.camYaw);
     const fwdZ = -Math.cos(this.camYaw);
-    this.camGoal.x = T.MathUtils.clamp(this.camGoal.x + (-dxScreen * rightX + dyScreen * fwdX) * scale, -420, 420);
-    this.camGoal.z = T.MathUtils.clamp(this.camGoal.z + (-dxScreen * rightZ + dyScreen * fwdZ) * scale, -420, 420);
+    this.camGoal.x = T.MathUtils.clamp(this.camGoal.x + (-dxScreen * rightX + dyScreen * fwdX) * scale, -560, 560);
+    this.camGoal.z = T.MathUtils.clamp(this.camGoal.z + (-dxScreen * rightZ + dyScreen * fwdZ) * scale, -560, 560);
   }
 
   orbitCamera(dx: number, dy: number): void {
@@ -429,7 +526,7 @@ export class GalaxyView {
       return;
     }
     this.goalYaw -= dx * 0.006;
-    this.goalPitch = T.MathUtils.clamp(this.goalPitch + dy * 0.005, 0.24, 1.42);
+    this.goalPitch = T.MathUtils.clamp(this.goalPitch + dy * 0.005, 0.2, 1.42);
   }
 
   zoomCamera(delta: number, sim: Sim, selectedId: number): void {
@@ -437,9 +534,8 @@ export class GalaxyView {
       if (delta > 0) this.exitSurfaceView();
       return;
     }
-    this.goalDist = T.MathUtils.clamp(this.goalDist * (1 + Math.sign(delta) * 0.14), 26, 860);
-    // Automatically swoop onto the selected planet's surface when zooming all the way in!
-    if (this.goalDist < 42 && selectedId >= 0 && sim.planets[selectedId]) {
+    this.goalDist = T.MathUtils.clamp(this.goalDist * (1 + Math.sign(delta) * 0.15), 14, 1080);
+    if (this.goalDist < 22 && selectedId >= 0 && sim.planets[selectedId]) {
       this.enterSurfaceView(sim, selectedId);
     }
   }
@@ -463,13 +559,14 @@ export class GalaxyView {
     };
   }
 
-  curvePoint(sim: Sim, fromId: number, toId: number, t: number, out: T.Vector3): T.Vector3 {
-    const a = sim.blueprints[fromId];
-    const b = sim.blueprints[toId];
+  curvePoint(fromId: number, toId: number, t: number, out: T.Vector3): T.Vector3 {
+    const a = this.planetLivePos[fromId];
+    const b = this.planetLivePos[toId];
+    if (!a || !b) return out.set(0, 0, 0);
     const mx = (a.x + b.x) * 0.5;
     const mz = (a.z + b.z) * 0.5;
     const dist = Math.hypot(b.x - a.x, b.z - a.z);
-    const arcY = (a.y + b.y) * 0.5 + Math.min(46, 10 + dist * 0.14);
+    const arcY = (a.y + b.y) * 0.5 + Math.min(44, 8 + dist * 0.12);
     const u = 1 - t;
     out.set(
       u * u * a.x + 2 * u * t * mx + t * t * b.x,
@@ -479,7 +576,7 @@ export class GalaxyView {
     return out;
   }
 
-  setPreviewRoute(sim: Sim, fromId: number, toId: number, factionColor: number): void {
+  setPreviewRoute(fromId: number, toId: number, colorHex: number): void {
     if (fromId < 0 || toId < 0 || fromId === toId || this.surfacePlanetId >= 0) {
       this.previewArc.visible = false;
       return;
@@ -487,15 +584,15 @@ export class GalaxyView {
     const pos = this.previewArcGeo.attributes.position as T.BufferAttribute;
     const segs = pos.count - 1;
     for (let i = 0; i <= segs; i++) {
-      this.curvePoint(sim, fromId, toId, i / segs, v1);
+      this.curvePoint(fromId, toId, i / segs, v1);
       pos.setXYZ(i, v1.x, v1.y, v1.z);
     }
     pos.needsUpdate = true;
-    (this.previewArc.material as T.LineBasicMaterial).color.setHex(factionColor);
+    (this.previewArc.material as T.LineBasicMaterial).color.setHex(colorHex);
     this.previewArc.visible = true;
   }
 
-  spawnBurst(x: number, y: number, z: number, count: number, colorHex: number, speed = 16, size = 0.9): void {
+  spawnBurst(x: number, y: number, z: number, count: number, colorHex: number, speed = 12, size = 0.65): void {
     const baseCol = new T.Color(colorHex);
     for (let i = 0; i < count && this.fx.length < 620; i++) {
       const th = Math.random() * Math.PI * 2;
@@ -536,35 +633,42 @@ export class GalaxyView {
 
   handleSimEvent(sim: Sim, ev: SimEvent): void {
     if (ev.type === 'dispatch') {
-      const src = sim.blueprints[ev.fleet.fromPlanet];
+      const p = this.planetLivePos[ev.fleet.fromPlanet];
+      const r = sim.blueprints[ev.fleet.fromPlanet].radius;
       const hex = ev.fleet.mission === 1 ? 0x38bdf8 : FACTIONS[ev.fleet.faction].hex;
-      this.spawnRing(src.x, src.y, src.z, src.radius * 2.6, hex, 0.55);
-      this.spawnBurst(src.x, src.y, src.z, 10, hex, 11, 0.6);
+      this.spawnRing(p.x, p.y, p.z, r * 3.8, hex, 0.55);
+      this.spawnBurst(p.x, p.y, p.z, 10, hex, 9, 0.5);
     } else if (ev.type === 'upgrade' || ev.type === 'harvest') {
-      const p = sim.blueprints[ev.planetId];
-      this.spawnRing(p.x, p.y, p.z, p.radius * 2.8, 0xffd166, 0.65);
-      this.spawnBurst(p.x, p.y, p.z, 14, 0xffd166, 12, 0.65);
+      const p = this.planetLivePos[ev.planetId];
+      this.spawnRing(p.x, p.y, p.z, 10, 0xffd166, 0.65);
+      this.spawnBurst(p.x, p.y, p.z, 12, 0xffd166, 10, 0.55);
     } else if (ev.type === 'explore') {
-      const p = sim.blueprints[ev.planetId];
-      this.spawnRing(p.x, p.y, p.z, p.radius * 3.4, 0x38bdf8, 0.85);
-      this.spawnBurst(p.x, p.y, p.z, 18, 0x7df0ff, 14, 0.75);
+      const p = this.planetLivePos[ev.planetId];
+      this.spawnRing(p.x, p.y, p.z, 13, 0x38bdf8, 0.85);
+      this.spawnBurst(p.x, p.y, p.z, 16, 0x7df0ff, 12, 0.65);
+    } else if (ev.type === 'blackhole') {
+      const bh = sim.blackHoles[ev.bhId];
+      if (bh) {
+        this.spawnRing(bh.x, bh.y, bh.z, bh.dangerRadius, 0xf43f5e, 1.0);
+        this.spawnBurst(bh.x, bh.y, bh.z, 30, 0xf43f5e, 18, 0.9);
+      }
+      if (!this.calm) this.shake = Math.min(1, this.shake + 0.45);
     } else if (ev.type === 'battle') {
-      const p = sim.blueprints[ev.planetId];
+      const p = this.planetLivePos[ev.planetId];
       const atkHex = FACTIONS[ev.attackerFaction].hex;
       const defHex = FACTIONS[ev.defenderFaction].hex;
-      this.spawnRing(p.x, p.y, p.z, p.radius * 4.0, ev.captured ? atkHex : defHex, 0.9);
-      this.spawnBurst(p.x, p.y, p.z, 28, 0xffa94d, 20, 1.0);
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
-        const dist = p.radius * (2.2 + Math.random() * 1.4);
+      this.spawnRing(p.x, p.y, p.z, 16, ev.captured ? atkHex : defHex, 0.9);
+      this.spawnBurst(p.x, p.y, p.z, 24, 0xffa94d, 15, 0.85);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2;
         this.spawnBeam(
-          new T.Vector3(p.x + Math.cos(ang) * dist, p.y + (Math.random() - 0.5) * 6, p.z + Math.sin(ang) * dist),
-          new T.Vector3(p.x + Math.cos(ang + 0.2) * p.radius, p.y, p.z + Math.sin(ang + 0.2) * p.radius),
+          new T.Vector3(p.x + Math.cos(ang) * 9, p.y + (Math.random() - 0.5) * 4, p.z + Math.sin(ang) * 9),
+          p,
           i % 2 === 0 ? atkHex : defHex,
-          0.35,
+          0.32,
         );
       }
-      if (!this.calm) this.shake = Math.min(1, this.shake + 0.35);
+      if (!this.calm) this.shake = Math.min(1, this.shake + 0.3);
     }
   }
 
@@ -576,31 +680,38 @@ export class GalaxyView {
       sky.position.copy(this.cam.position);
     }
 
-    // Gentle galactic spin
-    this.galaxyStars.rotation.y += dt * 0.004;
-    this.nebulaGroup.rotation.y += dt * 0.003;
-    this.coreGlow.scale.setScalar(155 + Math.sin(this.time * 1.4) * 12);
+    // Subtle galactic background spin + swirling Black Hole accretion disks
+    this.galaxyStars.rotation.y += dt * 0.002;
+    this.nebulaGroup.rotation.y += dt * 0.0015;
+    for (const bhv of this.blackHoleVis) {
+      (bhv.disk.material as T.ShaderMaterial).uniforms.uTime.value = this.time;
+      bhv.halo.quaternion.copy(this.cam.quaternion);
+    }
 
-    // Build incoming fleet lookup so every planet shows exploration/assault status before clicking!
-    const incomingKind = new Map<number, 'none' | 'scout' | 'attack'>();
+    const incomingKind = new Map<number, 'scout' | 'attack'>();
     for (const f of sim.fleets) {
       const prev = incomingKind.get(f.toPlanet);
       if (f.mission === 0) incomingKind.set(f.toPlanet, 'attack');
       else if (prev !== 'attack') incomingKind.set(f.toPlanet, 'scout');
     }
 
+    // Live Keplerian orbital motion for EVERY planet around its parent Sun!
     for (let i = 0; i < sim.planets.length; i++) {
       const ps = sim.planets[i];
       const vis = this.planetVisuals[i];
+      const sys = sim.systems[ps.def.systemId];
+      const live = this.planetLivePos[i];
+      getPlanetOrbitPos(ps.def, sys, this.time, live);
+      vis.root.position.copy(live);
+
       if (this.surfacePlanetId !== ps.id) {
         vis.body.rotation.y += ps.def.spin * dt;
       }
-      vis.shipyardRing.rotation.y -= dt * 0.5;
+      vis.shipyardRing.rotation.y -= dt * 0.55;
 
       const fCol = FACTIONS[ps.faction].hex;
-      const haloMat = vis.halo.material as T.MeshBasicMaterial;
-      haloMat.color.setHex(fCol);
-      haloMat.opacity = ps.faction === 0 ? 0.36 : ps.def.orbitRing === 0 ? 0.7 + 0.25 * Math.sin(this.time * 3 + vis.pulsePhase) : 0.72;
+      (vis.halo.material as T.MeshBasicMaterial).color.setHex(fCol);
+      (vis.halo.material as T.MeshBasicMaterial).opacity = ps.faction === 0 ? 0.35 : 0.78;
 
       const isSel = selectedIds.has(ps.id);
       const isHov = hoveredId === ps.id;
@@ -610,42 +721,37 @@ export class GalaxyView {
         vis.selectRing.rotation.z = this.time * (isSel ? 0.9 : 0.4);
       }
 
-      // Diegetic radar alert ring for planets actively being explored or assaulted
       const inc = incomingKind.get(ps.id);
       vis.alertRing.visible = Boolean(inc) && this.surfacePlanetId !== ps.id;
       if (inc) {
-        const pulse = 1 + 0.28 * ((this.time * 1.4 + vis.pulsePhase) % 1);
+        const pulse = 1 + 0.35 * ((this.time * 1.4 + vis.pulsePhase) % 1);
         vis.alertRing.scale.setScalar(pulse);
         (vis.alertRing.material as T.MeshBasicMaterial).color.setHex(inc === 'attack' ? 0xfb7185 : 0x38bdf8);
         (vis.alertRing.material as T.MeshBasicMaterial).opacity = 1 - ((this.time * 1.4 + vis.pulsePhase) % 1) * 0.85;
       }
 
-      vis.extractorGroup.children.forEach((child, idx) => {
-        child.visible = idx < ps.extractor;
-      });
+      vis.extractorGroup.children.forEach((child, idx) => { child.visible = idx < ps.extractor; });
       vis.shipyardRing.visible = ps.shipyard > 0;
       vis.shieldDome.visible = ps.shield > 0;
-      if (vis.shieldDome.visible) {
-        vis.shieldDome.rotation.y += dt * 0.22;
-        (vis.shieldDome.material as T.MeshBasicMaterial).color.setHex(fCol);
-      }
+      if (vis.shieldDome.visible) (vis.shieldDome.material as T.MeshBasicMaterial).color.setHex(fCol);
       vis.warpBeacon.visible = ps.warpGate > 0;
     }
 
-    // Ledger-interpolated 3D starships & curved arcs
+    // Active fleets following live orbiting endpoints
     let shipIdx = 0;
     let arcIdx = 0;
     for (const f of sim.fleets) {
       const t = sim.fleetProgress(f);
       const isScout = f.mission === 1;
-      const fCol = isScout ? new T.Color(0x38bdf8) : FACTION_COLS[f.faction] || FACTION_COLS[1];
+      const isHazard = f.hazardBhId >= 0;
+      const fCol = isHazard ? new T.Color(0xf43f5e) : isScout ? new T.Color(0x38bdf8) : FACTION_COLS[f.faction] || FACTION_COLS[1];
 
       if (arcIdx < this.fleetArcPool.length && this.surfacePlanetId < 0) {
         const line = this.fleetArcPool[arcIdx++];
         const pos = line.geometry.attributes.position as T.BufferAttribute;
         const segs = pos.count - 1;
         for (let s = 0; s <= segs; s++) {
-          this.curvePoint(sim, f.fromPlanet, f.toPlanet, s / segs, v1);
+          this.curvePoint(f.fromPlanet, f.toPlanet, s / segs, v1);
           pos.setXYZ(s, v1.x, v1.y, v1.z);
         }
         pos.needsUpdate = true;
@@ -653,21 +759,20 @@ export class GalaxyView {
         line.visible = true;
       }
 
-      this.curvePoint(sim, f.fromPlanet, f.toPlanet, t, v1);
-      this.curvePoint(sim, f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2);
+      this.curvePoint(f.fromPlanet, f.toPlanet, t, v1);
+      this.curvePoint(f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2);
       v3.copy(v2).sub(v1);
       if (v3.lengthSq() < 1e-6) v3.set(0, 0, 1);
       else v3.normalize();
       q4.setFromUnitVectors(fwdZ, v3);
 
-      const wingCount = isScout ? 2 : Math.min(7, Math.max(2, Math.ceil(f.ships / 8)));
+      const wingCount = isScout ? 2 : Math.min(6, Math.max(2, Math.ceil(f.ships / 9)));
       const right = new T.Vector3().crossVectors(v3, upY).normalize();
       for (let w = 0; w < wingCount && shipIdx < 518; w++) {
         const side = w === 0 ? 0 : w % 2 === 1 ? Math.ceil(w / 2) : -Math.ceil(w / 2);
-        const back = Math.abs(side) * 2.2;
-        const scale = isScout ? 0.95 : w === 0 ? 1.45 : 0.95;
-        v2.copy(v1).addScaledVector(right, side * 2.4).addScaledVector(v3, -back);
-        v2.y += Math.sin(this.time * 4 + f.id + w) * 0.35;
+        const back = Math.abs(side) * 1.9;
+        const scale = isScout ? 0.72 : w === 0 ? 1.1 : 0.74;
+        v2.copy(v1).addScaledVector(right, side * 1.8).addScaledVector(v3, -back);
         m4.compose(v2, q4, new T.Vector3(scale, scale, scale));
         this.ships.setMatrixAt(shipIdx, m4);
         this.ships.setColorAt(shipIdx++, fCol);
@@ -729,37 +834,35 @@ export class GalaxyView {
       return true;
     });
 
-    // Camera modes: Title flyby | Galaxy Orbital | Planetary Surface Vista
+    // Camera modes
     if (mode === 'title') {
-      const a = this.time * 0.055;
-      this.cam.position.set(Math.sin(a) * 510, 290 + Math.sin(a * 1.4) * 32, Math.cos(a) * 510);
+      const a = this.time * 0.05;
+      this.cam.position.set(Math.sin(a) * 620, 320 + Math.sin(a * 1.4) * 35, Math.cos(a) * 620);
       this.cam.lookAt(0, 0, 0);
     } else if (this.surfacePlanetId >= 0) {
       const p = sim.planets[this.surfacePlanetId];
+      const live = this.planetLivePos[this.surfacePlanetId];
       const r = p.def.radius;
       const yaw = this.surfaceYaw + this.time * 0.04;
-      const eye = v1.set(
-        p.def.x + Math.sin(yaw) * r * 0.86,
-        p.def.y + r * 1.24,
-        p.def.z + Math.cos(yaw) * r * 0.86,
-      );
+      const eye = v1.set(live.x + Math.sin(yaw) * r * 0.92, live.y + r * 1.24, live.z + Math.cos(yaw) * r * 0.92);
+      // Look across the curved planet horizon straight toward its parent Sun!
+      const sys = sim.systems[p.def.systemId];
       const look = v2.set(
-        p.def.x - Math.sin(yaw) * r * 1.2,
-        p.def.y + r * 1.02,
-        p.def.z - Math.cos(yaw) * r * 1.2,
+        (live.x * 2 + sys.x) / 3,
+        live.y + r * 0.96,
+        (live.z * 2 + sys.z) / 3,
       );
       this.cam.position.lerp(eye, 1 - Math.exp(-dt * 5.5));
       this.cam.lookAt(look);
       this.surfaceSky.position.copy(this.cam.position);
       const sm = this.surfaceSky.material as T.ShaderMaterial;
-      sm.uniforms.uAlpha.value = Math.min(0.62, sm.uniforms.uAlpha.value + dt * 1.1);
+      sm.uniforms.uAlpha.value = Math.min(0.6, sm.uniforms.uAlpha.value + dt * 1.1);
     } else {
       const k = 1 - Math.exp(-dt * 11);
       this.camTarget.lerp(this.camGoal, k);
       this.camYaw += (this.goalYaw - this.camYaw) * k;
       this.camPitch += (this.goalPitch - this.camPitch) * k;
       this.camDist += (this.goalDist - this.camDist) * k;
-
       const cp = Math.cos(this.camPitch);
       const sp = Math.sin(this.camPitch);
       this.cam.position.set(
@@ -768,14 +871,11 @@ export class GalaxyView {
         this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
       );
       this.cam.lookAt(this.camTarget);
-
       if (this.shake > 0.005 && !this.calm) {
         this.cam.position.x += (Math.random() - 0.5) * this.shake * 4.0;
         this.cam.position.y += (Math.random() - 0.5) * this.shake * 4.0;
         this.shake *= Math.exp(-dt * 8);
-      } else {
-        this.shake = 0;
-      }
+      } else this.shake = 0;
     }
 
     this.renderer.render(this.scene, this.cam);
@@ -783,7 +883,7 @@ export class GalaxyView {
 
   fleetScreenPos(sim: Sim, f: FleetSim): { x: number; y: number; visible: boolean } {
     const t = sim.fleetProgress(f);
-    this.curvePoint(sim, f.fromPlanet, f.toPlanet, t, v1);
-    return this.project(v1.x, v1.y + 3.4, v1.z);
+    this.curvePoint(f.fromPlanet, f.toPlanet, t, v1);
+    return this.project(v1.x, v1.y + 2.4, v1.z);
   }
 }

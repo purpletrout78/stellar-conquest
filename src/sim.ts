@@ -1,5 +1,6 @@
 import {
   BIOMES,
+  DEFAULT_LEDGER_MS,
   DEFAULT_LEDGER_SECONDS,
   DIFFICULTIES,
   FACTIONS,
@@ -11,10 +12,13 @@ import {
   type UpgradeKind,
 } from './defs';
 import {
-  buildGalaxy,
+  buildGalaxyLayout,
   calcTravelLedgers,
+  checkBlackHoleHazard,
   effectiveDefense,
+  type BlackHoleBlueprint,
   type PlanetBlueprint,
+  type StarSystemBlueprint,
 } from './galaxy';
 import { rng } from './rng';
 
@@ -57,6 +61,10 @@ export interface FleetSim {
   mission: FleetMission; // 0 = Attack/Reinforce, 1 = Explore/Scout
   startLedger: number;
   arriveLedger: number;
+  startMs: number;
+  arriveMs: number;
+  hazardBhId: number; // -1 = safe route, >= 0 = crosses black hole gravity well
+  hazardLoss: number; // fraction [0..1] lost to gravitational pull
   txHash?: string;
 }
 
@@ -65,6 +73,7 @@ export type SimEvent =
   | { type: 'dispatch'; fleet: FleetSim }
   | { type: 'reinforce'; planetId: number; faction: FactionId; ships: number; total: number }
   | { type: 'explore'; planetId: number; faction: FactionId; firstTime: boolean; bonusA: number; bonusC: number; bonusF: number }
+  | { type: 'blackhole'; blackHoleName: string; faction: FactionId; lost: number; survived: number; bhId: number }
   | {
       type: 'battle';
       planetId: number;
@@ -80,13 +89,17 @@ export type SimEvent =
   | { type: 'win'; faction: FactionId; reason: 'supremacy' | 'relics'; ledger: number };
 
 export class Sim {
+  readonly systems: StarSystemBlueprint[];
   readonly blueprints: PlanetBlueprint[];
+  readonly blackHoles: BlackHoleBlueprint[];
   planets: PlanetSim[] = [];
   fleets: FleetSim[] = [];
   commanders = new Map<string, CommanderState>();
   events: SimEvent[] = [];
 
   ledger: number;
+  ledgerMs = Date.now();
+  protocolVersion = 30;
   subLedger = 0;
   ledgerSeconds = DEFAULT_LEDGER_SECONDS;
   nextFleetId = 1;
@@ -108,7 +121,10 @@ export class Sim {
     this.ledger = startLedger;
     this.difficulty = Math.max(0, Math.min(2, difficulty));
     this.rand = rng(seed ^ 0x9e3779b9);
-    this.blueprints = buildGalaxy(seed);
+    const layout = buildGalaxyLayout(seed);
+    this.systems = layout.systems;
+    this.blueprints = layout.planets;
+    this.blackHoles = layout.blackHoles;
     this.planets = this.blueprints.map((def) => ({
       id: def.id,
       def,
@@ -422,6 +438,15 @@ export class Sim {
       origin.warpGate > 0,
       mission === 1,
     );
+    const hazard = checkBlackHoleHazard(
+      origin.def.x,
+      origin.def.z,
+      target.def.x,
+      target.def.z,
+      this.blackHoles,
+    );
+    const nowMs = this.ledgerMs + Math.round(this.subLedger * this.ledgerSeconds * 1000);
+    const travelMs = Math.round(travel * Math.max(1500, this.ledgerSeconds * 1000 || DEFAULT_LEDGER_MS));
 
     const fleet: FleetSim = {
       id: this.nextFleetId++,
@@ -433,6 +458,10 @@ export class Sim {
       mission,
       startLedger: this.ledger,
       arriveLedger: this.ledger + travel,
+      startMs: nowMs,
+      arriveMs: nowMs + travelMs,
+      hazardBhId: hazard.hit ? hazard.hit.id : -1,
+      hazardLoss: hazard.lossFraction,
       txHash,
     };
     this.fleets.push(fleet);
@@ -453,6 +482,22 @@ export class Sim {
     for (const f of arriving) {
       const target = this.planets[f.toPlanet];
       if (!target) continue;
+
+      // Apply Black Hole gravitational hazard attrition if route crossed an event horizon!
+      if (f.hazardBhId >= 0 && f.hazardLoss > 0) {
+        const bh = this.blackHoles[f.hazardBhId];
+        const lost = Math.min(f.ships, Math.max(1, Math.round(f.ships * f.hazardLoss)));
+        f.ships -= lost;
+        this.events.push({
+          type: 'blackhole',
+          blackHoleName: bh?.name || 'Singularity',
+          faction: f.faction,
+          lost,
+          survived: f.ships,
+          bhId: f.hazardBhId,
+        });
+        if (f.ships <= 0) continue; // Entire fleet lost to the black hole!
+      }
 
       if (f.mission === 1) {
         // Explore / Scout mission!
@@ -618,7 +663,7 @@ export class Sim {
           this.upgradePlanet(bot.address, p.id, 5);
       }
 
-      // Fleet attacks / reinforcements
+      // Attack / Reinforce (prefer avoiding Black Hole hazards!)
       const ready = owned.filter((p) => p.ships >= 16).sort((a, b) => b.ships - a.ships);
       for (const src of ready.slice(0, 2)) {
         const avail = Math.floor((src.ships - 6) * 0.65);
@@ -629,7 +674,10 @@ export class Sim {
         for (const cand of this.planets) {
           if (cand.id === src.id || cand.owner === bot.address) continue;
           const dist = Math.hypot(cand.def.x - src.def.x, cand.def.z - src.def.z);
-          if (dist > 220 && !src.def.lanes.includes(cand.id)) continue;
+          if (dist > 280 && !src.def.lanes.includes(cand.id)) continue;
+
+          const hz = checkBlackHoleHazard(src.def.x, src.def.z, cand.def.x, cand.def.z, this.blackHoles);
+          if (hz.hit && hz.lossFraction > 0.45) continue;
 
           const alreadySent = this.fleets
             .filter((f) => f.toPlanet === cand.id && f.owner === bot.address && f.mission === 0)
@@ -684,6 +732,10 @@ export class Sim {
       mission: (Number(f.mission) as FleetMission) || 0,
       startLedger: Number(f.start_ledger),
       arriveLedger: Number(f.arrive_ledger),
+      startMs: Number(f.start_ms || this.ledgerMs),
+      arriveMs: Number(f.arrive_ms || this.ledgerMs + 8400),
+      hazardBhId: -1,
+      hazardLoss: 0,
     }));
   }
 }

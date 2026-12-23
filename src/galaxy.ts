@@ -1,159 +1,356 @@
 import { BIOMES, type BiomeId } from './defs';
 import { hash, noise3D, rng } from './rng';
 
-export interface PlanetBlueprint {
+export type StarClass = 'O' | 'G' | 'K' | 'M' | 'P'; // Blue, Yellow, Orange, Red Dwarf, Pulsar
+
+export interface StarSystemBlueprint {
   id: number;
   name: string;
   x: number;
   y: number;
   z: number;
-  radius: number;
+  sunRadius: number;
+  starClass: StarClass;
+  color: number;
+  coronaColor: number;
+  arm: number; // -1 = Core, 0..3 = Spiral Arm
+  planetIds: number[];
+}
+
+export interface BlackHoleBlueprint {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  horizonRadius: number; // visual pitch-black event horizon
+  dangerRadius: number;  // gravitational pull radius that damages/destroys fleets
+  isSupermassive: boolean;
+}
+
+export interface PlanetBlueprint {
+  id: number;
+  systemId: number;
+  name: string;
+  // Base orbital anchor (live position orbits around its parent Sun!)
+  x: number;
+  y: number;
+  z: number;
+  orbitRadius: number;
+  orbitAngle0: number;
+  orbitSpeed: number; // radians per second (visual Keplerian motion)
+  orbitInclination: number;
+  radius: number; // compact realistic size relative to its parent sun
   biome: BiomeId;
-  richness: 1 | 2 | 3; // 1 = Standard, 2 = Rich, 3 = Abundant
+  richness: 1 | 2 | 3;
   seed: number;
   neutralShips: number;
   ring: boolean;
   tilt: number;
   spin: number;
-  arm: number; // -1 = Core Relic, 0..3 = Spiral Arm index
+  arm: number;
   orbitRing: 0 | 1 | 2; // 0 = Core Relic, 1 = Mid Arm, 2 = Outer Frontier
-  homeSlot: number; // -1 if not a starting homeworld, 0..3 for empire spawns
+  homeSlot: number;
   lanes: number[];
 }
 
-export const GALAXY_SIZE = 48;
-export const GALAXY_RADIUS = 380;
-
-const SYLLABLES_A = [
-  'Sol', 'Ves', 'Zen', 'Pyr', 'Lyr', 'Cry', 'Vul', 'Aet', 'Ver', 'Gla', 'Nov', 'Cin',
-  'Hel', 'Pri', 'Aur', 'Fro', 'Ori', 'Lum', 'Kal', 'Thal', 'Nyx', 'Dra', 'Eos', 'Zeph',
-];
-const SYLLABLES_B = [
-  'ara', 'pera', 'ith', 'os', 'ia', 'on', 'can', 'ion', 'dant', 'cius', 'va', 'der',
-  'ios', 'ism', 'elia', 'helm', 'ionis', 'men', 'ris', 'os', 'ora', 'vex', 'lux', 'mar',
-];
-
-function planetName(id: number, r: () => number, isRelic: boolean): string {
-  if (isRelic) return ['Solara Core', 'Vespera Relic', 'Zenith Spire', 'Aether Crown'][id] || `Relic-${id}`;
-  const a = SYLLABLES_A[(id * 3 + Math.floor(r() * 5)) % SYLLABLES_A.length];
-  const b = SYLLABLES_B[(id * 5 + Math.floor(r() * 7)) % SYLLABLES_B.length];
-  return `${a}${b} ${['Prime', 'IV', 'II', 'IX', 'Reach', 'Drift', 'Gate', 'VII'][id % 8]}`;
+export interface GalaxyLayout {
+  systems: StarSystemBlueprint[];
+  planets: PlanetBlueprint[];
+  blackHoles: BlackHoleBlueprint[];
 }
 
+export const GALAXY_RADIUS = 520;
+
+const STAR_CLASSES: Record<StarClass, { color: number; corona: number; sunMin: number; sunMax: number }> = {
+  O: { color: 0xaad4ff, corona: 0x38bdf8, sunMin: 7.4, sunMax: 8.6 },
+  G: { color: 0xfff1bf, corona: 0xffc857, sunMin: 6.2, sunMax: 7.2 },
+  K: { color: 0xffc58a, corona: 0xff8c42, sunMin: 5.4, sunMax: 6.4 },
+  M: { color: 0xff947a, corona: 0xe64833, sunMin: 4.6, sunMax: 5.4 },
+  P: { color: 0xfff6d1, corona: 0xffd166, sunMin: 6.6, sunMax: 7.4 },
+};
+
+const SYS_NAMES = [
+  'Solara', 'Vespera', 'Zenith', 'Aetheris',
+  'Cygnus', 'Lyra', 'Pyros', 'Kaelon',
+  'Vega', 'Orionis', 'Thalassa', 'Helios',
+  'Nyxis', 'Draco', 'Arcturus', 'Eos',
+  'Polaris', 'Aurion',
+];
+
+const ROMAN = ['I', 'II', 'III', 'IV'];
+
 /**
- * Generates a true 4-arm barred spiral galaxy with 48 worlds:
- * - 4 Central Pulsar Relics around the galactic core (victory prizes)
- * - 4 sweeping logarithmic spiral arms with 11 worlds each (44 worlds)
- *   - 4 symmetric outer-mid homeworlds (one per spiral arm)
- *   - Richness tiers (1..3) so resource hotspots are visible across the arms
+ * Generates a realistic 4-arm barred spiral galaxy:
+ * - 1 Supermassive Black Hole at the galactic core (0, 0, 0) + 3 Rogue Stellar Black Holes
+ * - 16 Star Systems with glowing Suns distributed along 4 sweeping spiral arms
+ * - 40 compact planets orbiting their parent Suns in real Keplerian motion (2–3 per Sun!)
  */
-export function buildGalaxy(galaxySeed = 2026): PlanetBlueprint[] {
+export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
   const r = rng(galaxySeed ^ 0x5f3759df);
-  const blueprints: PlanetBlueprint[] = [];
+  const systems: StarSystemBlueprint[] = [];
+  const planets: PlanetBlueprint[] = [];
 
-  // 1. Galactic Core Relics (4 worlds orbiting the bright galactic bulge)
+  // 1. Black Holes: Supermassive Core + 3 Rogue Gravity Wells in cross-arm shortcuts
+  const blackHoles: BlackHoleBlueprint[] = [
+    {
+      id: 0,
+      name: 'Sagittarius Prime',
+      x: 0,
+      y: 0,
+      z: 0,
+      horizonRadius: 15,
+      dangerRadius: 52,
+      isSupermassive: true,
+    },
+    {
+      id: 1,
+      name: 'Gargantua-IX',
+      x: 195,
+      y: 4,
+      z: -155,
+      horizonRadius: 8.5,
+      dangerRadius: 46,
+      isSupermassive: false,
+    },
+    {
+      id: 2,
+      name: 'Erebus Rift',
+      x: -210,
+      y: -6,
+      z: 145,
+      horizonRadius: 8.5,
+      dangerRadius: 46,
+      isSupermassive: false,
+    },
+    {
+      id: 3,
+      name: 'Void Maw',
+      x: -145,
+      y: 5,
+      z: -215,
+      horizonRadius: 7.5,
+      dangerRadius: 42,
+      isSupermassive: false,
+    },
+  ];
+
+  // 2. Build 16 Star Systems (4 Inner Relic Systems + 12 Spiral Arm Systems = 3 per arm)
+  let sysId = 0;
+  let planetId = 0;
+
+  // 2a. 4 Core Relic Star Systems orbiting safely outside the Supermassive Black Hole
   for (let i = 0; i < 4; i++) {
-    const angle = (i / 4) * Math.PI * 2 + 0.35;
-    const dist = 56;
-    const x = Math.round(Math.cos(angle) * dist);
-    const z = Math.round(Math.sin(angle) * dist);
-    const y = (r() - 0.5) * 8;
-    const seed = hash(`stellar-planet-${galaxySeed}-${i}`);
-    blueprints.push({
-      id: i,
-      name: planetName(i, r, true),
-      x,
-      y,
-      z,
-      radius: 7.4,
-      biome: 4,
-      richness: 3,
-      seed,
-      neutralShips: 26,
-      ring: i % 2 === 0,
-      tilt: (r() - 0.5) * 0.45,
-      spin: 0.14 + r() * 0.1,
+    const angle = (i / 4) * Math.PI * 2 + 0.42;
+    const dist = 112;
+    const sx = Math.round(Math.cos(angle) * dist);
+    const sz = Math.round(Math.sin(angle) * dist);
+    const sy = (r() - 0.5) * 10;
+    const sc = STAR_CLASSES.P;
+    const sunRadius = sc.sunMin + r() * (sc.sunMax - sc.sunMin);
+    const sys: StarSystemBlueprint = {
+      id: sysId,
+      name: SYS_NAMES[sysId],
+      x: sx,
+      y: sy,
+      z: sz,
+      sunRadius,
+      starClass: 'P',
+      color: sc.color,
+      coronaColor: sc.corona,
       arm: -1,
-      orbitRing: 0,
-      homeSlot: -1,
-      lanes: [],
-    });
-  }
+      planetIds: [],
+    };
+    systems.push(sys);
 
-  // 2. Four Logarithmic Spiral Arms (11 planets per arm = 44 worlds)
-  let id = 4;
-  const perArm = 11;
-  const armCount = 4;
-  for (let arm = 0; arm < armCount; arm++) {
-    const baseAngle = (arm / armCount) * Math.PI * 2;
-    for (let step = 0; step < perArm; step++) {
-      const t = step / (perArm - 1); // 0 = near core, 1 = outer rim
-      const dist = 94 + t * (GALAXY_RADIUS - 102);
-      const twist = t * 2.15; // smooth sweeping spiral curvature
-      const jitterAng = (r() - 0.5) * (0.12 + t * 0.14);
-      const jitterRad = (r() - 0.5) * 20;
-      const angle = baseAngle + twist + jitterAng;
-      const rad = dist + jitterRad;
-      const x = Math.round(Math.cos(angle) * rad);
-      const z = Math.round(Math.sin(angle) * rad);
-      const y = (r() - 0.5) * (10 + t * 18);
-
-      const isHome = step === 6; // symmetric spawn point along each spiral arm
-      const biomePool: BiomeId[] = [0, 1, 2, 3];
-      const biome: BiomeId = isHome
-        ? 0
-        : biomePool[(arm + step * 3 + Math.floor(r() * 2)) % biomePool.length];
-      const richness: 1 | 2 | 3 = isHome
-        ? 2
-        : t < 0.35
-          ? 3
-          : r() > 0.52
-            ? 2
-            : 1;
-      const neutralShips = isHome ? 10 : Math.round(8 + (1 - t) * 11 + richness * 2);
-
-      const seed = hash(`stellar-planet-${galaxySeed}-${id}`);
-      blueprints.push({
-        id,
-        name: planetName(id, r, false),
-        x,
-        y,
-        z,
-        radius: isHome ? 6.8 : 4.6 + richness * 0.85 + r() * 0.45,
+    // 2 planets orbiting each core sun (1 Relic + 1 Forge/Crystal guardian)
+    for (let j = 0; j < 2; j++) {
+      const orbitRadius = sunRadius + 14 + j * 13;
+      const orbitAngle0 = r() * Math.PI * 2;
+      const orbitSpeed = (0.14 / Math.sqrt(orbitRadius / 18)) * (r() > 0.15 ? 1 : -1);
+      const isRelic = j === 0;
+      const biome: BiomeId = isRelic ? 4 : ((i % 2) + 1) as BiomeId;
+      const bp: PlanetBlueprint = {
+        id: planetId,
+        systemId: sys.id,
+        name: `${sys.name} ${ROMAN[j]}`,
+        x: Math.round(sx + Math.cos(orbitAngle0) * orbitRadius),
+        y: sy,
+        z: Math.round(sz + Math.sin(orbitAngle0) * orbitRadius),
+        orbitRadius,
+        orbitAngle0,
+        orbitSpeed,
+        orbitInclination: (r() - 0.5) * 0.12,
+        radius: isRelic ? 2.85 : 2.15,
         biome,
-        richness,
-        seed,
-        neutralShips,
-        ring: !isHome && r() > 0.72,
-        tilt: (r() - 0.5) * 0.55,
-        spin: (0.1 + r() * 0.16) * (r() > 0.18 ? 1 : -1),
-        arm,
-        orbitRing: t < 0.42 ? 1 : 2,
-        homeSlot: isHome ? arm : -1,
+        richness: isRelic ? 3 : 2,
+        seed: hash(`sc-planet-${galaxySeed}-${planetId}`),
+        neutralShips: isRelic ? 24 : 15,
+        ring: isRelic && i % 2 === 0,
+        tilt: (r() - 0.5) * 0.45,
+        spin: 0.25 + r() * 0.2,
+        arm: -1,
+        orbitRing: 0,
+        homeSlot: -1,
         lanes: [],
-      });
-      id++;
+      };
+      sys.planetIds.push(planetId);
+      planets.push(bp);
+      planetId++;
+    }
+    sysId++;
+  }
+
+  // 2b. 12 Spiral Arm Star Systems (3 per sweeping arm, 2–3 planets each!)
+  const classCycle: StarClass[] = ['G', 'K', 'O', 'M'];
+  for (let arm = 0; arm < 4; arm++) {
+    const baseAngle = (arm / 4) * Math.PI * 2;
+    for (let step = 0; step < 3; step++) {
+      const t = step / 2; // 0 = inner arm, 0.5 = mid arm (homeworld!), 1 = outer rim
+      const dist = 215 + t * 235;
+      const twist = 0.55 + t * 1.45;
+      const angle = baseAngle + twist + (r() - 0.5) * 0.12;
+      const sx = Math.round(Math.cos(angle) * dist);
+      const sz = Math.round(Math.sin(angle) * dist);
+      const sy = (r() - 0.5) * (12 + t * 16);
+
+      const starClass: StarClass = step === 1 ? 'G' : classCycle[(arm + step) % classCycle.length];
+      const sc = STAR_CLASSES[starClass];
+      const sunRadius = sc.sunMin + r() * (sc.sunMax - sc.sunMin);
+
+      const sys: StarSystemBlueprint = {
+        id: sysId,
+        name: SYS_NAMES[sysId % SYS_NAMES.length],
+        x: sx,
+        y: sy,
+        z: sz,
+        sunRadius,
+        starClass,
+        color: sc.color,
+        coronaColor: sc.corona,
+        arm,
+        planetIds: [],
+      };
+      systems.push(sys);
+
+      const numPlanets = step === 1 ? 3 : r() > 0.35 ? 3 : 2;
+      for (let j = 0; j < numPlanets; j++) {
+        const orbitRadius = sunRadius + 13 + j * 11.5;
+        const orbitAngle0 = (j / numPlanets) * Math.PI * 2 + r() * 0.9;
+        const orbitSpeed = (0.16 / Math.sqrt(orbitRadius / 16)) * (r() > 0.1 ? 1 : -1);
+        const isHome = step === 1 && j === 0;
+        const biomePool: BiomeId[] = [0, 1, 2, 3];
+        const biome: BiomeId = isHome ? 0 : biomePool[(arm + step + j * 2) % biomePool.length];
+        const richness: 1 | 2 | 3 = isHome ? 2 : t < 0.25 ? 3 : r() > 0.48 ? 2 : 1;
+
+        const bp: PlanetBlueprint = {
+          id: planetId,
+          systemId: sys.id,
+          name: `${sys.name} ${ROMAN[j]}`,
+          x: Math.round(sx + Math.cos(orbitAngle0) * orbitRadius),
+          y: sy,
+          z: Math.round(sz + Math.sin(orbitAngle0) * orbitRadius),
+          orbitRadius,
+          orbitAngle0,
+          orbitSpeed,
+          orbitInclination: (r() - 0.5) * 0.1,
+          radius: isHome ? 2.55 : 1.55 + richness * 0.32 + r() * 0.18,
+          biome,
+          richness,
+          seed: hash(`sc-planet-${galaxySeed}-${planetId}`),
+          neutralShips: isHome ? 10 : Math.round(8 + (1 - t) * 8 + richness * 2),
+          ring: !isHome && j === numPlanets - 1 && r() > 0.52,
+          tilt: (r() - 0.5) * 0.5,
+          spin: 0.22 + r() * 0.22,
+          arm,
+          orbitRing: step === 0 ? 1 : 2,
+          homeSlot: isHome ? arm : -1,
+          lanes: [],
+        };
+        sys.planetIds.push(planetId);
+        planets.push(bp);
+        planetId++;
+      }
+      sysId++;
     }
   }
 
-  // 3. Connect spiral arm chains + nearest cross-arm hyperlanes
-  for (const a of blueprints) {
-    const near = blueprints
-      .filter((b) => b.id !== a.id)
-      .map((b) => ({
-        id: b.id,
-        d: Math.hypot(a.x - b.x, a.z - b.z) * (a.arm === b.arm ? 0.78 : 1.0),
-      }))
+  // 3. Hyperlanes between planets inside the same star system + nearest inter-system gateways
+  for (const sys of systems) {
+    for (let i = 0; i < sys.planetIds.length - 1; i++) {
+      const a = planets[sys.planetIds[i]];
+      const b = planets[sys.planetIds[i + 1]];
+      if (!a.lanes.includes(b.id)) a.lanes.push(b.id);
+      if (!b.lanes.includes(a.id)) b.lanes.push(a.id);
+    }
+  }
+
+  for (const a of planets) {
+    const others = planets
+      .filter((b) => b.systemId !== a.systemId)
+      .map((b) => ({ id: b.id, d: Math.hypot(a.x - b.x, a.z - b.z) }))
       .sort((u, v) => u.d - v.d)
-      .slice(0, a.orbitRing === 0 ? 4 : 3);
-    for (const n of near) {
-      if (!a.lanes.includes(n.id)) a.lanes.push(n.id);
-      const other = blueprints[n.id];
-      if (!other.lanes.includes(a.id)) other.lanes.push(a.id);
+      .slice(0, a.orbitRing === 0 ? 2 : 1);
+    for (const o of others) {
+      if (!a.lanes.includes(o.id)) a.lanes.push(o.id);
+      if (!planets[o.id].lanes.includes(a.id)) planets[o.id].lanes.push(a.id);
     }
   }
 
-  return blueprints;
+  return { systems, planets, blackHoles };
+}
+
+/** Backwards-compatible wrapper for scripts needing just the planet list. */
+export function buildGalaxy(galaxySeed = 2026): PlanetBlueprint[] {
+  return buildGalaxyLayout(galaxySeed).planets;
+}
+
+/** Live orbital world position of a planet around its parent Sun at elapsed time `tSec`. */
+export function getPlanetOrbitPos(
+  bp: PlanetBlueprint,
+  sys: StarSystemBlueprint,
+  tSec: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const ang = bp.orbitAngle0 + tSec * bp.orbitSpeed;
+  out.x = sys.x + Math.cos(ang) * bp.orbitRadius;
+  out.z = sys.z + Math.sin(ang) * bp.orbitRadius;
+  out.y = sys.y + Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination);
+}
+
+/** Check if a straight/curved fleet path crosses any Black Hole's gravitational danger zone. */
+export function checkBlackHoleHazard(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  blackHoles: BlackHoleBlueprint[],
+): { hit: BlackHoleBlueprint | null; minDist: number; lossFraction: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz || 1;
+  let worst: BlackHoleBlueprint | null = null;
+  let bestRatio = 99;
+  let worstMinDist = 9999;
+
+  for (const bh of blackHoles) {
+    const t = Math.max(0.05, Math.min(0.95, ((bh.x - ax) * dx + (bh.z - az) * dz) / lenSq));
+    const px = ax + dx * t;
+    const pz = az + dz * t;
+    const d = Math.hypot(bh.x - px, bh.z - pz);
+    const ratio = d / bh.dangerRadius;
+    if (ratio < 1.0 && ratio < bestRatio) {
+      bestRatio = ratio;
+      worst = bh;
+      worstMinDist = d;
+    }
+  }
+
+  if (!worst) return { hit: null, minDist: worstMinDist, lossFraction: 0 };
+  // Inside event horizon = catastrophic loss (95%–100%); outer gravity well = 25%–75% loss
+  const depth = Math.max(0, Math.min(1, 1 - worstMinDist / worst.dangerRadius));
+  const lossFraction = worstMinDist <= worst.horizonRadius * 1.15 ? 0.96 : 0.22 + depth * 0.62;
+  return { hit: worst, minDist: worstMinDist, lossFraction };
 }
 
 export function samplePlanetTerrain(
@@ -181,8 +378,8 @@ export function calcTravelLedgers(
   const dx = Math.round(bx) - Math.round(ax);
   const dz = Math.round(bz) - Math.round(az);
   const dist = Math.floor(Math.sqrt(dx * dx + dz * dz));
-  const baseDiv = hasWarpGate ? 115 : 76;
-  const speedDiv = isScout ? baseDiv + 35 : baseDiv;
+  const baseDiv = hasWarpGate ? 140 : 95;
+  const speedDiv = isScout ? baseDiv + 40 : baseDiv;
   const raw = Math.floor((dist + speedDiv - 1) / speedDiv);
   return Math.max(2, Math.min(14, raw));
 }

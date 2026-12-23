@@ -95,12 +95,17 @@ pub struct Fleet {
     pub mission: u32, // 0 = Attack/Reinforce, 1 = Explore/Scout
     pub start_ledger: u32,
     pub arrive_ledger: u32,
+    /// Protocol 30 (Bell / CAP-0088) millisecond-accurate dispatch & arrival timestamps
+    pub start_ms: u64,
+    pub arrive_ms: u64,
 }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GalaxySnapshot {
     pub ledger: u32,
+    pub ledger_ms: u64,
+    pub protocol_version: u32,
     pub seed: u64,
     pub total_battles: u32,
     pub planets: Vec<PlanetState>,
@@ -511,6 +516,9 @@ impl StellarConquestContract {
             .instance()
             .set(&DataKey::NextFleetId, &(fleet_id + 1));
 
+        let now_ms = env.ledger().timestamp() * 1000;
+        let travel_ms = (travel_ledgers as u64) * 4_200;
+
         let fleet = Fleet {
             id: fleet_id,
             owner: owner.clone(),
@@ -521,6 +529,8 @@ impl StellarConquestContract {
             mission: mission.min(1),
             start_ledger: now,
             arrive_ledger: now + travel_ledgers,
+            start_ms: now_ms,
+            arrive_ms: now_ms + travel_ms,
         };
 
         planets.set(from_idx, origin);
@@ -564,6 +574,8 @@ impl StellarConquestContract {
 
         Ok(GalaxySnapshot {
             ledger: env.ledger().sequence(),
+            ledger_ms: env.ledger().timestamp() * 1000,
+            protocol_version: env.ledger().protocol_version(),
             seed,
             total_battles,
             planets,

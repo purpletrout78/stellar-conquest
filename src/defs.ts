@@ -209,8 +209,9 @@ export function upgradeCost(
 }
 
 export const DEFAULT_LEDGER_SECONDS = 4.2;
+export const DEFAULT_LEDGER_MS = 4_200;
 export const RELIC_HOLD_LEDGERS = 12;
-export const SUPREMACY_RATIO = 0.55; // Control >= 27 of 48 worlds in the spiral galaxy
+export const SUPREMACY_RATIO = 0.55; // Control >= 55% of worlds in the spiral galaxy
 
 export const DIFFICULTIES = [
   { id: 0, name: 'Cadet', aiInterval: 4, aggression: 0.72, startBonus: 0 },

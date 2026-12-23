@@ -12,7 +12,7 @@ import {
   type FleetMission,
   type UpgradeKind,
 } from './defs';
-import { calcTravelLedgers, effectiveDefense } from './galaxy';
+import { calcTravelLedgers, checkBlackHoleHazard, effectiveDefense } from './galaxy';
 import { SpaceSound } from './audio';
 import { Sim, type SimEvent } from './sim';
 import {
@@ -142,8 +142,10 @@ stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
   });
 
 // ---- Stellar Blockchain Sync ----
-stellar.onLedger = (seq, avgSec) => {
+stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
   sim.ledgerSeconds = avgSec;
+  sim.ledgerMs = ledgerMs;
+  sim.protocolVersion = protocolVersion;
   if (mode === 'play' && !paused && !signing) {
     if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
     else if (seq > sim.ledger) {
@@ -368,6 +370,18 @@ function handleEvent(ev: SimEvent): void {
           ev.firstTime ? `${pname} Discovered!` : `${pname} Resurveyed`,
           `+${ev.bonusA} Alloy · +${ev.bonusC} Crystal · +${ev.bonusF} Flux`,
           3.2,
+        );
+      }
+      break;
+    }
+    case 'blackhole': {
+      pushFeed(`⚠ ${ev.blackHoleName} swallowed ${ev.lost} ships (${ev.survived} left)`);
+      if (ev.faction === playerFaction) {
+        snd.fx('battle');
+        banner(
+          `${ev.blackHoleName} Hazard!`,
+          `Gravity well destroyed ${ev.lost} ships · ${ev.survived} survived`,
+          3.4,
         );
       }
       break;
@@ -603,9 +617,15 @@ function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics
 function updateLedgerHud(): void {
   const st = stellar.status;
   $('#ledger-pill').className = st.mode === 'contract' ? 'contract' : st.mode === 'testnet-live' ? 'live' : '';
-  $('#ledger-mode').textContent = st.mode === 'contract' ? 'SOROBAN' : st.mode === 'testnet-live' ? 'TESTNET' : 'LOCAL';
+  $('#ledger-mode').textContent =
+    st.mode === 'contract'
+      ? `P${st.protocolVersion} SOROBAN`
+      : st.mode === 'testnet-live'
+        ? `P${st.protocolVersion} BELL`
+        : 'LOCAL P30';
   $('#ledger-num').textContent = `L#${sim.ledger.toLocaleString()}`;
-  $('#ledger-sec').textContent = `${sim.ledgerSeconds.toFixed(1)}s`;
+  const elapsedMs = Math.round(sim.subLedger * sim.ledgerSeconds * 1000);
+  $('#ledger-sec').textContent = `+${elapsedMs}ms`;
 }
 
 function buildActionButtons(): void {
@@ -706,6 +726,7 @@ function updateHudFrame(): void {
 
   $('#ledger-fill').style.transform = `scaleX(${Math.max(0.02, sim.subLedger).toFixed(3)})`;
   $('#ledger-num').textContent = `L#${sim.ledger.toLocaleString()}`;
+  $('#ledger-sec').textContent = `+${Math.round(sim.subLedger * sim.ledgerSeconds * 1000)}ms`;
 
   // Dominance Bar
   const dom = $('#dom-bar');
@@ -755,7 +776,8 @@ function updateHudFrame(): void {
       tag.style.display = 'none';
       continue;
     }
-    const proj = view.project(p.def.x, p.def.y + p.def.radius * 1.65, p.def.z);
+    const livePos = view.planetLivePos[i] || p.def;
+    const proj = view.project(livePos.x, livePos.y + p.def.radius * 1.9, livePos.z);
     if (!proj.visible || proj.x < -60 || proj.x > innerWidth + 60 || proj.y < -40 || proj.y > innerHeight + 40) {
       tag.style.display = 'none';
       continue;
@@ -821,17 +843,28 @@ function updateHudFrame(): void {
     const src = sim.planets[previewSrc];
     const dst = sim.planets[hovered];
     const isScout = targetMode === 'scout';
-    view.setPreviewRoute(sim, previewSrc, hovered, isScout ? 0x38bdf8 : FACTIONS[playerFaction].hex);
+    const hazard = checkBlackHoleHazard(src.def.x, src.def.z, dst.def.x, dst.def.z, sim.blackHoles);
+    view.setPreviewRoute(previewSrc, hovered, hazard.hit ? 0xf43f5e : isScout ? 0x38bdf8 : FACTIONS[playerFaction].hex);
     const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0, isScout);
     const send = isScout ? Math.min(3, Math.max(1, src.ships - 1)) : Math.max(1, Math.min(src.ships - 1, Math.round((src.ships - 1) * dispatchRatio)));
     const def = effectiveDefense(dst.ships, dst.shield, dst.def.biome);
-    const verdict = isScout ? 'Discovery Cache Mission' : dst.owner === myAddr() ? 'Reinforce Ally' : send > def * 1.15 ? 'Victory Likely' : send > def * 0.85 ? 'Close Battle' : 'Heavy Defense';
+    const verdict = hazard.hit
+      ? `⚠ ${hazard.hit.name}: ~${Math.round(hazard.lossFraction * 100)}% fleet loss!`
+      : isScout
+        ? 'Discovery Cache Mission'
+        : dst.owner === myAddr()
+          ? 'Reinforce Ally'
+          : send > def * 1.15
+            ? 'Victory Likely'
+            : send > def * 0.85
+              ? 'Close Battle'
+              : 'Heavy Defense';
     routeTip.hidden = false;
-    routeTip.style.left = `${Math.min(innerWidth - 235, ptr.x + 18)}px`;
+    routeTip.style.left = `${Math.min(innerWidth - 265, ptr.x + 18)}px`;
     routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
-    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name}<br>ETA: <b>${eta} Ledgers</b> (~${Math.round(eta * sim.ledgerSeconds)}s) · ${verdict}`;
+    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name}<br>ETA: <b>${eta} Ledgers</b> (${Math.round(eta * sim.ledgerSeconds * 1000)}ms) · ${verdict}`;
   } else {
-    view.setPreviewRoute(sim, -1, -1, 0);
+    view.setPreviewRoute(-1, -1, 0);
     routeTip.hidden = true;
   }
 

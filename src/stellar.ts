@@ -58,6 +58,8 @@ export interface StellarStatus {
   xlmBalance: string;
   contractId: string;
   latestLedger: number;
+  ledgerMs: number;
+  protocolVersion: number;
   avgLedgerSec: number;
   rpcConnected: boolean;
 }
@@ -113,6 +115,8 @@ export class StellarBridge {
   private xlmBalance = '0';
   private contractId = '';
   private latestLedger = 0;
+  private ledgerMs = 0;
+  private protocolVersion = 30;
   private avgLedgerSec = 4.2;
   private rpcConnected = false;
 
@@ -121,7 +125,7 @@ export class StellarBridge {
   private txSeq = 1;
 
   txLog: TxRecord[] = [];
-  onLedger: (ledger: number, avgSec: number) => void = () => {};
+  onLedger: (ledger: number, avgSec: number, ledgerMs: number, protocolVersion: number) => void = () => {};
   onStatus: (status: StellarStatus) => void = () => {};
   onTxUpdate: (tx: TxRecord) => void = () => {};
   onChainSnapshot: (snap: {
@@ -189,6 +193,8 @@ export class StellarBridge {
       xlmBalance: this.xlmBalance,
       contractId: this.contractId,
       latestLedger: this.latestLedger,
+      ledgerMs: this.ledgerMs,
+      protocolVersion: this.protocolVersion,
       avgLedgerSec: this.avgLedgerSec,
       rpcConnected: this.rpcConnected,
     };
@@ -248,8 +254,11 @@ export class StellarBridge {
 
       if (seq > this.latestLedger) {
         this.latestLedger = seq;
+        this.protocolVersion = Number((info as any).protocolVersion || 30);
+        // Protocol 30 (Bell / CAP-0088): track millisecond ledger clock timestamp
+        this.ledgerMs = Date.now();
         this.lastLedgerWallMs = now;
-        this.onLedger(seq, this.avgLedgerSec);
+        this.onLedger(seq, this.avgLedgerSec, this.ledgerMs, this.protocolVersion);
         if (this.contractId) void this.fetchContractGalaxy();
       }
 
