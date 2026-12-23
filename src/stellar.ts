@@ -48,6 +48,7 @@ export interface ActionResult {
   ok: boolean;
   txHash?: string;
   ledger?: number;
+  neuralResult?: number;
   rejected?: boolean;
   error?: string;
 }
@@ -73,7 +74,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CDMNQBZ6QN22TRG3A5G7MCZMJ2V3TNFMAJYL64WTWXVI6XEBU2X26MHE';
+  'CC3X2ZLHALQOD5KUFASV4DNZIRU3MJTZGOOZDFKGI5SCROAJLG25EBLV';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -916,6 +917,99 @@ export class StellarBridge {
       return { ok: false, error: 'Timed out waiting for Soroban confirmation' };
     } catch (e: any) {
       return { ok: false, error: e?.message || 'Delegated order submission failed' };
+    }
+  }
+
+  /**
+   * Executes one turn of the On-Chain Soroban Integer Neural Network Admiral
+   * (`execute_neural_admiral_turn(agent, owner)`) using the browser's delegated `agentKeypair`
+   * (no wallet popup). Simulates first and skips TX submission if the neural net returns 0 (Hold).
+   */
+  async executeNeuralAdmiralTurnOnChain(): Promise<ActionResult> {
+    if (this.practiceLocalOnly || !this.rpcConnected || !this.contractId || !this.ownerAddress) {
+      return { ok: false, error: 'Not connected to Soroban Testnet contract' };
+    }
+
+    if (!this.agentKeypair) {
+      const ensured = await this.ensureDelegatedAgentKey();
+      if (!ensured.funded) {
+        return { ok: false, error: 'Delegated agent wallet is not funded on Testnet' };
+      }
+    }
+
+    const agent = this.agentKeypair!;
+    const agentPub = agent.publicKey();
+
+    try {
+      let agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+      if (!agentAccount) {
+        const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(agentPub)}`).catch(() => null);
+        if (resp?.ok) {
+          agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+        }
+      }
+      if (!agentAccount) {
+        return { ok: false, error: 'Delegated agent account not found on Stellar Testnet' };
+      }
+
+      const contract = new Contract(this.contractId);
+      const built = new TransactionBuilder(agentAccount, {
+        fee: '10000',
+        networkPassphrase: this.passphrase,
+      })
+        .addOperation(
+          contract.call(
+            'execute_neural_admiral_turn',
+            new Address(agentPub).toScVal(),
+            new Address(this.ownerAddress).toScVal(),
+          ),
+        )
+        .setTimeout(30)
+        .build();
+
+      const simRes = await this.rpcServer.simulateTransaction(built);
+      if (!rpc.Api.isSimulationSuccess(simRes)) {
+        return { ok: false, error: (simRes as any).error || 'Soroban neural admiral rejected turn' };
+      }
+
+      const neuralResult = simRes.result?.retval ? Number(scValToNative(simRes.result.retval)) : 0;
+      if (!Number.isFinite(neuralResult) || neuralResult <= 0) {
+        return { ok: true, neuralResult: 0 };
+      }
+
+      const assembled = rpc.assembleTransaction(built, simRes).build();
+      assembled.sign(agent);
+
+      const sent = await this.rpcServer.sendTransaction(assembled);
+      if (sent.status === 'ERROR') {
+        return { ok: false, error: 'Neural admiral turn rejected by Soroban RPC' };
+      }
+
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 1100));
+        const check = await this.rpcServer.getTransaction(sent.hash);
+        if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+          const ledger = check.ledger || this.latestLedger;
+          const rec: TxRecord = {
+            id: this.txSeq++,
+            action: `On-Chain Neural Admiral (Action #${neuralResult})`,
+            ledger,
+            hash: sent.hash,
+            status: 'confirmed',
+            url: explorerTxUrl(sent.hash),
+          };
+          this.pushTx(rec);
+          void this.fetchContractGalaxy();
+          return { ok: true, txHash: sent.hash, ledger, neuralResult };
+        }
+        if (check.status === rpc.Api.GetTransactionStatus.FAILED) {
+          return { ok: false, error: 'Neural admiral turn failed on ledger' };
+        }
+      }
+
+      return { ok: false, error: 'Timed out waiting for Soroban confirmation' };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || 'Neural admiral turn submission failed' };
     }
   }
 

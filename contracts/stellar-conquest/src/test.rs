@@ -290,3 +290,129 @@ fn test_ai_admiral_garrison_floor_and_cumulative_ship_cap() {
         Err(Ok(ConquestError::DoctrineCapExceeded))
     );
 }
+
+#[test]
+fn test_onchain_neural_admiral_inference_and_execution() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 40_000);
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let rogue = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 0,
+            x: 0,
+            z: 0,
+            biome: 4, // Core Relic fortress (heavily defended, 90 ships — NN must avoid suicide!)
+            neutral_ships: 90,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 1,
+            x: 160,
+            z: 0,
+            biome: 0, // Alice's homeworld
+            neutral_ships: 10,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 2,
+            x: 240,
+            z: 40,
+            biome: 2, // Bob's rival homeworld
+            neutral_ships: 12,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 3,
+            x: 260,
+            z: -30,
+            biome: 1, // Winnable unclaimed neutral world (6 ships, rich)
+            neutral_ships: 6,
+            richness: 3,
+        },
+    ];
+
+    client.init_galaxy(&admin, &2027u64, &inits);
+    client.join_galaxy(&alice, &1, &1); // Alice owns planet 1 (30 ships, 140 alloy, 40 $ASTRAL)
+    client.join_galaxy(&bob, &2, &2);   // Bob owns planet 2
+
+    // 1. Expansionist posture (posture = 1, ratio = 75%, max_alloy = 30, max_astral = 25)
+    client.set_admiral_doctrine(&alice, &agent, &true, &1, &75, &30, &25, &500);
+
+    // 1a. Unauthorized caller MUST be rejected by `execute_neural_admiral_turn`!
+    assert_eq!(
+        client.try_execute_neural_admiral_turn(&rogue, &alice),
+        Err(Ok(ConquestError::Unauthorized))
+    );
+
+    // 1b. `preview_neural_admiral` evaluates the 2-layer i32 MLP without mutating state:
+    // Must pick `action_kind = 0` (Fleet Expand) from planet 1 -> winnable neutral planet 3
+    // (ignoring rival planet 2 and avoiding 90-ship Core fortress planet 0!).
+    let preview = client.preview_neural_admiral(&alice).expect("expected neural decision");
+    assert_eq!(preview.0, 0); // action_kind = 0 (Fleet Expand)
+    assert_eq!(preview.1, 1); // from_planet = 1
+    assert_eq!(preview.2, 3); // to_planet = 3 (unclaimed winnable neutral)
+    assert!(preview.3 >= 15 && preview.3 <= 20);
+    assert!(preview.4 > 35);  // strictly beats Hold score
+    // Verify preview did not mutate fleets or garrison
+    assert_eq!(client.get_galaxy().fleets.len(), 0);
+    assert_eq!(client.get_galaxy().planets.get(1).unwrap().ships, 30);
+
+    // 1c. `execute_neural_admiral_turn` runs inference in WASM, dispatches the expansion fleet,
+    // and strictly preserves >= 10 ships on Alice's homeworld!
+    let sent = client.execute_neural_admiral_turn(&agent, &alice);
+    assert_eq!(sent, preview.3);
+    let post_expand = client.get_galaxy();
+    assert_eq!(post_expand.fleets.len(), 1);
+    assert_eq!(post_expand.fleets.get(0).unwrap().to_planet, 3);
+    assert!(post_expand.planets.get(1).unwrap().ships >= 10);
+
+    // 2. Defensive posture (posture = 0) with 30 Alloy cap & 25 $ASTRAL cap:
+    client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &30, &25, &500);
+
+    // 2a. With no incoming attack, Defensive Neural Admiral upgrades Aegis Shield (`action_kind = 2`)
+    let def_preview = client.preview_neural_admiral(&alice).expect("expected shield upgrade");
+    assert_eq!(def_preview.0, 2); // action_kind = 2 (Aegis Shield)
+    assert_eq!(def_preview.1, 1);
+    assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 1); // shield lvl -> 1
+    assert_eq!(client.get_galaxy().planets.get(1).unwrap().shield, 1);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 30);
+
+    // 2b. Alloy cap (30) is now exhausted and there is no threat -> NN cleanly chooses Hold (`None` / `Ok(0)`)!
+    assert_eq!(client.preview_neural_admiral(&alice), None);
+    assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 0);
+
+    // 2c. Rival Bob launches a hostile attack fleet at Alice's homeworld (planet 1)!
+    // Neural Admiral detects live incoming hostile threat (`f[2]=100, f[3]=100`) and triggers
+    // Emergency $ASTRAL Drop (`action_kind = 1`, +15 ships) within the 25 $ASTRAL cap!
+    client.dispatch_fleet(&bob, &2, &1, &18, &0);
+    let crisis_preview = client
+        .preview_neural_admiral(&alice)
+        .expect("expected emergency astral drop");
+    assert_eq!(crisis_preview.0, 1); // action_kind = 1 (Emergency $ASTRAL Drop)
+    assert_eq!(crisis_preview.1, 1);
+    assert_eq!(crisis_preview.3, 15);
+    assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 15);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().astral_spent, 25);
+
+    // 2d. Both Alloy (30/30) and $ASTRAL (25/25) caps are now exhausted -> NN strictly respects caps and Holds!
+    assert_eq!(client.preview_neural_admiral(&alice), None);
+    assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 0);
+
+    // Advance ledgers and confirm Alice's earlier NN-dispatched fleet conquered neutral planet 3!
+    env.ledger().with_mut(|li| li.sequence_number += 20);
+    assert_eq!(
+        client.get_galaxy().planets.get(3).unwrap().owner,
+        Some(alice.clone())
+    );
+}

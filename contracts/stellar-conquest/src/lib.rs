@@ -1,5 +1,7 @@
 #![no_std]
 
+mod admiral_nn;
+
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
     Vec,
@@ -163,7 +165,7 @@ pub struct GalaxySnapshot {
     pub motherships: Vec<Mothership>,
 }
 
-fn isqrt(n: i64) -> i64 {
+pub(crate) fn isqrt(n: i64) -> i64 {
     if n <= 0 {
         return 0;
     }
@@ -192,7 +194,7 @@ fn biome_rates(biome: u32, richness: u32) -> (i128, i128, i128, u32) {
     ((a * mult) / 100, (c * mult) / 100, (f * mult) / 100, s)
 }
 
-fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, now: u32) {
+pub(crate) fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, now: u32) {
     if now <= planet.last_ledger {
         return;
     }
@@ -220,7 +222,7 @@ fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, no
 
 /// Derives a planet's galactic orbit ring (`0` = Core Relic, `1` = Inner Arm, `2` = Outer Frontier)
 /// directly from its coordinates and biome without altering on-chain ABI structs.
-fn planet_orbit_ring(planet: &PlanetState) -> u32 {
+pub(crate) fn planet_orbit_ring(planet: &PlanetState) -> u32 {
     if planet.biome == 4 {
         return 0;
     }
@@ -1438,7 +1440,171 @@ impl StellarConquestContract {
             .get(&DataKey::Planets)
             .ok_or(ConquestError::NotInitialized)?;
 
-        let res = match action_kind {
+        let res = Self::apply_doctrine_action(
+            &env,
+            &owner,
+            &doc_key,
+            &mut doc,
+            &mut planets,
+            now,
+            action_kind,
+            from_planet,
+            to_planet,
+            ships,
+        )?;
+
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        Ok(res)
+    }
+
+    /// Read-only on-chain inference preview of the integer Neural Network Tactical Admiral.
+    /// Returns `Some((action_kind, from_planet, to_planet, ships, score))` without mutating state,
+    /// or `None` if the doctrine is inactive/expired or the highest-scoring neural choice is Hold.
+    pub fn preview_neural_admiral(
+        env: Env,
+        owner: Address,
+    ) -> Option<(u32, u32, u32, u32, i32)> {
+        let doc: AdmiralDoctrine = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Doctrine(owner.clone()))?;
+        let now = env.ledger().sequence();
+        if !doc.active || now > doc.expires_ledger {
+            return None;
+        }
+        let planets: Vec<PlanetState> = env.storage().persistent().get(&DataKey::Planets)?;
+        let fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        let opt_cmd: Option<Commander> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Commander(owner.clone()));
+        let astral_bal: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AstralBalance(owner.clone()))
+            .unwrap_or(0);
+
+        admiral_nn::decide_best_order(
+            &owner,
+            &doc,
+            &planets,
+            &fleets,
+            &opt_cmd,
+            astral_bal,
+            now,
+        )
+        .map(|d| (d.action_kind, d.from_planet, d.to_planet, d.ships, d.score))
+    }
+
+    /// Autonomous On-Chain Neural Admiral turn: runs the 2-layer fixed-point `i32` MLP directly
+    /// inside Soroban WASM over live galaxy state and executes the top-scoring legal tactical move.
+    /// Returns `Ok(0)` when the neural network elects to Hold / Stand By.
+    pub fn execute_neural_admiral_turn(
+        env: Env,
+        agent: Address,
+        owner: Address,
+    ) -> Result<u32, ConquestError> {
+        agent.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let doc_key = DataKey::Doctrine(owner.clone());
+        let mut doc: AdmiralDoctrine = env
+            .storage()
+            .persistent()
+            .get(&doc_key)
+            .ok_or(ConquestError::DoctrineInactive)?;
+        if !doc.active {
+            return Err(ConquestError::DoctrineInactive);
+        }
+        if doc.delegate_agent != agent {
+            return Err(ConquestError::Unauthorized);
+        }
+        let now = env.ledger().sequence();
+        if now > doc.expires_ledger {
+            return Err(ConquestError::DoctrineExpired);
+        }
+
+        let mut planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        let fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        let opt_cmd: Option<Commander> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Commander(owner.clone()));
+        let astral_bal: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AstralBalance(owner.clone()))
+            .unwrap_or(0);
+
+        let Some(decision) = admiral_nn::decide_best_order(
+            &owner,
+            &doc,
+            &planets,
+            &fleets,
+            &opt_cmd,
+            astral_bal,
+            now,
+        ) else {
+            bump_global_ttl(&env);
+            bump_player_ttl(&env, &owner);
+            return Ok(0);
+        };
+
+        let res = Self::apply_doctrine_action(
+            &env,
+            &owner,
+            &doc_key,
+            &mut doc,
+            &mut planets,
+            now,
+            decision.action_kind,
+            decision.from_planet,
+            decision.to_planet,
+            decision.ships,
+        )?;
+
+        env.events().publish(
+            (symbol_short!("nn_act"), owner.clone()),
+            (
+                decision.action_kind,
+                decision.from_planet,
+                decision.to_planet,
+                decision.ships,
+                decision.score,
+            ),
+        );
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        Ok(res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_doctrine_action(
+        env: &Env,
+        owner: &Address,
+        doc_key: &DataKey,
+        doc: &mut AdmiralDoctrine,
+        planets: &mut Vec<PlanetState>,
+        now: u32,
+        action_kind: u32,
+        from_planet: u32,
+        to_planet: u32,
+        ships: u32,
+    ) -> Result<u32, ConquestError> {
+        match action_kind {
             0 => {
                 // Automated fleet dispatch capped by `auto_defend_ratio` and strictly gated by `doc.posture`
                 if from_planet == to_planet {
@@ -1501,7 +1667,7 @@ impl StellarConquestContract {
                     return Err(ConquestError::DoctrineCapExceeded);
                 }
                 doc.ships_dispatched += send;
-                env.storage().persistent().set(&doc_key, &doc);
+                env.storage().persistent().set(doc_key, doc);
 
                 origin.ships -= send;
                 if let Some(mut c) = opt_cmd {
@@ -1539,9 +1705,9 @@ impl StellarConquestContract {
                     .storage()
                     .persistent()
                     .get(&DataKey::Fleets)
-                    .unwrap_or(Vec::new(&env));
+                    .unwrap_or(Vec::new(env));
                 fleets.push_back(fleet);
-                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.storage().persistent().set(&DataKey::Planets, planets);
                 env.storage().persistent().set(&DataKey::Fleets, &fleets);
                 env.events()
                     .publish((symbol_short!("ai_move"), owner.clone()), (from_planet, to_planet, send));
@@ -1567,11 +1733,11 @@ impl StellarConquestContract {
                     return Err(ConquestError::NotPlanetOwner);
                 }
                 doc.astral_spent += cost;
-                env.storage().persistent().set(&doc_key, &doc);
+                env.storage().persistent().set(doc_key, doc);
                 env.storage().persistent().set(&bal_key, &(bal - cost));
                 planet.ships += 15;
                 planets.set(idx, planet);
-                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.storage().persistent().set(&DataKey::Planets, planets);
                 env.events()
                     .publish((symbol_short!("ai_drop"), owner.clone()), (from_planet, 15u32));
                 Ok(15)
@@ -1610,18 +1776,14 @@ impl StellarConquestContract {
                 planet.shield += 1;
                 planets.set(idx, planet.clone());
                 env.storage().persistent().set(&cmd_key, &cmd);
-                env.storage().persistent().set(&doc_key, &doc);
-                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.storage().persistent().set(doc_key, doc);
+                env.storage().persistent().set(&DataKey::Planets, planets);
                 env.events()
                     .publish((symbol_short!("ai_shld"), owner.clone()), (from_planet, planet.shield));
                 Ok(planet.shield)
             }
             _ => Err(ConquestError::InvalidUpgrade),
-        }?;
-
-        bump_global_ttl(&env);
-        bump_player_ttl(&env, &owner);
-        Ok(res)
+        }
     }
 
     fn crank_arrivals(env: &Env) -> Result<u32, ConquestError> {
