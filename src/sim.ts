@@ -273,13 +273,13 @@ export class Sim {
     }
   }
 
-  stepWallClock(dtSeconds: number, autoAdvanceLedger: boolean): boolean {
+  stepWallClock(dtSeconds: number, autoAdvanceLedger: boolean, runBots = false): boolean {
     if (this.winner !== 0) return false;
     this.subLedger += dtSeconds / Math.max(0.5, this.ledgerSeconds);
     if (autoAdvanceLedger && this.subLedger >= 1) {
       const steps = Math.min(4, Math.floor(this.subLedger));
       this.subLedger -= steps;
-      this.advanceToLedger(this.ledger + steps, true);
+      this.advanceToLedger(this.ledger + steps, runBots);
       return true;
     }
     if (!autoAdvanceLedger && this.subLedger > 0.98) {

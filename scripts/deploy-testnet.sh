@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, deploy, and initialize the Stellar Conquest Soroban smart contract on Stellar Testnet.
-# Prerequisites: Rust toolchain (wasm32v1-none or wasm32-unknown-unknown) + Stellar CLI (`stellar`).
+# One-command build, deploy, and initialization for the persistent Stellar Conquest Soroban contract.
+# Uses the pre-funded deployer account in `.stellar-deployer.env` if present (10,000 Testnet XLM).
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTRACT_DIR="$ROOT_DIR/contracts"
 IDENTITY="${STELLAR_IDENTITY:-conquest-deployer}"
 NETWORK="${STELLAR_NETWORK:-testnet}"
+
+if ! command -v stellar >/dev/null 2>&1; then
+  echo "ERROR: 'stellar' CLI is not installed yet."
+  echo "Install Rust + wasm target + Stellar CLI with:"
+  echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+  echo "  rustup target add wasm32v1-none"
+  echo "  cargo install --locked stellar-cli"
+  exit 1
+fi
 
 echo "==> [1/4] Building Stellar Conquest Soroban contract..."
 cd "$CONTRACT_DIR"
@@ -18,11 +27,16 @@ if [ ! -f "$WASM_PATH" ]; then
   WASM_PATH="$CONTRACT_DIR/target/wasm32-unknown-unknown/release/stellar_conquest_contract.wasm"
 fi
 
-echo "==> [2/4] Ensuring Testnet deployer identity '$IDENTITY' is funded..."
+echo "==> [2/4] Loading funded Testnet deployer identity '$IDENTITY'..."
+if [ -f "$ROOT_DIR/.stellar-deployer.env" ]; then
+  # shellcheck disable=SC1090
+  source "$ROOT_DIR/.stellar-deployer.env"
+  if ! stellar keys address "$IDENTITY" >/dev/null 2>&1; then
+    STELLAR_SECRET_KEY="$DEPLOYER_SECRET" stellar keys add "$IDENTITY" --secret-key || true
+  fi
+fi
 if ! stellar keys address "$IDENTITY" >/dev/null 2>&1; then
   stellar keys generate "$IDENTITY" --network "$NETWORK" --fund
-else
-  stellar keys fund "$IDENTITY" --network "$NETWORK" || true
 fi
 ADMIN_ADDR="$(stellar keys address "$IDENTITY")"
 echo "    Deployer address: $ADMIN_ADDR"
@@ -34,7 +48,7 @@ CONTRACT_ID="$(stellar contract deploy \
   --network "$NETWORK")"
 echo "    Deployed Contract ID: $CONTRACT_ID"
 
-echo "==> [4/4] Initializing Full Orbit 18-planet galaxy sector on-chain..."
+echo "==> [4/4] Initializing single persistent multi-sun spiral galaxy on-chain..."
 node "$ROOT_DIR/scripts/init-galaxy.mjs" "$CONTRACT_ID" "$IDENTITY" "$NETWORK"
 
 ENV_FILE="$ROOT_DIR/.env"
@@ -46,7 +60,8 @@ else
 fi
 
 echo ""
-echo "Stellar Conquest is live on Stellar Testnet!"
+echo "Persistent Stellar Conquest is LIVE on Stellar Testnet!"
 echo "  Contract ID : $CONTRACT_ID"
 echo "  Explorer    : https://stellar.expert/explorer/testnet/contract/$CONTRACT_ID"
 echo "  Saved to    : $ENV_FILE"
+echo "Restart 'pnpm dev' and click 'Enter Persistent Galaxy'!"

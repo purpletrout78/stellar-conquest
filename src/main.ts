@@ -45,6 +45,7 @@ let sim = new Sim(2026, 6_394_500, 1);
 const view = new GalaxyView(canvas, sim);
 
 let mode: 'title' | 'play' = 'title';
+let gameKind: 'persistent' | 'practice' = 'persistent';
 let paused = false;
 let signing = false;
 let playerFaction: FactionId = 1;
@@ -147,10 +148,11 @@ stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
   sim.ledgerSeconds = avgSec;
   sim.ledgerMs = ledgerMs;
   sim.protocolVersion = protocolVersion;
-  if (mode === 'play' && !paused && !signing) {
+  const keepRunning = gameKind === 'persistent' || (!paused && !signing);
+  if (mode === 'play' && keepRunning) {
     if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
     else if (seq > sim.ledger) {
-      sim.advanceToLedger(seq, true);
+      sim.advanceToLedger(seq, gameKind === 'practice');
       drainSimEvents();
     }
   } else if (mode === 'title') {
@@ -187,8 +189,9 @@ stellar.onChainSnapshot = (snap) => {
 };
 
 // ---- Match Lifecycle ----
-async function startNewMatch(): Promise<void> {
+async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Promise<void> {
   snd.start();
+  gameKind = kind;
   const startL = stellar.status.latestLedger || 6_394_500;
   const candidateSim = new Sim(2026, startL, difficulty);
   const homeId = candidateSim.homeworldForFaction(playerFaction);
@@ -216,17 +219,35 @@ async function startNewMatch(): Promise<void> {
       : FACTIONS[playerFaction].name;
 
   sim.joinCommander(addr, cmdName, playerFaction, false, homeId);
-  sim.populateBots(4);
+  if (kind === 'practice') {
+    sim.populateBots(4);
+  }
   sim.events.length = 0;
 
+  // In persistent mode, immediately fetch live galaxy state from Soroban if contract is connected
+  if (kind === 'persistent' && stellar.status.contractId) {
+    void stellar.fetchContractGalaxy();
+  }
+
   selected.add(homeId);
-  view.focusPlanet(sim, homeId, 200);
+  view.focusPlanet(sim, homeId, 115);
   hud.hidden = false;
   closeMenu();
   updateLedgerHud();
   updateDock();
-  pushFeed(`Claimed ${homeName} on L#${sim.ledger}`, res.txHash ? `https://stellar.expert/explorer/testnet/tx/${res.txHash}` : undefined);
-  banner('Spiral Galaxy Unlocked', 'Zoom right onto any world for Surface View · Control 4 Core Relics or 55% of systems.', 4.5);
+  pushFeed(
+    kind === 'persistent'
+      ? `Joined Persistent Galaxy at ${homeName} (L#${sim.ledger})`
+      : `Practice vs AI Bots at ${homeName} (L#${sim.ledger})`,
+    res.txHash ? `https://stellar.expert/explorer/testnet/tx/${res.txHash}` : undefined,
+  );
+  banner(
+    kind === 'persistent' ? 'Persistent Galaxy Live' : 'Practice Sector (AI Bots)',
+    kind === 'persistent'
+      ? 'This single universe never stops — fleets and harvests advance on every Stellar ledger.'
+      : 'Testing mode against 3 AI empires. Switch to Enter Persistent Galaxy for real multiplayer.',
+    4.5,
+  );
   snd.fx('capture');
 }
 
@@ -521,17 +542,19 @@ function showTitleMenu(): void {
     diffSeg.append(b);
   });
 
-  const playBtn = el('button', 'btn go', 'Launch Conquest');
-  playBtn.onclick = () => void startNewMatch();
+  const playBtn = el('button', 'btn go', 'Enter Persistent Galaxy');
+  playBtn.onclick = () => void startNewMatch('persistent');
+  const practiceBtn = el('button', 'btn', 'Practice vs AI Bots');
+  practiceBtn.onclick = () => void startNewMatch('practice');
   const walletBtn = el('button', 'btn', 'Stellar Wallet & Contract');
   walletBtn.onclick = () => showWalletModal(() => showTitleMenu());
 
   const btns = el('div', 'btns');
-  btns.append(playBtn, walletBtn);
+  btns.append(playBtn, practiceBtn, walletBtn);
 
   card.append(
     h1,
-    el('p', '', 'A massive 4-arm barred spiral galaxy synchronized purely on the Stellar blockchain. Every order is confirmed by your wallet before executing.'),
+    el('p', '', 'One single persistent galaxy on the Stellar blockchain that never stops — even while you are offline. Every order is confirmed by your wallet.'),
     statusBox,
     facLabel,
     facSeg,
@@ -546,19 +569,25 @@ function showPauseMenu(): void {
   paused = true;
   const card = el('div', 'card');
   card.append(
-    el('h2', '', 'Command Paused'),
-    el('p', '', 'All multiplayer state lives on the Stellar blockchain — no P2P servers required.'),
+    el('h2', '', gameKind === 'persistent' ? 'Galaxy Menu (World Keeps Running)' : 'Practice Paused'),
+    el(
+      'p',
+      '',
+      gameKind === 'persistent'
+        ? 'The persistent Stellar galaxy never stops — real players, ledger clocks, and fleets continue advancing even while this menu is open.'
+        : 'Practice mode against AI bots is paused.',
+    ),
   );
   const btns = el('div', 'btns');
   const resume = el('button', 'btn go', 'Resume');
   resume.onclick = () => { paused = false; closeMenu(); };
   const wallet = el('button', 'btn', 'Stellar Wallet & TX Log');
   wallet.onclick = () => showWalletModal(() => showPauseMenu());
-  const restart = el('button', 'btn', 'New Campaign');
-  restart.onclick = () => void startNewMatch();
+  const practice = el('button', 'btn', 'Practice vs AI Bots');
+  practice.onclick = () => void startNewMatch('practice');
   const quit = el('button', 'btn', 'Title Screen');
   quit.onclick = () => returnToTitle();
-  btns.append(resume, wallet, restart, quit);
+  btns.append(resume, wallet, practice, quit);
   card.append(btns);
   openMenu(true, card);
 }
@@ -1087,17 +1116,20 @@ function frame(now: number): void {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
   lastNow = now;
 
-  if (mode === 'play' && !paused && !signing) {
-    const panSpd = 460 * dt;
-    if (keys.has('KeyW') || keys.has('ArrowUp')) view.panCamera(0, panSpd);
-    if (keys.has('KeyS') || keys.has('ArrowDown')) view.panCamera(0, -panSpd);
-    if (keys.has('KeyA') || keys.has('ArrowLeft')) view.panCamera(panSpd, 0);
-    if (keys.has('KeyD') || keys.has('ArrowRight')) view.panCamera(-panSpd, 0);
-    if (keys.has('KeyQ')) view.orbitCamera(-210 * dt, 0);
-    if (keys.has('KeyE')) view.orbitCamera(210 * dt, 0);
+  // In persistent galaxy mode, the universe NEVER stops even when menu is open!
+  if (mode === 'play' && (gameKind === 'persistent' || (!paused && !signing))) {
+    if (!paused && !signing) {
+      const panSpd = 460 * dt;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) view.panCamera(0, panSpd);
+      if (keys.has('KeyS') || keys.has('ArrowDown')) view.panCamera(0, -panSpd);
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) view.panCamera(panSpd, 0);
+      if (keys.has('KeyD') || keys.has('ArrowRight')) view.panCamera(-panSpd, 0);
+      if (keys.has('KeyQ')) view.orbitCamera(-210 * dt, 0);
+      if (keys.has('KeyE')) view.orbitCamera(210 * dt, 0);
+    }
 
     const autoLedger = !stellar.status.rpcConnected;
-    if (sim.stepWallClock(dt, autoLedger)) drainSimEvents();
+    if (sim.stepWallClock(dt, autoLedger, gameKind === 'practice')) drainSimEvents();
   }
 
   view.update(sim, dt, mode, selected, hovered);
