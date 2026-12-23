@@ -1,7 +1,14 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BIOMES, FACTIONS } from './defs';
-import { samplePlanetTerrain, type PlanetBlueprint, type StarSystemBlueprint } from './galaxy';
+import {
+  GALAXY_RADIUS,
+  getPlanetOrbitPos,
+  getSystemOrbitPos,
+  samplePlanetTerrain,
+  type PlanetBlueprint,
+  type StarSystemBlueprint,
+} from './galaxy';
 import { buildShipGeometry } from './models';
 import { rng } from './rng';
 import type { PlanetSim, Sim } from './sim';
@@ -723,6 +730,7 @@ const v1 = new T.Vector3();
 const v2 = new T.Vector3();
 const v3 = new T.Vector3();
 const v4 = new T.Vector3();
+const v5 = new T.Vector3();
 const upY = new T.Vector3(0, 1, 0);
 const fwdZ = new T.Vector3(0, 0, 1);
 const col = new T.Color();
@@ -754,6 +762,10 @@ export class PlanetSurfaceScene {
   private shake = 0;
 
   private worldGroup = new T.Group();
+  private celestialGroup = new T.Group();
+  private bhDiskMats: T.ShaderMaterial[] = [];
+  private glowTex: T.CanvasTexture;
+  private dustTex: T.CanvasTexture;
   private disposableGeos: T.BufferGeometry[] = [];
   private disposableMats: T.Material[] = [];
 
@@ -806,9 +818,15 @@ export class PlanetSurfaceScene {
 
   constructor() {
     this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
-    // Realistic spherical Day / Twilight / Night atmospheric + cosmic sky dome
+    this.scene.background = new T.Color(0x02040c);
+    this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
+    this.dustTex = this.makeRadialTex('rgba(255,255,255,0.5)', 'rgba(180,210,255,0.16)', 'rgba(0,0,0,0)');
+
+    // Real Atmospheric Scattering Dome: opaque/lush on Day Side -> sunset on Terminator -> transparent on Night Side
+    // so the REAL Spiral Galaxy, Black Holes, 16 Suns, and Sibling Planets shine through!
     this.skyMat = new T.ShaderMaterial({
       side: T.BackSide,
+      transparent: true,
       depthWrite: false,
       uniforms: {
         uTop: { value: new T.Color(0x164e8f) },
@@ -831,64 +849,41 @@ export class PlanetSurfaceScene {
         uniform vec3 uTop, uHor, uSunDir, uSunCol, uLocalUp;
         uniform float uDay, uTime;
 
-        float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-
         void main() {
           vec3 d = normalize(vDir);
           float elev = dot(d, normalize(uLocalUp));
-          float h = smoothstep(-0.28, 0.52, elev);
+          float h = smoothstep(-0.22, 0.56, elev);
 
-          // Day sky gradient
+          // Day atmospheric Rayleigh gradient + subtle Mie forward-scattering halo around the parent Sun
           vec3 daySky = mix(uHor, uTop, h);
+          float sd = max(0.0, dot(d, normalize(uSunDir)));
+          daySky += uSunCol * (pow(sd, 12.0) * 0.24 + pow(sd, 3.0) * 0.08) * uDay;
 
-          // Deep cosmic night sky (visible on the dark side of the planet!)
-          vec3 nightSky = mix(vec3(0.025, 0.04, 0.11), vec3(0.008, 0.012, 0.038), h);
+          // Warm twilight / sunset scattering band along the day/night terminator
+          float twilight = exp(-pow((uDay - 0.34) * 3.4, 2.0)) * smoothstep(0.55, -0.12, elev);
+          vec3 sunsetCol = mix(vec3(0.95, 0.34, 0.16), vec3(0.62, 0.24, 0.52), h) * twilight;
 
-          // Milky Way galactic nebula band arching across the night sky
-          float band = exp(-pow(dot(d, normalize(vec3(0.45, 0.72, 0.52))) * 3.8, 2.0));
-          float nebNoise = 0.5 + 0.5 * sin(d.x * 9.0 + d.z * 7.0) * cos(d.y * 8.0 - d.x * 5.0);
-          vec3 milkyWay = mix(vec3(0.09, 0.18, 0.42), vec3(0.32, 0.14, 0.46), nebNoise) * band * 0.72;
+          // Faint biome-tinted atmospheric airglow near the horizon at night
+          vec3 nightAirglow = mix(uHor * 0.16, vec3(0.015, 0.025, 0.065), h);
 
-          // Twilight sunset glow near the day/night terminator
-          float twilight = exp(-pow((uDay - 0.35) * 3.8, 2.0)) * smoothstep(0.45, -0.1, elev);
-          vec3 sunsetCol = vec3(0.95, 0.36, 0.18) * twilight * 0.75;
+          vec3 colOut = mix(nightAirglow, daySky, smoothstep(0.05, 0.92, uDay)) + sunsetCol * 0.9;
 
-          vec3 c = mix(nightSky + milkyWay, daySky, uDay) + sunsetCol;
+          // Alpha: lush opaque sky during day (veiling faint stars), fading to crystal-clear transparent void at night!
+          float dayAlpha = mix(0.95, 0.78, h);
+          float nightAlpha = mix(0.16, 0.015, h);
+          float alpha = mix(nightAlpha, dayAlpha, smoothstep(0.04, 0.88, uDay));
+          alpha = clamp(alpha + twilight * 0.45, 0.0, 0.97);
 
-          // Sun disc & corona (fades naturally as the sun dips behind the planet horizon)
-          float sd = dot(d, normalize(uSunDir));
-          float sunVis = smoothstep(-0.18, 0.12, elev + 0.25) * smoothstep(0.05, 0.38, uDay);
-          float disc = smoothstep(0.992, 0.995, sd) * sunVis;
-          c += uSunCol * (pow(max(0.0, sd), 36.0) * 0.55 + pow(max(0.0, sd), 6.0) * 0.16) * sunVis + disc * uSunCol * 2.5;
-
-          // Distant sister moon / ringed gas giant visible in the night sky
-          vec3 moonDir = normalize(-uSunDir * 0.65 + vec3(0.5, 0.55, 0.25));
-          float md = dot(d, moonDir);
-          float moonDisc = smoothstep(0.9945, 0.9958, md);
-          float moonLit = smoothstep(-0.2, 0.5, dot(normalize(d - moonDir * md), uSunDir) + 0.35);
-          c += vec3(0.75, 0.85, 1.0) * moonDisc * (0.25 + 0.75 * moonLit) * (1.0 - uDay * 0.65);
-
-          // Multi-layer starfield: bright & crisp on the night side, subtle at zenith during day
-          float starVis = mix(1.0, smoothstep(0.2, 0.82, elev) * 0.45, uDay);
-          vec3 g1 = d * 155.0;
-          float r1 = hash3(floor(g1));
-          float s1 = step(0.985, r1) * smoothstep(0.36, 0.0, length(fract(g1) - 0.5));
-          vec3 g2 = d * 280.0;
-          float r2 = hash3(floor(g2));
-          float s2 = step(0.989, r2) * smoothstep(0.32, 0.0, length(fract(g2) - 0.5));
-          float twk = 0.68 + 0.32 * sin(uTime * 1.9 + r1 * 620.0);
-          vec3 starCol = mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.9, 0.72), fract(r1 * 17.3));
-          c += starCol * (s1 * twk * 1.35 + s2 * 0.75) * starVis * (1.0 - disc);
-
-          gl_FragColor = vec4(c, 1.0);
+          gl_FragColor = vec4(colOut, alpha);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
       `,
     });
-    const sky = new T.Mesh(new T.SphereGeometry(980, 36, 24), this.skyMat);
+    const sky = new T.Mesh(new T.SphereGeometry(700, 36, 24), this.skyMat);
     sky.name = 'surface-sky';
-    this.scene.add(sky);
+    sky.renderOrder = -10;
+    this.scene.add(this.celestialGroup, sky);
 
     this.hemiLight = new T.HemisphereLight(0xd4ebff, 0x3b3348, 1.15);
     this.sunLight = new T.DirectionalLight(0xfff3d4, 2.3);
@@ -931,8 +926,24 @@ export class PlanetSurfaceScene {
     this.cam.updateProjectionMatrix();
   }
 
+  private makeRadialTex(c0: string, c1: string, c2: string): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, c0);
+    g.addColorStop(0.32, c1);
+    g.addColorStop(0.68, c2);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    return new T.CanvasTexture(c);
+  }
+
   private clearWorld(): void {
     this.worldGroup.clear();
+    this.celestialGroup.clear();
+    this.bhDiskMats = [];
     for (const g of this.disposableGeos) g.dispose();
     for (const m of this.disposableMats) m.dispose();
     this.disposableGeos = [];
@@ -963,8 +974,443 @@ export class PlanetSurfaceScene {
     return m;
   }
 
+  /**
+   * Build the REAL Stellar Conquest Galaxy in the planet's sky:
+   * - True 4-arm spiral galaxy starfield & nebula clouds viewed from this planet's live position
+   * - True Supermassive Core Black Hole + 3 Rogue Black Holes with swirling accretion disks
+   * - True Parent Sun (blazing through day atmosphere) + 15 distant Star Systems in spectral colors
+   * - True Sibling Planets rendered as sunlit crescent/gibbous worlds
+   */
+  private buildRealGalaxySky(
+    bp: PlanetBlueprint,
+    sys: StarSystemBlueprint,
+    sim: Sim,
+    galaxyTime: number,
+    myPos: T.Vector3,
+    galToSkyQuat: T.Quaternion,
+  ): void {
+    const r = rng(sim.seed + 2026);
+    const tmp = new T.Color();
+    const rel = new T.Vector3();
+    const sysPos = new T.Vector3();
+    const otherPos = new T.Vector3();
+
+    // 1. Real Barred-Spiral Galaxy Starfield (2,600 stars sampled from the actual galaxy layout)
+    const starCount = 2600;
+    const starPos = new Float32Array(starCount * 3);
+    const starCol = new Float32Array(starCount * 3);
+    const coreCol = new T.Color(0xffe8b8);
+    const midCol = new T.Color(0x70c4ff);
+    const outerCol = new T.Color(0xa78bfa);
+    const roseCol = new T.Color(0xff6b9d);
+
+    for (let i = 0; i < starCount; i++) {
+      const isBulge = i < 560;
+      let gx = 0;
+      let gy = 0;
+      let gz = 0;
+      if (isBulge) {
+        const rad = 18 + Math.pow(r(), 1.6) * 105;
+        const ang = r() * Math.PI * 2;
+        gx = Math.cos(ang) * rad * 1.1;
+        gz = Math.sin(ang) * rad * 0.95;
+        gy = (r() - 0.5) * 32 * (1 - rad / 135);
+        tmp.copy(coreCol).lerp(new T.Color(0xffa94d), rad / 130);
+      } else {
+        const arm = i % 4;
+        const t = Math.pow(r(), 0.78);
+        const dist = 62 + t * (GALAXY_RADIUS + 110);
+        const twist = t * 2.35;
+        const spread = (r() + r() - 1) * (0.14 + t * 0.4);
+        const angle = (arm / 4) * Math.PI * 2 + twist + spread;
+        gx = Math.cos(angle) * dist;
+        gz = Math.sin(angle) * dist;
+        gy = (r() - 0.5) * (24 * (1 - t * 0.55) + 10);
+        if (r() < 0.085 && t > 0.12 && t < 0.85) tmp.copy(roseCol);
+        else tmp.copy(coreCol).lerp(midCol, Math.min(1, t * 1.15)).lerp(outerCol, Math.max(0, t - 0.45));
+      }
+      rel.set(gx - myPos.x, gy - myPos.y, gz - myPos.z);
+      const d = rel.length();
+      if (d > 1e-3) rel.divideScalar(d);
+      else rel.set(0, 1, 0);
+      rel.applyQuaternion(galToSkyQuat);
+
+      const skyR = 820;
+      starPos[i * 3] = rel.x * skyR;
+      starPos[i * 3 + 1] = rel.y * skyR;
+      starPos[i * 3 + 2] = rel.z * skyR;
+
+      const bright = T.MathUtils.clamp(1.25 / (0.65 + d / 440), 0.45, 1.35);
+      starCol[i * 3] = Math.min(1, tmp.r * bright);
+      starCol[i * 3 + 1] = Math.min(1, tmp.g * bright);
+      starCol[i * 3 + 2] = Math.min(1, tmp.b * bright);
+    }
+
+    const starGeo = this.keepGeo(new T.BufferGeometry());
+    starGeo.setAttribute('position', new T.BufferAttribute(starPos, 3));
+    starGeo.setAttribute('color', new T.BufferAttribute(starCol, 3));
+    const starMat = this.keepMat(
+      new T.PointsMaterial({
+        size: 6.2,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.96,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        map: this.glowTex,
+      }),
+    );
+    const starPoints = new T.Points(starGeo, starMat);
+    starPoints.renderOrder = -20;
+    this.celestialGroup.add(starPoints);
+
+    // 2. Real Spiral Arm & Galactic Bulge Nebula Glow Clouds (true directions from this planet)
+    const nebPalette = [0x38bdf8, 0x8b5cf6, 0xec4899, 0xfbbf24];
+    for (let arm = 0; arm < 4; arm++) {
+      for (let s = 0; s < 11; s++) {
+        const t = s / 10;
+        const dist = 80 + t * (GALAXY_RADIUS - 35);
+        const angle = (arm / 4) * Math.PI * 2 + t * 2.2 + (r() - 0.5) * 0.16;
+        rel.set(Math.cos(angle) * dist - myPos.x, (r() - 0.5) * 14 - myPos.y, Math.sin(angle) * dist - myPos.z);
+        const d = rel.length();
+        if (d < 15) continue;
+        rel.divideScalar(d).applyQuaternion(galToSkyQuat);
+        const spMat = this.keepMat(
+          new T.SpriteMaterial({
+            map: this.dustTex,
+            color: nebPalette[(arm + (s % 2)) % nebPalette.length],
+            transparent: true,
+            opacity: 0.11 + (1 - t) * 0.08,
+            blending: T.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        const sp = new T.Sprite(spMat);
+        sp.position.copy(rel).multiplyScalar(810);
+        sp.scale.setScalar(T.MathUtils.clamp((115 * 810) / Math.max(d, 95), 55, 220));
+        sp.renderOrder = -19;
+        this.celestialGroup.add(sp);
+      }
+    }
+    // Warm golden galactic core bulge haze around (0, 0, 0)
+    rel.set(-myPos.x, -myPos.y, -myPos.z);
+    const coreDist = rel.length();
+    if (coreDist > 10) {
+      rel.divideScalar(coreDist).applyQuaternion(galToSkyQuat);
+      const bulgeMat = this.keepMat(
+        new T.SpriteMaterial({
+          map: this.dustTex,
+          color: 0xffc978,
+          transparent: true,
+          opacity: 0.28,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      const bulgeSp = new T.Sprite(bulgeMat);
+      bulgeSp.position.copy(rel).multiplyScalar(805);
+      bulgeSp.scale.setScalar(T.MathUtils.clamp((160 * 805) / Math.max(coreDist, 95), 110, 320));
+      bulgeSp.renderOrder = -19;
+      this.celestialGroup.add(bulgeSp);
+    }
+
+    // 3. Real 16 Star Systems: Blazing Parent Sun + 15 Distant Spectral Suns
+    for (const s of sim.systems) {
+      getSystemOrbitPos(s, galaxyTime, sysPos);
+      rel.copy(sysPos).sub(myPos);
+      const dist = rel.length();
+      if (dist < 1e-3) continue;
+      rel.divideScalar(dist).applyQuaternion(galToSkyQuat);
+
+      if (s.id === sys.id) {
+        // Parent Sun (renderOrder = -8 so it shines brilliantly even through daytime blue sky!)
+        const sunR = T.MathUtils.clamp(((s.sunRadius * 690) / Math.max(dist, 20)) * 0.24, 22, 44);
+        const sunGrp = new T.Group();
+        sunGrp.position.copy(rel).multiplyScalar(690);
+
+        const disc = new T.Mesh(
+          this.keepGeo(new T.SphereGeometry(sunR, 24, 16)),
+          this.keepMat(
+            new T.MeshBasicMaterial({
+              color: s.color,
+              transparent: true,
+              opacity: 1,
+              depthWrite: false,
+              toneMapped: false,
+            }),
+          ),
+        );
+        disc.renderOrder = -8;
+        sunGrp.add(disc);
+
+        const innerCorona = new T.Sprite(
+          this.keepMat(
+            new T.SpriteMaterial({
+              map: this.glowTex,
+              color: s.color,
+              transparent: true,
+              opacity: 0.92,
+              blending: T.AdditiveBlending,
+              depthWrite: false,
+            }),
+          ),
+        );
+        innerCorona.scale.setScalar(sunR * 4.4);
+        innerCorona.renderOrder = -8;
+        sunGrp.add(innerCorona);
+
+        const outerCorona = new T.Sprite(
+          this.keepMat(
+            new T.SpriteMaterial({
+              map: this.glowTex,
+              color: s.coronaColor,
+              transparent: true,
+              opacity: 0.56,
+              blending: T.AdditiveBlending,
+              depthWrite: false,
+            }),
+          ),
+        );
+        outerCorona.scale.setScalar(sunR * 8.8);
+        outerCorona.renderOrder = -8;
+        sunGrp.add(outerCorona);
+
+        this.celestialGroup.add(sunGrp);
+      } else {
+        // Distant Star System Sun in true galactic direction & spectral color
+        const sunR = T.MathUtils.clamp(((s.sunRadius * 790) / Math.max(dist, 80)) * 0.36, 3.2, 11.5);
+        const sunGrp = new T.Group();
+        sunGrp.position.copy(rel).multiplyScalar(790);
+
+        const core = new T.Mesh(
+          this.keepGeo(new T.SphereGeometry(sunR, 12, 8)),
+          this.keepMat(
+            new T.MeshBasicMaterial({
+              color: s.color,
+              transparent: true,
+              opacity: 1,
+              depthWrite: false,
+              toneMapped: false,
+            }),
+          ),
+        );
+        core.renderOrder = -18;
+        sunGrp.add(core);
+
+        const corona = new T.Sprite(
+          this.keepMat(
+            new T.SpriteMaterial({
+              map: this.glowTex,
+              color: s.coronaColor,
+              transparent: true,
+              opacity: 0.88,
+              blending: T.AdditiveBlending,
+              depthWrite: false,
+            }),
+          ),
+        );
+        corona.scale.setScalar(sunR * 5.8);
+        corona.renderOrder = -18;
+        sunGrp.add(corona);
+
+        this.celestialGroup.add(sunGrp);
+      }
+    }
+
+    // 4. Real Sibling Planets (same parent Sun + closest nearby worlds, rendered with sunlit crescent phase!)
+    const visibleOthers = sim.blueprints
+      .filter((other) => other.id !== bp.id)
+      .map((other) => {
+        getPlanetOrbitPos(other, sim.systems[other.systemId], galaxyTime, otherPos);
+        return { other, pos: otherPos.clone(), dist: otherPos.distanceTo(myPos), sameSys: other.systemId === bp.systemId };
+      })
+      .filter((entry) => entry.sameSys || entry.dist < 185)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 6);
+
+    for (const { other, pos, dist, sameSys } of visibleOthers) {
+      rel.copy(pos).sub(myPos);
+      if (dist < 1e-3) continue;
+      rel.divideScalar(dist).applyQuaternion(galToSkyQuat);
+
+      const pR = T.MathUtils.clamp(((other.radius * 770) / Math.max(dist, 12)) * (sameSys ? 0.36 : 0.45), 4.2, 22);
+      const pal = BIOMES[other.biome].palette;
+      const pGrp = new T.Group();
+      pGrp.position.copy(rel).multiplyScalar(770);
+
+      const planetMat = this.keepMat(
+        new T.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          uniforms: {
+            uSunDir: { value: this.sunDir.clone() },
+            uColA: { value: new T.Color(pal.low) },
+            uColB: { value: new T.Color(pal.high) },
+            uAtmo: { value: new T.Color(pal.atmo) },
+          },
+          vertexShader: `
+            varying vec3 vNorm;
+            varying vec3 vViewDir;
+            void main() {
+              vNorm = normalize(normal);
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vViewDir = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            varying vec3 vNorm;
+            varying vec3 vViewDir;
+            uniform vec3 uSunDir, uColA, uColB, uAtmo;
+            void main() {
+              vec3 n = normalize(vNorm);
+              float lit = smoothstep(-0.12, 0.55, dot(n, normalize(uSunDir)));
+              float band = 0.5 + 0.5 * sin(n.y * 8.0 + n.x * 3.0);
+              vec3 surf = mix(uColA, uColB, band);
+              float rim = pow(1.0 - max(0.0, dot(n, normalize(vViewDir))), 2.6);
+              vec3 c = surf * (0.08 + 0.92 * lit) + uAtmo * rim * (0.25 + 0.75 * lit);
+              gl_FragColor = vec4(c, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }
+          `,
+        }),
+      );
+      const pMesh = new T.Mesh(this.keepGeo(new T.SphereGeometry(pR, 20, 14)), planetMat);
+      pMesh.renderOrder = -17;
+      pGrp.add(pMesh);
+
+      if (other.ring) {
+        const ringMesh = new T.Mesh(
+          this.keepGeo(new T.RingGeometry(pR * 1.38, pR * 2.1, 36).rotateX(HP)),
+          this.keepMat(
+            new T.MeshBasicMaterial({
+              color: pal.atmo,
+              transparent: true,
+              opacity: 0.48,
+              side: T.DoubleSide,
+              depthWrite: false,
+            }),
+          ),
+        );
+        ringMesh.rotation.set(0.42, 0.2, other.tilt);
+        ringMesh.renderOrder = -17;
+        pGrp.add(ringMesh);
+      }
+
+      this.celestialGroup.add(pGrp);
+    }
+
+    // 5. Real Supermassive Core Black Hole + 3 Rogue Black Holes at their TRUE galactic directions!
+    for (const bh of sim.blackHoles) {
+      rel.set(bh.x - myPos.x, bh.y - myPos.y, bh.z - myPos.z);
+      const dist = rel.length();
+      if (dist < 1e-3) continue;
+      rel.divideScalar(dist).applyQuaternion(galToSkyQuat);
+
+      const angR = T.MathUtils.clamp(
+        ((bh.horizonRadius * 760) / Math.max(dist, 65)) * (bh.isSupermassive ? 0.55 : 0.42),
+        bh.isSupermassive ? 13 : 6,
+        bh.isSupermassive ? 38 : 20,
+      );
+
+      const bhGrp = new T.Group();
+      bhGrp.position.copy(rel).multiplyScalar(760);
+
+      // Pitch-black Event Horizon sphere (eclipses spiral galaxy stars behind it!)
+      const horizon = new T.Mesh(
+        this.keepGeo(new T.SphereGeometry(angR, 24, 16)),
+        this.keepMat(new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1, depthWrite: false })),
+      );
+      horizon.renderOrder = -16;
+      bhGrp.add(horizon);
+
+      // Swirling golden-orange relativistic Accretion Disk (aligned with tilted galactic plane)
+      const diskMat = this.keepMat(
+        new T.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          side: T.DoubleSide,
+          blending: T.AdditiveBlending,
+          uniforms: {
+            uTime: { value: 0 },
+            uInner: { value: angR * 1.15 },
+            uOuter: { value: angR * 3.15 },
+          },
+          vertexShader: `
+            varying vec2 vPos;
+            void main() { vPos = position.xz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+          `,
+          fragmentShader: `
+            varying vec2 vPos;
+            uniform float uTime, uInner, uOuter;
+            void main() {
+              float r = length(vPos);
+              float t = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
+              float ang = atan(vPos.y, vPos.x);
+              float swirl = 0.65 + 0.35 * sin(ang * 5.0 - uTime * 3.5 + t * 14.0);
+              vec3 hot = vec3(1.0, 0.92, 0.65);
+              vec3 mid = vec3(1.0, 0.45, 0.12);
+              vec3 outer = vec3(0.55, 0.15, 0.72);
+              vec3 c = mix(hot, mid, smoothstep(0.0, 0.45, t));
+              c = mix(c, outer, smoothstep(0.45, 1.0, t));
+              float alpha = (1.0 - t) * smoothstep(0.0, 0.15, t) * swirl * 0.96;
+              gl_FragColor = vec4(c * 1.35, alpha);
+            }
+          `,
+        }),
+      );
+      this.bhDiskMats.push(diskMat);
+      const disk = new T.Mesh(
+        this.keepGeo(new T.RingGeometry(angR * 1.15, angR * 3.15, 56).rotateX(-HP)),
+        diskMat,
+      );
+      disk.quaternion.copy(galToSkyQuat);
+      disk.rotateX(bh.isSupermassive ? 0.28 : 0.38);
+      disk.renderOrder = -15;
+      bhGrp.add(disk);
+
+      // Glowing Einstein Lensing Halo Ring facing the observer
+      const halo = new T.Mesh(
+        this.keepGeo(new T.RingGeometry(angR * 1.02, angR * 1.38, 48)),
+        this.keepMat(
+          new T.MeshBasicMaterial({
+            color: 0xffc978,
+            transparent: true,
+            opacity: 0.72,
+            side: T.DoubleSide,
+            blending: T.AdditiveBlending,
+            depthWrite: false,
+          }),
+        ),
+      );
+      halo.quaternion.setFromUnitVectors(fwdZ, v1.copy(rel).negate());
+      halo.renderOrder = -15;
+      bhGrp.add(halo);
+
+      // Soft amber accretion glow
+      const bhGlow = new T.Sprite(
+        this.keepMat(
+          new T.SpriteMaterial({
+            map: this.glowTex,
+            color: bh.isSupermassive ? 0xffb866 : 0xf97316,
+            transparent: true,
+            opacity: bh.isSupermassive ? 0.46 : 0.34,
+            blending: T.AdditiveBlending,
+            depthWrite: false,
+          }),
+        ),
+      );
+      bhGlow.scale.setScalar(angR * 5.2);
+      bhGlow.renderOrder = -15;
+      bhGrp.add(bhGlow);
+
+      this.celestialGroup.add(bhGrp);
+    }
+  }
+
   /** Build the lush full-scale 48-unit world for the selected planet. */
-  loadPlanet(bp: PlanetBlueprint, sys: StarSystemBlueprint): void {
+  loadPlanet(bp: PlanetBlueprint, sys: StarSystemBlueprint, sim?: Sim, galaxyTime = 0): void {
     this.clearWorld();
     this.planetId = bp.id;
     this.walkNormal.set(0.22, 0.91, 0.35).normalize();
@@ -983,13 +1429,34 @@ export class PlanetSurfaceScene {
     const startR = Math.max(SURFACE_R * this.aerialAlt, SURFACE_R * (1 + startH * 0.72) + 4.8);
     this.cam.position.copy(this.walkNormal).multiplyScalar(startR);
 
-    // Orient sun direction toward the star system's Sun (with gentle elevation tilt so day & night hemispheres are clear!)
-    const toSunX = sys.x - bp.x;
-    const toSunZ = sys.z - bp.z;
-    const len = Math.hypot(toSunX, toSunZ) || 1;
-    this.sunDir.set((toSunX / len) * 0.82, 0.56, (toSunZ / len) * 0.82).normalize();
+    // Compute live galactic positions for this planet and its parent Sun, plus axial tilt so the
+    // galactic plane arches dramatically across the planet's sky while matching sunDir!
+    const myPos = new T.Vector3(bp.x, bp.y, bp.z);
+    const mySunPos = new T.Vector3(sys.x, sys.y, sys.z);
+    if (sim) {
+      getPlanetOrbitPos(bp, sys, galaxyTime, myPos);
+      getSystemOrbitPos(sys, galaxyTime, mySunPos);
+    }
+    const rawToSun = v1.copy(mySunPos).sub(myPos);
+    if (rawToSun.lengthSq() < 1e-4) rawToSun.set(0.7, 0, -0.7);
+    rawToSun.normalize();
+
+    // Tilt the galactic plane ~33° around an axis perpendicular to rawToSun so the Sun has a clean
+    // sunlit elevation above the equator and the Milky Way + Core Black Hole arch across the sky!
+    const tiltAxis = v2.crossVectors(rawToSun, upY);
+    if (tiltAxis.lengthSq() < 1e-4) tiltAxis.set(1, 0, 0);
+    else tiltAxis.normalize();
+    const galToSkyQuat = new T.Quaternion().setFromAxisAngle(tiltAxis, 0.58);
+    galToSkyQuat.multiply(new T.Quaternion().setFromAxisAngle(rawToSun, bp.tilt * 0.6));
+
+    this.sunDir.copy(rawToSun).applyQuaternion(galToSkyQuat).normalize();
     this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
     this.nightFill.position.copy(this.sunDir).multiplyScalar(-220);
+
+    if (sim) {
+      this.buildRealGalaxySky(bp, sys, sim, galaxyTime, myPos, galToSkyQuat);
+    }
+    this.celestialGroup.position.copy(this.cam.position);
 
     const pal = BIOMES[bp.biome].palette;
     const rr = rng(bp.seed + 777);
@@ -1420,17 +1887,25 @@ export class PlanetSurfaceScene {
     if (Math.abs(this.walkVelF) < 0.004 && Math.abs(this.walkVelR) < 0.004) return;
 
     const oldNormal = v1.copy(this.walkNormal);
-    const moveRight = v2.crossVectors(this.moveFwd, this.walkNormal).normalize();
+    const baseRight = v2.crossVectors(this.moveFwd, this.walkNormal).normalize();
+    // 100% look-relative horizontal forward & right on the tangent plane (independent of lookPitch!)
+    const lookHoriz = v3
+      .copy(this.moveFwd)
+      .multiplyScalar(Math.cos(this.lookYaw))
+      .addScaledVector(baseRight, Math.sin(this.lookYaw))
+      .normalize();
+    const lookRight = v4.crossVectors(lookHoriz, this.walkNormal).normalize();
+
     const spd = 0.56 * dt;
-    const newNormal = v3
+    const newNormal = v5
       .copy(this.walkNormal)
-      .addScaledVector(this.moveFwd, this.walkVelF * spd)
-      .addScaledVector(moveRight, this.walkVelR * spd)
+      .addScaledVector(lookHoriz, this.walkVelF * spd)
+      .addScaledVector(lookRight, this.walkVelR * spd)
       .normalize();
 
     q4.setFromUnitVectors(oldNormal, newNormal);
     this.walkNormal.copy(newNormal);
-    // Parallel-transport moveFwd along the sphere so movement never flips at the poles
+    // Parallel-transport moveFwd along the sphere so movement & look stay gimbal-free across the poles
     this.moveFwd.applyQuaternion(q4);
     this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
   }
@@ -1665,6 +2140,8 @@ export class PlanetSurfaceScene {
     this.cam.up.copy(this.walkNormal);
     this.cam.lookAt(lookTarget);
     this.scene.getObjectByName('surface-sky')?.position.copy(this.cam.position);
+    this.celestialGroup.position.copy(this.cam.position);
+    for (const dm of this.bhDiskMats) dm.uniforms.uTime.value = this.time;
 
     // Live Orbital Battle VFX overhead & on the terrain whenever planet is contested or under revealed attack!
     // Unrevealed stealth fleets waiting at arriveLedger must NOT trigger bombardment beams / explosions.

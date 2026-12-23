@@ -554,7 +554,7 @@ export class GalaxyView {
     const p = sim.planets[planetId];
     if (!p) return;
     this.surfacePlanetId = planetId;
-    this.surfaceScene.loadPlanet(p.def, sim.systems[p.def.systemId]);
+    this.surfaceScene.loadPlanet(p.def, sim.systems[p.def.systemId], sim, this.time);
     this.surfaceScene.resize(this.cam.aspect);
   }
 
