@@ -642,6 +642,10 @@ export class GalaxyView {
       const p = this.planetLivePos[ev.planetId];
       this.spawnRing(p.x, p.y, p.z, 10, 0xffd166, 0.65);
       this.spawnBurst(p.x, p.y, p.z, 12, 0xffd166, 10, 0.55);
+    } else if (ev.type === 'stealth_reveal') {
+      const p = this.planetLivePos[ev.planetId];
+      this.spawnRing(p.x, p.y, p.z, 15, 0xc084fc, 0.85);
+      this.spawnBurst(p.x, p.y, p.z, 22, 0xd8b4fe, 14, 0.72);
     } else if (ev.type === 'explore') {
       const p = this.planetLivePos[ev.planetId];
       this.spawnRing(p.x, p.y, p.z, 13, 0x38bdf8, 0.85);
@@ -688,11 +692,12 @@ export class GalaxyView {
       bhv.halo.quaternion.copy(this.cam.quaternion);
     }
 
-    const incomingKind = new Map<number, 'scout' | 'attack'>();
+    const incomingKind = new Map<number, 'scout' | 'attack' | 'stealth'>();
     for (const f of sim.fleets) {
       const prev = incomingKind.get(f.toPlanet);
-      if (f.mission === 0) incomingKind.set(f.toPlanet, 'attack');
-      else if (prev !== 'attack') incomingKind.set(f.toPlanet, 'scout');
+      if (f.isStealth && !f.revealed) incomingKind.set(f.toPlanet, 'stealth');
+      else if (f.mission === 0 && prev !== 'stealth') incomingKind.set(f.toPlanet, 'attack');
+      else if (!prev) incomingKind.set(f.toPlanet, 'scout');
     }
 
     // Live Keplerian orbital motion for EVERY planet around its parent Sun!
@@ -726,7 +731,9 @@ export class GalaxyView {
       if (inc) {
         const pulse = 1 + 0.35 * ((this.time * 1.4 + vis.pulsePhase) % 1);
         vis.alertRing.scale.setScalar(pulse);
-        (vis.alertRing.material as T.MeshBasicMaterial).color.setHex(inc === 'attack' ? 0xfb7185 : 0x38bdf8);
+        (vis.alertRing.material as T.MeshBasicMaterial).color.setHex(
+          inc === 'stealth' ? 0xc084fc : inc === 'attack' ? 0xfb7185 : 0x38bdf8,
+        );
         (vis.alertRing.material as T.MeshBasicMaterial).opacity = 1 - ((this.time * 1.4 + vis.pulsePhase) % 1) * 0.85;
       }
 
@@ -743,8 +750,15 @@ export class GalaxyView {
     for (const f of sim.fleets) {
       const t = sim.fleetProgress(f);
       const isScout = f.mission === 1;
+      const isStealth = Boolean(f.isStealth && !f.revealed);
       const isHazard = f.hazardBhId >= 0;
-      const fCol = isHazard ? new T.Color(0xf43f5e) : isScout ? new T.Color(0x38bdf8) : FACTION_COLS[f.faction] || FACTION_COLS[1];
+      const fCol = isHazard
+        ? new T.Color(0xf43f5e)
+        : isStealth
+          ? new T.Color(0xc084fc)
+          : isScout
+            ? new T.Color(0x38bdf8)
+            : FACTION_COLS[f.faction] || FACTION_COLS[1];
 
       if (arcIdx < this.fleetArcPool.length && this.surfacePlanetId < 0) {
         const line = this.fleetArcPool[arcIdx++];

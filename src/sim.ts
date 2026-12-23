@@ -65,12 +65,17 @@ export interface FleetSim {
   arriveMs: number;
   hazardBhId: number; // -1 = safe route, >= 0 = crosses black hole gravity well
   hazardLoss: number; // fraction [0..1] lost to gravitational pull
+  isStealth: boolean; // Feature #2: ZK-ready hidden ship count until arrival reveal
+  commitHash?: string; // 64-char hex SHA-256 commitment
+  saltHex?: string;    // kept client-side until reveal ledger
+  revealed?: boolean;
   txHash?: string;
 }
 
 export type SimEvent =
   | { type: 'ledger'; ledger: number }
   | { type: 'dispatch'; fleet: FleetSim }
+  | { type: 'stealth_reveal'; fleetId: number; planetId: number; faction: FactionId; ships: number }
   | { type: 'reinforce'; planetId: number; faction: FactionId; ships: number; total: number }
   | { type: 'explore'; planetId: number; faction: FactionId; firstTime: boolean; bonusA: number; bonusC: number; bonusF: number }
   | { type: 'blackhole'; blackHoleName: string; faction: FactionId; lost: number; survived: number; bhId: number }
@@ -414,6 +419,7 @@ export class Sim {
     ships: number,
     mission: FleetMission = 0,
     txHash?: string,
+    stealth?: { commitHash: string; saltHex: string },
   ): { fleet?: FleetSim; error?: string } {
     if (this.winner !== 0) return { error: 'Match already concluded' };
     if (fromId === toId) return { error: 'Select a different destination world' };
@@ -462,6 +468,10 @@ export class Sim {
       arriveMs: nowMs + travelMs,
       hazardBhId: hazard.hit ? hazard.hit.id : -1,
       hazardLoss: hazard.lossFraction,
+      isStealth: Boolean(stealth),
+      commitHash: stealth?.commitHash,
+      saltHex: stealth?.saltHex,
+      revealed: !stealth,
       txHash,
     };
     this.fleets.push(fleet);
@@ -482,6 +492,18 @@ export class Sim {
     for (const f of arriving) {
       const target = this.planets[f.toPlanet];
       if (!target) continue;
+
+      // Auto-reveal stealth commitment upon arrival in local simulation
+      if (f.isStealth && !f.revealed) {
+        f.revealed = true;
+        this.events.push({
+          type: 'stealth_reveal',
+          fleetId: f.id,
+          planetId: f.toPlanet,
+          faction: f.faction,
+          ships: f.ships,
+        });
+      }
 
       // Apply Black Hole gravitational hazard attrition if route crossed an event horizon!
       if (f.hazardBhId >= 0 && f.hazardLoss > 0) {
@@ -693,7 +715,17 @@ export class Sim {
             bestTarget = cand;
           }
         }
-        if (bestTarget) this.dispatchFleet(bot.address, src.id, bestTarget.id, avail, 0);
+        if (bestTarget) {
+          // 28% chance rival AI launches a cloaked Stealth Ambush (shows as ??? until arrival!)
+          const isAmbush = this.rand() < 0.28;
+          const stealthMeta = isAmbush
+            ? {
+                commitHash: 'a'.repeat(64),
+                saltHex: '0'.repeat(64),
+              }
+            : undefined;
+          this.dispatchFleet(bot.address, src.id, bestTarget.id, avail, 0, undefined, stealthMeta);
+        }
       }
     }
   }
@@ -736,6 +768,9 @@ export class Sim {
       arriveMs: Number(f.arrive_ms || this.ledgerMs + 8400),
       hazardBhId: -1,
       hazardLoss: 0,
+      isStealth: Boolean(f.is_stealth),
+      commitHash: f.commit_hash ? String(f.commit_hash) : undefined,
+      revealed: !f.is_stealth,
     }));
   }
 }

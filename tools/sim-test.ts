@@ -1,6 +1,7 @@
 // Headless deterministic simulation & balance test suite for multi-sun galaxy + black holes + P30 ms clock.
 import assert from 'node:assert/strict';
 import { calcTravelLedgers, checkBlackHoleHazard } from '../src/galaxy';
+import { computeFleetCommitment, randomSaltHex, verifyFleetCommitment } from '../src/crypto';
 import { Sim } from '../src/sim';
 
 // 1. Verify star systems, orbiting planets, black holes, and millisecond clock
@@ -63,3 +64,11 @@ for (const seed of [2026, 7777, 9001]) {
 }
 
 console.log('ALL PROTOCOL 30 MULTI-SUN & BLACK HOLE TESTS PASSED');
+
+// 3. Verify WebCrypto SHA-256 stealth commit-reveal proof
+const salt = randomSaltHex();
+const hash = await computeFleetCommitment(19, salt);
+assert.equal(hash.length, 64, 'Expected 32-byte SHA-256 hex digest');
+assert.equal(await verifyFleetCommitment(19, salt, hash), true, 'Valid reveal must verify');
+assert.equal(await verifyFleetCommitment(20, salt, hash), false, 'Tampered ship count must fail reveal');
+console.log('PASS stealth SHA-256 commit-reveal verified');

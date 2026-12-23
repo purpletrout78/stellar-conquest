@@ -19,6 +19,7 @@ import {
   signTransaction as varialSignTransaction,
 } from '@stellar/varial-sdk';
 import type { FactionId, FleetMission, UpgradeKind } from './defs';
+import { hexToBytes } from './crypto';
 
 export type NetworkMode = 'contract' | 'testnet-live' | 'offline';
 export type WalletKind = 'none' | 'session' | 'varial';
@@ -416,6 +417,38 @@ export class StellarBridge {
             nativeToScVal(toPlanet, { type: 'u32' }),
             nativeToScVal(ships, { type: 'u32' }),
             nativeToScVal(mission, { type: 'u32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndStealthDispatch(
+    fromPlanet: number,
+    toPlanet: number,
+    toName: string,
+    ships: number,
+    commitHash: string,
+    arriveLedger: number,
+  ): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Commit Stealth Fleet (ZK-Ready)',
+      operation: 'commit_stealth_fleet',
+      memo: `SC:ST:${fromPlanet}>${toPlanet}`,
+      dataKey: `sc_st_${this.txSeq}`,
+      dataVal: `h:${commitHash.slice(0, 24)}@${arriveLedger}`,
+      details: [
+        `Mode: Cloaked Fog-of-War Ambush (ship count HIDDEN from rivals)`,
+        `Route: P#${fromPlanet} → ${toName} (P#${toPlanet})`,
+        `SHA-256 Commit: 0x${commitHash.slice(0, 16)}…${commitHash.slice(-8)}`,
+        `Secret Ships (local only): ${ships} · Revealed at L#${arriveLedger.toLocaleString()}`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(fromPlanet, { type: 'u32' }),
+            nativeToScVal(toPlanet, { type: 'u32' }),
+            nativeToScVal(hexToBytes(commitHash), { type: 'bytes' }),
+            nativeToScVal(0, { type: 'u32' }),
           ]
         : [],
     });

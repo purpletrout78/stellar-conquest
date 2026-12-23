@@ -13,6 +13,7 @@ import {
   type UpgradeKind,
 } from './defs';
 import { calcTravelLedgers, checkBlackHoleHazard, effectiveDefense } from './galaxy';
+import { computeFleetCommitment, randomSaltHex } from './crypto';
 import { SpaceSound } from './audio';
 import { Sim, type SimEvent } from './sim';
 import {
@@ -49,7 +50,7 @@ let signing = false;
 let playerFaction: FactionId = 1;
 let difficulty = 1;
 let dispatchRatio = 0.5;
-let targetMode: 'none' | 'attack' | 'scout' = 'none';
+let targetMode: 'none' | 'attack' | 'scout' | 'stealth' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
 
@@ -240,7 +241,7 @@ function returnToTitle(): void {
 }
 
 // ---- Wallet-Confirmed Player Actions ----
-async function issueDispatch(fromIds: number[], toId: number, mission: FleetMission = 0): Promise<void> {
+async function issueDispatch(fromIds: number[], toId: number, mission: FleetMission = 0, isStealth = false): Promise<void> {
   if (signing) return;
   const owner = myAddr();
   const srcId = fromIds.find((id) => id !== toId && sim.planets[id]?.owner === owner);
@@ -262,15 +263,24 @@ async function issueDispatch(fromIds: number[], toId: number, mission: FleetMiss
   const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0, mission === 1);
   const arriveLedger = sim.ledger + eta;
 
-  // Wallet confirmation popup — action runs ONLY after user approves & signs!
-  const res = await stellar.confirmAndDispatch(srcId, toId, dst.def.name, ships, mission, arriveLedger);
+  let stealthMeta: { commitHash: string; saltHex: string } | undefined;
+  let res;
+  if (isStealth) {
+    const saltHex = randomSaltHex();
+    const commitHash = await computeFleetCommitment(ships, saltHex);
+    stealthMeta = { commitHash, saltHex };
+    res = await stellar.confirmAndStealthDispatch(srcId, toId, dst.def.name, ships, commitHash, arriveLedger);
+  } else {
+    res = await stellar.confirmAndDispatch(srcId, toId, dst.def.name, ships, mission, arriveLedger);
+  }
+
   if (!res.ok) {
     snd.fx('no');
     toast(res.rejected ? 'Dispatch cancelled — no ships moved.' : res.error || 'Dispatch TX failed', 2.8);
     return;
   }
 
-  const out = sim.dispatchFleet(owner, srcId, toId, ships, mission, res.txHash);
+  const out = sim.dispatchFleet(owner, srcId, toId, ships, mission, res.txHash, stealthMeta);
   if (out.error) {
     snd.fx('no');
     toast(out.error);
@@ -278,10 +288,12 @@ async function issueDispatch(fromIds: number[], toId: number, mission: FleetMiss
   }
   drainSimEvents();
   toast(
-    mission === 1
-      ? `Scout fleet (${ships}) exploring ${dst.def.name} · ETA ${eta}L`
-      : `Launched ${ships} ships → ${dst.def.name} · ETA ${eta}L (L#${arriveLedger})`,
-    2.6,
+    isStealth
+      ? `◈ Cloaked Stealth Fleet committed → ${dst.def.name} (hash sealed, ETA ${eta}L)`
+      : mission === 1
+        ? `Scout fleet (${ships}) exploring ${dst.def.name} · ETA ${eta}L`
+        : `Launched ${ships} ships → ${dst.def.name} · ETA ${eta}L (L#${arriveLedger})`,
+    2.8,
   );
 }
 
@@ -372,6 +384,12 @@ function handleEvent(ev: SimEvent): void {
           3.2,
         );
       }
+      break;
+    }
+    case 'stealth_reveal': {
+      const pname = sim.planets[ev.planetId].def.name;
+      pushFeed(`◈ Stealth revealed at ${pname}: ${ev.ships} ships!`);
+      if (ev.faction === playerFaction) snd.fx('launch');
       break;
     }
     case 'blackhole': {
@@ -682,6 +700,8 @@ function updateDock(): void {
   $('#btn-target').textContent = targetMode === 'attack' ? 'Click Target…' : 'Send Fleet';
   $('#btn-scout').classList.toggle('armed', targetMode === 'scout');
   $('#btn-scout').textContent = targetMode === 'scout' ? 'Click to Explore…' : 'Explore Planet';
+  $('#btn-stealth').classList.toggle('armed', targetMode === 'stealth');
+  $('#btn-stealth').textContent = targetMode === 'stealth' ? 'Click Stealth Target…' : 'Stealth Ambush';
 
   const cmd = sim.commanders.get(myAddr());
   $('#actions').querySelectorAll<HTMLButtonElement>('.act-btn').forEach((btn) => {
@@ -760,10 +780,11 @@ function updateHudFrame(): void {
   }
 
   // Group incoming fleets per planet so players see resources & active exploration BEFORE clicking!
-  const incStats = new Map<number, { atk: number; scout: number }>();
+  const incStats = new Map<number, { atk: number; scout: number; stealth: number }>();
   for (const f of sim.fleets) {
-    const cur = incStats.get(f.toPlanet) || { atk: 0, scout: 0 };
-    if (f.mission === 1) cur.scout += f.ships;
+    const cur = incStats.get(f.toPlanet) || { atk: 0, scout: 0, stealth: 0 };
+    if (f.isStealth && !f.revealed) cur.stealth += 1;
+    else if (f.mission === 1) cur.scout += f.ships;
     else cur.atk += f.ships;
     incStats.set(f.toPlanet, cur);
   }
@@ -789,7 +810,11 @@ function updateHudFrame(): void {
     // Active exploration / assault alert badge directly above the planet!
     const alertEl = tag.children[0] as HTMLElement;
     const inc = incStats.get(p.id);
-    if (inc && inc.atk > 0) {
+    if (inc && inc.stealth > 0) {
+      alertEl.hidden = false;
+      alertEl.className = 'p-alert stealth';
+      alertEl.textContent = '◈ ??? stealth';
+    } else if (inc && inc.atk > 0) {
       alertEl.hidden = false;
       alertEl.className = 'p-alert attack';
       alertEl.textContent = `⚔ ${inc.atk} incoming`;
@@ -832,8 +857,16 @@ function updateHudFrame(): void {
     const rem = Math.max(1, Math.ceil(f.arriveLedger - sim.smoothLedger));
     node.style.display = 'block';
     node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
-    node.style.setProperty('--c', f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
-    node.textContent = f.mission === 1 ? `◎ ${f.ships} · ${rem}L` : `⚔ ${f.ships} · ${rem}L`;
+    const isStealth = Boolean(f.isStealth && !f.revealed);
+    const isMine = f.owner === myAddr();
+    node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
+    node.textContent = isStealth
+      ? isMine
+        ? `◈ [${f.ships}] · ${rem}L`
+        : `◈ ??? · ${rem}L`
+      : f.mission === 1
+        ? `◎ ${f.ships} · ${rem}L`
+        : `⚔ ${f.ships} · ${rem}L`;
   }
 
   // Live Trajectory Preview Arc
@@ -923,8 +956,9 @@ addEventListener('pointerup', (e) => {
   if (btn === 0 && !wasMoved) {
     if (targetMode !== 'none' && hit >= 0 && selected.size > 0) {
       const m: FleetMission = targetMode === 'scout' ? 1 : 0;
+      const isStealth = targetMode === 'stealth';
       targetMode = 'none';
-      void issueDispatch([...selected], hit, m);
+      void issueDispatch([...selected], hit, m, isStealth);
       updateDock();
       return;
     }
@@ -999,6 +1033,7 @@ $('#ratio-bar').querySelectorAll<HTMLButtonElement>('button[data-r]').forEach((b
 });
 $('#btn-target').onclick = () => { targetMode = targetMode === 'attack' ? 'none' : 'attack'; updateDock(); };
 $('#btn-scout').onclick = () => { targetMode = targetMode === 'scout' ? 'none' : 'scout'; updateDock(); };
+$('#btn-stealth').onclick = () => { targetMode = targetMode === 'stealth' ? 'none' : 'stealth'; updateDock(); };
 $('#btn-harvest').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueHarvest(pid); };
 $('#btn-surface').onclick = () => {
   const pid = [...selected][0];

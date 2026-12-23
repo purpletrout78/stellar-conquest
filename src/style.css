@@ -316,6 +316,9 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 .mini-btn:hover { border-color: #fff; }
 .mini-btn.cyan-outline { border-color: var(--cyan); color: var(--cyan); }
 .mini-btn.cyan-outline.armed { background: var(--cyan); color: #051326; }
+.mini-btn.violet-outline { border-color: #c084fc; color: #d8b4fe; }
+.mini-btn.violet-outline.armed { background: #a855f7; color: #fff; }
+.p-alert.stealth { background: rgba(107, 33, 168, 0.94); border: 1px solid #d8b4fe; }
 .mini-btn.gold-outline { border-color: var(--gold); color: var(--gold); margin-left: auto; }
 .target-btn {
   all: unset;

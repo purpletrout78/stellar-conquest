@@ -1,7 +1,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, Vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
+    Vec,
 };
 
 const PERSISTENT_BUMP: u32 = 120_960; // ~7 days of ledgers
@@ -24,6 +25,9 @@ pub enum ConquestError {
     MaxUpgradeReached = 11,
     SameOriginAndTarget = 12,
     AlreadyExplored = 13,
+    FleetNotFound = 14,
+    InvalidRevealProof = 15,
+    RevealTooEarly = 16,
 }
 
 #[contracttype]
@@ -98,6 +102,9 @@ pub struct Fleet {
     /// Protocol 30 (Bell / CAP-0088) millisecond-accurate dispatch & arrival timestamps
     pub start_ms: u64,
     pub arrive_ms: u64,
+    /// Feature #2 (ZK-ready Fog-of-War Commit-Reveal): optional SHA-256 commitment hiding ship count
+    pub is_stealth: bool,
+    pub commit_hash: Option<BytesN<32>>,
 }
 
 #[contracttype]
@@ -531,6 +538,8 @@ impl StellarConquestContract {
             arrive_ledger: now + travel_ledgers,
             start_ms: now_ms,
             arrive_ms: now_ms + travel_ms,
+            is_stealth: false,
+            commit_hash: None,
         };
 
         planets.set(from_idx, origin);
@@ -550,6 +559,130 @@ impl StellarConquestContract {
             (fleet_id, from_planet, to_planet, ships, mission, fleet.arrive_ledger),
         );
         Ok(fleet)
+    }
+
+    /// Feature #2: Launch a cloaked Stealth Fleet using a SHA-256 commitment
+    /// `commit_hash = sha256(ships_u32_le || salt_32_bytes)`.
+    /// Rivals see the fleet moving in real time, but ship strength stays hidden until arrival reveal.
+    pub fn commit_stealth_fleet(
+        env: Env,
+        owner: Address,
+        from_planet: u32,
+        to_planet: u32,
+        commit_hash: BytesN<32>,
+        mission: u32,
+    ) -> Result<Fleet, ConquestError> {
+        owner.require_auth();
+        if from_planet == to_planet {
+            return Err(ConquestError::SameOriginAndTarget);
+        }
+        Self::crank_arrivals(&env)?;
+
+        let mut planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        let from_idx = planets
+            .iter()
+            .position(|p| p.id == from_planet)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+        let to_idx = planets
+            .iter()
+            .position(|p| p.id == to_planet)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+
+        let origin = planets.get(from_idx).unwrap();
+        let target = planets.get(to_idx).unwrap();
+        if origin.owner != Some(owner.clone()) {
+            return Err(ConquestError::NotPlanetOwner);
+        }
+
+        let now = env.ledger().sequence();
+        let now_ms = env.ledger().timestamp() * 1000;
+        let dx = (target.x - origin.x) as i64;
+        let dz = (target.z - origin.z) as i64;
+        let dist = isqrt(dx * dx + dz * dz);
+        let speed_div = if origin.warp_gate > 0 { 140 } else { 95 };
+        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+
+        let fleet_id: u64 = env.storage().instance().get(&DataKey::NextFleetId).unwrap_or(1);
+        env.storage().instance().set(&DataKey::NextFleetId, &(fleet_id + 1));
+
+        let fleet = Fleet {
+            id: fleet_id,
+            owner: owner.clone(),
+            faction: origin.faction,
+            from_planet,
+            to_planet,
+            ships: 0, // Hidden on-chain until `reveal_stealth_fleet` verifies commit_hash!
+            mission: mission.min(1),
+            start_ledger: now,
+            arrive_ledger: now + travel_ledgers,
+            start_ms: now_ms,
+            arrive_ms: now_ms + (travel_ledgers as u64) * 4_200,
+            is_stealth: true,
+            commit_hash: Some(commit_hash.clone()),
+        };
+
+        let mut fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        fleets.push_back(fleet.clone());
+        env.storage().persistent().set(&DataKey::Fleets, &fleets);
+        planets.set(from_idx, origin);
+        env.storage().persistent().set(&DataKey::Planets, &planets);
+
+        env.events().publish(
+            (symbol_short!("stealth"), owner),
+            (fleet_id, to_planet, commit_hash, fleet.arrive_ledger),
+        );
+        Ok(fleet)
+    }
+
+    /// Reveal a Stealth Fleet on arrival by supplying `(ships, salt)`.
+    /// Contract verifies `sha256(ships_le || salt) == commit_hash` natively on Soroban.
+    pub fn reveal_stealth_fleet(
+        env: Env,
+        owner: Address,
+        fleet_id: u64,
+        ships: u32,
+        salt: BytesN<32>,
+    ) -> Result<bool, ConquestError> {
+        owner.require_auth();
+        let mut fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        let pos = fleets
+            .iter()
+            .position(|f| f.id == fleet_id && f.is_stealth)
+            .ok_or(ConquestError::FleetNotFound)? as u32;
+        let mut fleet = fleets.get(pos).unwrap();
+        if fleet.owner != owner {
+            return Err(ConquestError::Unauthorized);
+        }
+        if env.ledger().sequence() < fleet.arrive_ledger {
+            return Err(ConquestError::RevealTooEarly);
+        }
+
+        let mut preimage = Bytes::new(&env);
+        preimage.append(&Bytes::from_array(&env, &ships.to_le_bytes()));
+        preimage.append(&Bytes::from_slice(&env, &salt.to_array()));
+        let computed = env.crypto().sha256(&preimage);
+        if Some(computed.to_bytes()) != fleet.commit_hash {
+            return Err(ConquestError::InvalidRevealProof);
+        }
+
+        fleet.ships = ships;
+        fleet.is_stealth = false;
+        fleets.set(pos, fleet);
+        env.storage().persistent().set(&DataKey::Fleets, &fleets);
+        Self::crank_arrivals(&env)?;
+        Ok(true)
     }
 
     /// Permissionless crank: settles every arrived fleet across the galaxy on-chain.
@@ -605,7 +738,8 @@ impl StellarConquestContract {
         let mut battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
         for f in fleets.iter() {
-            if f.arrive_ledger > now {
+            // Unrevealed stealth fleets remain hidden in orbit until their owner proves the commitment
+            if f.arrive_ledger > now || f.is_stealth {
                 remaining.push_back(f);
                 continue;
             }
