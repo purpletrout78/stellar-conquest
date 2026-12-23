@@ -12,7 +12,8 @@
     "e2e": "node tools/e2e.mjs",
     "agent": "vite-node tools/stellar-agent.ts",
     "testnet:verify": "vite-node tools/verify-testnet.ts",
-    "deployer:setup": "vite-node scripts/setup-deployer.ts"
+    "deployer:setup": "vite-node scripts/setup-deployer.ts",
+    "keeper:setup": "vite-node scripts/create-keeper.ts"
   },
   "dependencies": {
     "@fontsource-variable/rubik": "^5.3.1",

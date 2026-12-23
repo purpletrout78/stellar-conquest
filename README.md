@@ -76,7 +76,11 @@ Open the local URL printed by Vite (typically `http://localhost:5173`):
 
 Deploy to Vercel to enable **zero-CLI 24/7 offline On-Chain Soroban Integer Neural Network (`8 → 8 ReLU → 4` MLP) cranking** (`vercel.json` + `api/admiral-keeper.ts`):
 
-1. Generate a fresh Stellar Testnet keypair (e.g., `node -e "import('@stellar/stellar-sdk').then(({Keypair})=>{const k=Keypair.random();console.log('VITE_KEEPER_PUBLIC_KEY='+k.publicKey()+'\nKEEPER_SECRET='+k.secret())})"`). The keeper auto-funds itself via Testnet Friendbot on first invocation.
+1. Generate and auto-fund a fresh Stellar Testnet Keeper keypair with one command:
+   ```bash
+   pnpm keeper:setup
+   ```
+   This prints ready-to-paste `VITE_KEEPER_PUBLIC_KEY` and `KEEPER_SECRET` values and funds the account via Testnet Friendbot (the Vercel endpoint also auto-funds on first invocation).
 2. Add these Environment Variables in your **Vercel Project Settings** (**zero external LLM API keys required**):
    - `KEEPER_SECRET` — Server-only Stellar Testnet `S...` secret key used by `api/admiral-keeper.ts` to crank `execute_neural_admiral_turn(keeper, owner)` after simulating `preview_neural_admiral(owner)`.
    - `VITE_KEEPER_PUBLIC_KEY` — Matching Stellar `G...` public key so the frontend defaults the **AI Admiral → Execution Mode** selector to **Cloud 24/7 (Offline)**.
