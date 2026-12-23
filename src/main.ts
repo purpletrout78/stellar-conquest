@@ -950,6 +950,34 @@ function myHomePlanetId(): number {
 }
 
 let lastMyWorldsSig = '';
+const collapsedSystems = new Set<number>();
+
+let hideLabels = false;
+let hideHudUi = false;
+
+/** Toggle 3D planet and fleet labels visibility. */
+function toggleLabels(): void {
+  hideLabels = !hideLabels;
+  $('#labels').hidden = hideLabels;
+  $('#fleet-labels').hidden = hideLabels;
+  const txt = hideLabels ? 'Labels: OFF' : 'Labels';
+  $('#btn-labels').textContent = txt;
+  $('#btn-spec-labels').textContent = txt;
+  snd.fx('ui');
+}
+
+/** Set whether the HUD panels are hidden for a clean galaxy view. */
+function setHudUiHidden(next: boolean): void {
+  hideHudUi = next;
+  hud.classList.toggle('hud-hidden', hideHudUi);
+  $('#btn-show-ui').hidden = !hideHudUi;
+}
+
+/** Toggle HUD panels visibility for a clean view. */
+function toggleHudUi(): void {
+  setHudUiHidden(!hideHudUi);
+  snd.fx('ui');
+}
 
 /** Return all planets owned by the active player, with homeworld first then ascending ID. */
 function getMyOwnedPlanets() {
@@ -993,7 +1021,37 @@ function focusHomeOrSelectedOwned(): void {
   selectAndFocusPlanet((curOwned ?? owned[0]).id, 135);
 }
 
-/** Update the compact My Worlds navigator panel only when its signature changes. */
+/** Focus the camera on a Star System's live orbital position at system-wide zoom. */
+function focusStarSystem(systemId: number, fallbackPlanets: PlanetSim[]): void {
+  const sys = sim.systems[systemId];
+  if (!sys) return;
+  if (view.surfacePlanetId >= 0) {
+    view.exitSurfaceView();
+    updateDock();
+  }
+  const sysPlanetIds = sys.planetIds.length > 0 ? sys.planetIds : fallbackPlanets.map((p) => p.id);
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let count = 0;
+  for (const pid of sysPlanetIds) {
+    const lp = view.planetLivePos[pid];
+    if (lp) {
+      sx += lp.x;
+      sy += lp.y;
+      sz += lp.z;
+      count++;
+    }
+  }
+  if (count > 0) {
+    view.focusPoint(sx / count, sy / count, sz / count, 195);
+  } else {
+    view.focusPoint(sys.x, sys.y, sys.z, 195);
+  }
+  snd.fx('select');
+}
+
+/** Update the compact My Worlds navigator panel grouped by Star System when its signature changes. */
 function updateMyWorldsPanel(): void {
   const panel = $('#my-worlds');
   if (mode !== 'play') {
@@ -1018,31 +1076,93 @@ function updateMyWorldsPanel(): void {
   }
 
   const curSel = [...selected][0] ?? -1;
-  const sig = owned
+  const collapsedKey = [...collapsedSystems].sort((a, b) => a - b).join(',');
+  const sig = `${collapsedKey}||${owned
     .map((p) => `${p.id}:${p.ships}:${p.id === curSel ? 1 : 0}:${threatened.has(p.id) ? 1 : 0}`)
-    .join('|');
+    .join('|')}`;
   if (sig === lastMyWorldsSig) return;
   lastMyWorldsSig = sig;
 
+  const bySystem = new Map<number, PlanetSim[]>();
+  for (const p of owned) {
+    const group = bySystem.get(p.def.systemId);
+    if (group) group.push(p);
+    else bySystem.set(p.def.systemId, [p]);
+  }
+
   $('#my-worlds-title').textContent = `MY WORLDS (${owned.length})`;
   const list = $('#my-worlds-list');
-  list.replaceChildren(
-    ...owned.map((p) => {
-      const btn = el('button', p.id === curSel ? 'world-pill active' : 'world-pill') as HTMLButtonElement;
-      btn.type = 'button';
-      const name = el('span', 'world-name', p.def.name);
-      const meta = el('span', 'world-meta');
-      if (threatened.has(p.id)) {
-        const threat = el('span', 'world-threat', '⚔');
-        threat.title = 'Enemy fleet incoming!';
-        meta.append(threat);
+  const groups: HTMLElement[] = [];
+
+  for (const [sysId, planetsInSys] of bySystem) {
+    const sys = sim.systems[sysId];
+    const isCollapsed = collapsedSystems.has(sysId);
+    const totalShips = planetsInSys.reduce((sum, p) => sum + p.ships, 0);
+    const hasThreat = planetsInSys.some((p) => threatened.has(p.id));
+    const starHex = sys ? `#${sys.color.toString(16).padStart(6, '0')}` : '#ffd166';
+
+    const groupEl = el('div', 'sys-group');
+    const headEl = el('div', 'sys-head');
+
+    const toggleBtn = el('button', 'sys-toggle', isCollapsed ? '▸' : '▾') as HTMLButtonElement;
+    toggleBtn.type = 'button';
+    toggleBtn.title = isCollapsed ? 'Expand system' : 'Collapse system';
+    toggleBtn.onclick = () => {
+      if (collapsedSystems.has(sysId)) collapsedSystems.delete(sysId);
+      else collapsedSystems.add(sysId);
+      snd.fx('ui');
+      updateMyWorldsPanel();
+    };
+
+    const focusBtn = el('button', 'sys-focus-btn') as HTMLButtonElement;
+    focusBtn.type = 'button';
+    focusBtn.title = `Center camera on ${sys?.name ?? 'Star System'}`;
+
+    const titleWrap = el('span', 'sys-title-wrap');
+    const dot = el('span', 'sys-dot');
+    dot.style.background = starHex;
+    dot.style.boxShadow = `0 0 6px ${starHex}`;
+    const sysName = el('span', 'sys-name', `${sys?.name ?? `System ${sysId}`} (${planetsInSys.length})`);
+    titleWrap.append(dot, sysName);
+
+    const sysMeta = el('span', 'sys-meta');
+    if (hasThreat) {
+      const threat = el('span', 'world-threat', '⚔');
+      threat.title = 'Enemy fleet incoming in this system!';
+      sysMeta.append(threat);
+    }
+    sysMeta.append(el('span', 'world-ships', `🛡 ${totalShips}`));
+
+    focusBtn.append(titleWrap, sysMeta);
+    focusBtn.onclick = () => focusStarSystem(sysId, planetsInSys);
+
+    headEl.append(toggleBtn, focusBtn);
+    groupEl.append(headEl);
+
+    if (!isCollapsed) {
+      const planetsWrap = el('div', 'sys-planets');
+      for (const p of planetsInSys) {
+        const btn = el('button', p.id === curSel ? 'world-pill active' : 'world-pill') as HTMLButtonElement;
+        btn.type = 'button';
+        const name = el('span', 'world-name', p.def.name);
+        const meta = el('span', 'world-meta');
+        if (threatened.has(p.id)) {
+          const threat = el('span', 'world-threat', '⚔');
+          threat.title = 'Enemy fleet incoming!';
+          meta.append(threat);
+        }
+        meta.append(el('span', 'world-ships', `🛡 ${p.ships}`));
+        btn.append(name, meta);
+        btn.onclick = () => selectAndFocusPlanet(p.id, 135);
+        planetsWrap.append(btn);
       }
-      meta.append(el('span', 'world-ships', `🛡 ${p.ships}`));
-      btn.append(name, meta);
-      btn.onclick = () => selectAndFocusPlanet(p.id, 135);
-      return btn;
-    }),
-  );
+      groupEl.append(planetsWrap);
+    }
+
+    groups.push(groupEl);
+  }
+
+  list.replaceChildren(...groups);
 }
 
 // ---- Mandatory Wallet Confirmation Popup ----
@@ -1348,6 +1468,7 @@ function returnToTitle(): void {
   stellar.practiceLocalOnly = false;
   paused = false;
   snd.playing = false;
+  setHudUiHidden(false);
   hud.hidden = true;
   $('#spectate-bar').hidden = true;
   selected.clear();
@@ -2982,6 +3103,8 @@ addEventListener('keydown', (e) => {
     else view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190);
   }
   else if (e.code === 'KeyM') { snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; }
+  else if (e.code === 'KeyL') { toggleLabels(); }
+  else if (e.code === 'KeyH') { toggleHudUi(); }
   else if (mode === 'play' && e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
     const pid = [...selected][0];
@@ -3024,6 +3147,8 @@ $('#btn-admiral').onclick = () => {
 };
 $('#btn-crank').onclick = () => void issueCrankArrivals();
 $('#btn-home').onclick = () => focusHomeOrSelectedOwned();
+$('#btn-labels').onclick = () => toggleLabels();
+$('#btn-hide-ui').onclick = () => toggleHudUi();
 $('#btn-prev-world').onclick = () => cycleControlledPlanet(-1);
 $('#btn-next-world').onclick = () => cycleControlledPlanet(1);
 $('#btn-wallet').textContent = 'TX Log';
@@ -3031,8 +3156,11 @@ $('#btn-wallet').title = 'Soroban Contract & Transaction Log';
 $('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
 $('#btn-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
 $('#btn-spec-join').onclick = () => returnToTitle();
+$('#btn-spec-labels').onclick = () => toggleLabels();
+$('#btn-spec-hide-ui').onclick = () => toggleHudUi();
 $('#btn-spec-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
 $('#btn-spec-menu').onclick = () => returnToTitle();
+$('#btn-show-ui').onclick = () => toggleHudUi();
 $('#ledger-pill').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
 $('#btn-mute').onclick = () => { snd.start(); snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; };
 $('#btn-pause').onclick = () => showPauseMenu();

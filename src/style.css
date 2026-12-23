@@ -47,6 +47,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   flex-direction: column;
   gap: 7px;
   pointer-events: auto;
+  z-index: 20;
 }
 #res { display: flex; gap: 5px; flex-wrap: wrap; max-width: 39vw; }
 .res-pill {
@@ -137,7 +138,92 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #my-worlds-list {
   display: flex;
   flex-direction: column;
+  gap: 5px;
+}
+.sys-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sys-head {
+  display: flex;
+  align-items: center;
   gap: 4px;
+}
+.sys-toggle {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  width: 18px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 197, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  font-size: 11px;
+  flex-shrink: 0;
+  transition: border-color 0.12s, color 0.12s;
+}
+.sys-toggle:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.sys-focus-btn {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 197, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 11px;
+  color: var(--text);
+  transition: border-color 0.12s, background 0.12s;
+}
+.sys-focus-btn:hover {
+  border-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.1);
+}
+.sys-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.sys-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.sys-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  color: #e6eeff;
+}
+.sys-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.sys-planets {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 12px;
 }
 .world-pill {
   all: unset;
@@ -198,6 +284,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 7px 11px;
+  z-index: 20;
 }
 #dom-bar { display: flex; height: 7px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.1); }
 #dom-bar span { height: 100%; transition: width 0.3s; }
@@ -214,6 +301,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   flex-direction: column;
   gap: 7px;
   pointer-events: auto;
+  z-index: 20;
 }
 #top-actions { display: flex; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 #top-actions button {
@@ -261,7 +349,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   border-radius: 99px;
   padding: 7px 14px;
   pointer-events: auto;
-  z-index: 15;
+  z-index: 20;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
   white-space: nowrap;
 }
@@ -303,6 +391,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   border-radius: 99px;
   padding: 7px 16px;
   pointer-events: auto;
+  z-index: 20;
 }
 #surface-bar b { font: 700 13.5px 'Unbounded Variable', sans-serif; color: var(--gold); }
 #surface-bar span { color: var(--dim); font-size: 12px; }
@@ -318,7 +407,8 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 }
 
 /* Projected 3D Labels (Resources + Exploration/Attack Status BEFORE Clicking!) */
-#labels, #fleet-labels { position: fixed; inset: 0; pointer-events: none; }
+#labels, #fleet-labels { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+#labels[hidden], #fleet-labels[hidden] { display: none; }
 .p-tag {
   position: absolute;
   left: 0;
@@ -404,7 +494,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   line-height: 1.38;
   color: #fff;
   pointer-events: none;
-  z-index: 20;
+  z-index: 30;
 }
 #route-tip b { color: var(--gold); }
 
@@ -426,7 +516,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   padding: 9px 14px;
   pointer-events: auto;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62), 0 0 20px rgba(56, 189, 248, 0.14);
-  z-index: 16;
+  z-index: 20;
   transition: bottom 0.18s ease;
 }
 #nomad-bar[hidden] { display: none; }
@@ -466,6 +556,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   border-radius: 15px;
   padding: 10px 13px;
   pointer-events: auto;
+  z-index: 20;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
 }
 #dock-head {
@@ -558,6 +649,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   color: var(--dim);
   text-shadow: 0 1px 4px #040712;
   white-space: nowrap;
+  z-index: 20;
 }
 
 #banner {
@@ -570,6 +662,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   transition: opacity 0.35s;
   text-shadow: 0 4px 24px rgba(4, 7, 18, 0.9);
   pointer-events: none;
+  z-index: 20;
 }
 #banner.on { opacity: 1; }
 #banner b { display: block; font: 800 clamp(22px, 3.4vw, 44px)/1.08 'Unbounded Variable', sans-serif; color: var(--gold); }
@@ -588,11 +681,37 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   opacity: 0;
   transition: opacity 0.2s;
   white-space: nowrap;
+  z-index: 20;
 }
 #toast.on { opacity: 1; }
 
+#btn-show-ui {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 40;
+  pointer-events: auto;
+  background: var(--panel);
+  border: 1px solid var(--cyan);
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+#btn-show-ui:hover { border-color: var(--gold); color: var(--gold); }
+#btn-show-ui[hidden] { display: none; }
+
+#hud.hud-hidden > :not(#labels):not(#fleet-labels):not(#btn-show-ui):not(#toast):not(#banner) {
+  display: none !important;
+}
+
 /* Title & Menus */
-#menu { position: fixed; inset: 0; display: none; overflow: auto; user-select: none; z-index: 30; }
+#menu { position: fixed; inset: 0; display: none; overflow: auto; user-select: none; z-index: 100; }
 #menu.on { display: flex; align-items: center; padding: 4vh clamp(24px, 6vw, 96px); }
 #menu.mid { justify-content: center; background: rgba(4, 7, 20, 0.72); }
 
@@ -889,7 +1008,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #wallet-modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 200;
   display: grid;
   place-items: center;
   background: rgba(2, 5, 16, 0.78);
