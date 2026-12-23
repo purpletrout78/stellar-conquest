@@ -73,7 +73,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CA5YFNZAOE74KMLRBEEMSICM2DLKRZC2G2YCYCYLQTDHL4HQ2SV3LO3T';
+  'CBN42GHHFZGV6GF6I4IC6YSHDS5UA6QDIR7XF7H3YUNWSJB2NBSBIS4D';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -526,6 +526,47 @@ export class StellarBridge {
         `Mints earned SEP-41 $ASTRAL directly to your commander W-address shard`,
       ],
       contractArgs: this.ownerAddress ? [new Address(this.ownerAddress).toScVal()] : [],
+    });
+  }
+
+  async confirmAndSetDoctrine(opts: {
+    delegateAgent: string;
+    active: boolean;
+    posture: number;
+    autoDefendRatio: number;
+    maxAlloySpend: number;
+    maxAstralSpend: number;
+    ttlLedgers: number;
+  }): Promise<ActionResult> {
+    const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+    const agentAddr =
+      opts.delegateAgent && StrKey.isValidEd25519PublicKey(opts.delegateAgent)
+        ? opts.delegateAgent
+        : this.ownerAddress || Keypair.random().publicKey();
+    return this.executeAction({
+      title: 'Store On-Chain AI Admiral Doctrine',
+      operation: 'set_admiral_doctrine',
+      memo: `SC:DOC:P${opts.posture}:${opts.active ? 'ON' : 'OFF'}`,
+      dataKey: 'sc_admiral_doc',
+      dataVal: `${opts.active ? 1 : 0}:p${opts.posture}:r${opts.autoDefendRatio}:a${opts.maxAlloySpend}`,
+      details: [
+        `Status: ${opts.active ? 'ACTIVE (24/7 Offline Autopilot)' : 'STANDBY (Paused)'}`,
+        `Posture: ${postures[opts.posture] || 'Defensive'} · Scramble cap: ${opts.autoDefendRatio}%`,
+        `Spending Caps: ≤ ${opts.maxAlloySpend} Alloy · ≤ ${opts.maxAstralSpend} $ASTRAL`,
+        `Delegated Agent: ${shortAddr(agentAddr)} (${opts.ttlLedgers} ledgers)`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            new Address(agentAddr).toScVal(),
+            nativeToScVal(opts.active, { type: 'bool' }),
+            nativeToScVal(opts.posture, { type: 'u32' }),
+            nativeToScVal(opts.autoDefendRatio, { type: 'u32' }),
+            nativeToScVal(BigInt(opts.maxAlloySpend), { type: 'i128' }),
+            nativeToScVal(BigInt(opts.maxAstralSpend), { type: 'i128' }),
+            nativeToScVal(opts.ttlLedgers, { type: 'u32' }),
+          ]
+        : [],
     });
   }
 

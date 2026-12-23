@@ -130,6 +130,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   color: var(--text);
 }
 #top-actions button:hover { border-color: var(--gold); color: var(--gold); }
+#top-actions button.admiral-on { border-color: var(--mint); color: var(--mint); box-shadow: 0 0 10px rgba(74, 222, 128, 0.35); }
 
 #feed {
   background: var(--panel);

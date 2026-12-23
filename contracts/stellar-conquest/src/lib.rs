@@ -28,6 +28,9 @@ pub enum ConquestError {
     FleetNotFound = 14,
     InvalidRevealProof = 15,
     RevealTooEarly = 16,
+    DoctrineInactive = 17,
+    DoctrineExpired = 18,
+    DoctrineCapExceeded = 19,
 }
 
 #[contracttype]
@@ -44,6 +47,22 @@ pub enum DataKey {
     AstralBalance(Address),
     AstralTotalSupply,
     NextShardId,
+    Doctrine(Address),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdmiralDoctrine {
+    pub owner: Address,
+    pub delegate_agent: Address, // Zipper CAP-0071 delegated AI agent wallet
+    pub active: bool,
+    pub posture: u32,           // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=StealthRaider
+    pub auto_defend_ratio: u32, // 25..=75 % of garrison allowed to scramble
+    pub max_alloy_spend: i128,
+    pub max_astral_spend: i128,
+    pub alloy_spent: i128,
+    pub astral_spent: i128,
+    pub expires_ledger: u32,
 }
 
 #[contracttype]
@@ -846,6 +865,218 @@ impl StellarConquestContract {
         env.storage().persistent().set(&to_key, &(to_bal + amount));
         env.events().publish((symbol_short!("xfer"), from, to), amount);
         Ok(())
+    }
+
+    // ---- On-Chain AI Admiral Doctrine (Offline Persistent Defense + Delegated Caps) ----
+
+    /// Owner signs once to store their autonomous AI Admiral guardrails on Soroban.
+    pub fn set_admiral_doctrine(
+        env: Env,
+        owner: Address,
+        delegate_agent: Address,
+        active: bool,
+        posture: u32,
+        auto_defend_ratio: u32,
+        max_alloy_spend: i128,
+        max_astral_spend: i128,
+        ttl_ledgers: u32,
+    ) -> AdmiralDoctrine {
+        owner.require_auth();
+        let capped_ttl = ttl_ledgers.clamp(50, 17_280);
+        let doctrine = AdmiralDoctrine {
+            owner: owner.clone(),
+            delegate_agent: delegate_agent.clone(),
+            active,
+            posture: posture.min(3),
+            auto_defend_ratio: auto_defend_ratio.clamp(25, 75),
+            max_alloy_spend: max_alloy_spend.max(0),
+            max_astral_spend: max_astral_spend.max(0),
+            alloy_spent: 0,
+            astral_spent: 0,
+            expires_ledger: env.ledger().sequence() + capped_ttl,
+        };
+        let key = DataKey::Doctrine(owner.clone());
+        env.storage().persistent().set(&key, &doctrine);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        env.events().publish(
+            (symbol_short!("doctrine"), owner),
+            (delegate_agent, active, doctrine.posture, doctrine.expires_ledger),
+        );
+        doctrine
+    }
+
+    pub fn get_admiral_doctrine(env: Env, owner: Address) -> Option<AdmiralDoctrine> {
+        env.storage().persistent().get(&DataKey::Doctrine(owner))
+    }
+
+    /// Delegated AI Agent executes an automated defense/expansion order strictly within the
+    /// player's on-chain stored AdmiralDoctrine guardrails and spending caps.
+    /// action_kind: 0 = Scramble Fleet, 1 = Emergency $ASTRAL Drop (+15 ships), 2 = Auto-Build Shield
+    pub fn execute_doctrine_order(
+        env: Env,
+        agent: Address,
+        owner: Address,
+        action_kind: u32,
+        from_planet: u32,
+        to_planet: u32,
+        ships: u32,
+    ) -> Result<u32, ConquestError> {
+        agent.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let doc_key = DataKey::Doctrine(owner.clone());
+        let mut doc: AdmiralDoctrine = env
+            .storage()
+            .persistent()
+            .get(&doc_key)
+            .ok_or(ConquestError::DoctrineInactive)?;
+        if !doc.active {
+            return Err(ConquestError::DoctrineInactive);
+        }
+        if doc.delegate_agent != agent {
+            return Err(ConquestError::Unauthorized);
+        }
+        let now = env.ledger().sequence();
+        if now > doc.expires_ledger {
+            return Err(ConquestError::DoctrineExpired);
+        }
+
+        let mut planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+
+        match action_kind {
+            0 => {
+                // Automated fleet scramble capped by `auto_defend_ratio`
+                if from_planet == to_planet {
+                    return Err(ConquestError::SameOriginAndTarget);
+                }
+                let f_idx = planets
+                    .iter()
+                    .position(|p| p.id == from_planet)
+                    .ok_or(ConquestError::PlanetNotFound)? as u32;
+                let t_idx = planets
+                    .iter()
+                    .position(|p| p.id == to_planet)
+                    .ok_or(ConquestError::PlanetNotFound)? as u32;
+                let mut origin = planets.get(f_idx).unwrap();
+                let target = planets.get(t_idx).unwrap();
+                if origin.owner != Some(owner.clone()) {
+                    return Err(ConquestError::NotPlanetOwner);
+                }
+                let max_send = ((origin.ships.saturating_sub(1)) * doc.auto_defend_ratio) / 100;
+                let send = ships.min(max_send);
+                if send == 0 {
+                    return Err(ConquestError::InsufficientGarrison);
+                }
+                origin.ships -= send;
+                planets.set(f_idx, origin.clone());
+
+                let dx = (target.x - origin.x) as i64;
+                let dz = (target.z - origin.z) as i64;
+                let dist = isqrt(dx * dx + dz * dz);
+                let speed_div = if origin.warp_gate > 0 { 140 } else { 95 };
+                let travel = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+                let fid: u64 = env.storage().instance().get(&DataKey::NextFleetId).unwrap_or(1);
+                env.storage().instance().set(&DataKey::NextFleetId, &(fid + 1));
+
+                let now_ms = env.ledger().timestamp() * 1000;
+                let fleet = Fleet {
+                    id: fid,
+                    owner: owner.clone(),
+                    faction: origin.faction,
+                    from_planet,
+                    to_planet,
+                    ships: send,
+                    mission: 0,
+                    start_ledger: now,
+                    arrive_ledger: now + travel,
+                    start_ms: now_ms,
+                    arrive_ms: now_ms + (travel as u64) * 4_200,
+                    is_stealth: doc.posture == 3,
+                    commit_hash: None,
+                };
+                let mut fleets: Vec<Fleet> = env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::Fleets)
+                    .unwrap_or(Vec::new(&env));
+                fleets.push_back(fleet);
+                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.storage().persistent().set(&DataKey::Fleets, &fleets);
+                env.events().publish((symbol_short!("ai_move"), owner), (from_planet, to_planet, send));
+                Ok(send)
+            }
+            1 => {
+                // Emergency $ASTRAL Drop (+15 ships) strictly bounded by `max_astral_spend`
+                let cost: i128 = 25;
+                if doc.astral_spent + cost > doc.max_astral_spend {
+                    return Err(ConquestError::DoctrineCapExceeded);
+                }
+                let bal_key = DataKey::AstralBalance(owner.clone());
+                let bal: i128 = env.storage().persistent().get(&bal_key).unwrap_or(0);
+                if bal < cost {
+                    return Err(ConquestError::InsufficientResources);
+                }
+                let idx = planets
+                    .iter()
+                    .position(|p| p.id == from_planet)
+                    .ok_or(ConquestError::PlanetNotFound)? as u32;
+                let mut planet = planets.get(idx).unwrap();
+                if planet.owner != Some(owner.clone()) {
+                    return Err(ConquestError::NotPlanetOwner);
+                }
+                doc.astral_spent += cost;
+                env.storage().persistent().set(&doc_key, &doc);
+                env.storage().persistent().set(&bal_key, &(bal - cost));
+                planet.ships += 15;
+                planets.set(idx, planet);
+                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.events().publish((symbol_short!("ai_drop"), owner), (from_planet, 15u32));
+                Ok(15)
+            }
+            2 => {
+                // Automated Shield reinforcement strictly bounded by `max_alloy_spend`
+                let idx = planets
+                    .iter()
+                    .position(|p| p.id == from_planet)
+                    .ok_or(ConquestError::PlanetNotFound)? as u32;
+                let mut planet = planets.get(idx).unwrap();
+                if planet.owner != Some(owner.clone()) {
+                    return Err(ConquestError::NotPlanetOwner);
+                }
+                if planet.shield >= 3 {
+                    return Err(ConquestError::MaxUpgradeReached);
+                }
+                let cost_a = 30i128 * ((planet.shield + 1) as i128);
+                if doc.alloy_spent + cost_a > doc.max_alloy_spend {
+                    return Err(ConquestError::DoctrineCapExceeded);
+                }
+                let cmd_key = DataKey::Commander(owner.clone());
+                let mut cmd: Commander = env
+                    .storage()
+                    .persistent()
+                    .get(&cmd_key)
+                    .ok_or(ConquestError::CommanderNotRegistered)?;
+                if cmd.alloy < cost_a {
+                    return Err(ConquestError::InsufficientResources);
+                }
+                cmd.alloy -= cost_a;
+                doc.alloy_spent += cost_a;
+                planet.shield += 1;
+                planets.set(idx, planet.clone());
+                env.storage().persistent().set(&cmd_key, &cmd);
+                env.storage().persistent().set(&doc_key, &doc);
+                env.storage().persistent().set(&DataKey::Planets, &planets);
+                env.events().publish((symbol_short!("ai_shld"), owner), (from_planet, planet.shield));
+                Ok(planet.shield)
+            }
+            _ => Err(ConquestError::InvalidUpgrade),
+        }
     }
 
     fn crank_arrivals(env: &Env) -> Result<u32, ConquestError> {

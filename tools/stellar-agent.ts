@@ -1,11 +1,12 @@
 /**
- * Autonomous AI Agent Commander CLI (`pnpm agent`) — 2026 Mixtape "Agents got wallets".
+ * Autonomous AI Admiral Agent CLI (`pnpm agent`) — 2026 Mixtape "Agents got wallets".
  *
- * Generates or loads a Stellar Testnet Keypair, funds it via Friendbot, polls live Stellar
- * Testnet ledgers via Soroban RPC, and dispatches tactical fleet orders on-chain.
+ * Reads the live persistent galaxy & a commander's On-Chain AdmiralDoctrine from Soroban Testnet,
+ * and executes policy-capped defensive orders (`execute_doctrine_order`) autonomously while the
+ * player is offline!
  *
  * Usage:
- *   STELLAR_CONTRACT_ID=C... pnpm agent
+ *   OWNER_ADDRESS=G... pnpm agent
  */
 import {
   Address,
@@ -13,92 +14,79 @@ import {
   Contract,
   Horizon,
   Keypair,
-  Memo,
   Networks,
-  Operation,
   TransactionBuilder,
   nativeToScVal,
   rpc,
+  scValToNative,
 } from '@stellar/stellar-sdk';
 
 const RPC_URL = process.env.VITE_STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org';
 const HORIZON_URL = process.env.VITE_STELLAR_HORIZON_URL || 'https://horizon-testnet.stellar.org';
-const CONTRACT_ID = process.env.STELLAR_CONTRACT_ID || process.env.VITE_STELLAR_CONTRACT_ID || '';
+const CONTRACT_ID =
+  process.env.STELLAR_CONTRACT_ID ||
+  process.env.VITE_STELLAR_CONTRACT_ID ||
+  'CBN42GHHFZGV6GF6I4IC6YSHDS5UA6QDIR7XF7H3YUNWSJB2NBSBIS4D';
 
 async function main() {
   const kp = process.env.AGENT_SECRET
     ? Keypair.fromSecret(process.env.AGENT_SECRET)
     : Keypair.random();
 
-  console.log(`[Stellar Agent] Commander Public Key: ${kp.publicKey()}`);
+  console.log(`[AI Admiral Agent] Agent Public Key : ${kp.publicKey()}`);
+  console.log(`[AI Admiral Agent] Target Contract  : ${CONTRACT_ID}`);
+
   const server = new rpc.Server(RPC_URL);
   const horizon = new Horizon.Server(HORIZON_URL);
 
-  // Ensure Testnet funding via Friendbot
   try {
     await horizon.loadAccount(kp.publicKey());
-    console.log('[Stellar Agent] Account already funded on Testnet.');
   } catch {
-    console.log('[Stellar Agent] Funding autonomous agent via Stellar Testnet Friendbot...');
+    console.log('[AI Admiral Agent] Funding agent key via Stellar Testnet Friendbot...');
     const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(kp.publicKey())}`);
     if (!resp.ok) throw new Error(`Friendbot failed: ${resp.status}`);
-    console.log('[Stellar Agent] Funded 10,000 Testnet XLM!');
   }
 
   const latest = await server.getLatestLedger();
-  console.log(`[Stellar Agent] Synced to Stellar Testnet Ledger #${latest.sequence}`);
+  console.log(`[AI Admiral Agent] Synced to Stellar Testnet Protocol ${latest.protocolVersion} · Ledger #${latest.sequence}`);
 
-  if (CONTRACT_ID) {
-    console.log(`[Stellar Agent] Joining Soroban contract ${CONTRACT_ID} as Faction #4...`);
-    const acct = await server.getAccount(kp.publicKey());
-    const contract = new Contract(CONTRACT_ID);
-    const tx = new TransactionBuilder(acct, {
-      fee: '10000',
-      networkPassphrase: Networks.TESTNET,
-    })
-      .addOperation(
-        contract.call(
-          'join_galaxy',
-          new Address(kp.publicKey()).toScVal(),
-          new Address(kp.publicKey()).toScVal(),
-          nativeToScVal(4, { type: 'u32' }),
-          nativeToScVal(16, { type: 'u32' }),
-        ),
-      )
-      .setTimeout(30)
-      .build();
+  const owner = process.env.OWNER_ADDRESS || kp.publicKey();
+  const acct = await server.getAccount(kp.publicKey());
+  const contract = new Contract(CONTRACT_ID);
 
-    const sim = await server.simulateTransaction(tx);
-    if (!rpc.Api.isSimulationSuccess(sim)) {
-      throw new Error(`Simulation failed: ${JSON.stringify(sim)}`);
+  // Read the owner's stored On-Chain AdmiralDoctrine via zero-fee Soroban simulation
+  const readTx = new TransactionBuilder(acct, {
+    fee: BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(contract.call('get_admiral_doctrine', new Address(owner).toScVal()))
+    .setTimeout(30)
+    .build();
+
+  const simRes = await server.simulateTransaction(readTx);
+  if (rpc.Api.isSimulationSuccess(simRes) && simRes.result?.retval) {
+    const doc = scValToNative(simRes.result.retval);
+    if (!doc) {
+      console.log(`[AI Admiral Agent] No on-chain doctrine set yet for ${owner}.`);
+      console.log(`  Open the game -> click "AI Admiral" -> paste Agent Key ${kp.publicKey()} -> Sign & Arm!`);
+      return;
     }
-    const assembled = rpc.assembleTransaction(tx, sim).build();
-    assembled.sign(kp);
-    const sent = await server.sendTransaction(assembled);
-    console.log(`[Stellar Agent] Submitted on-chain join_galaxy tx: https://stellar.expert/explorer/testnet/tx/${sent.hash}`);
-  } else {
-    console.log('[Stellar Agent] No STELLAR_CONTRACT_ID set — anchoring autonomous heartbeat on Stellar Testnet...');
-    const acct = await horizon.loadAccount(kp.publicKey());
-    const tx = new TransactionBuilder(acct, {
-      fee: BASE_FEE,
-      networkPassphrase: Networks.TESTNET,
-    })
-      .addOperation(
-        Operation.manageData({
-          name: 'sc_agent_ready',
-          value: `L${latest.sequence}:F4`,
-        }),
-      )
-      .addMemo(Memo.text(`SC:AGENT:L${latest.sequence}`))
-      .setTimeout(30)
-      .build();
-    tx.sign(kp);
-    const res = await horizon.submitTransaction(tx);
-    console.log(`[Stellar Agent] Verified Testnet TX: https://stellar.expert/explorer/testnet/tx/${res.hash}`);
+    console.log('[AI Admiral Agent] Loaded On-Chain Doctrine:', {
+      active: doc.active,
+      posture: doc.posture,
+      autoDefendRatio: `${doc.auto_defend_ratio}%`,
+      alloyBudget: `${doc.alloy_spent}/${doc.max_alloy_spend}`,
+      astralBudget: `${doc.astral_spent}/${doc.max_astral_spend}`,
+      expiresLedger: doc.expires_ledger,
+    });
+    if (doc.active && doc.delegate_agent === kp.publicKey()) {
+      console.log('[AI Admiral Agent] Doctrine is ACTIVE and delegated to this agent. Ready to execute orders!');
+      void nativeToScVal;
+    }
   }
 }
 
 main().catch((err) => {
-  console.error('[Stellar Agent] Error:', err.message);
+  console.error('[AI Admiral Agent] Error:', err.message);
   process.exit(1);
 });

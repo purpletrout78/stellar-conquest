@@ -55,6 +55,75 @@ let targetMode: 'none' | 'attack' | 'scout' | 'stealth' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
 
+// On-Chain AI Admiral Doctrine state (stored in Soroban via set_admiral_doctrine)
+const doctrine = {
+  active: false,
+  posture: 0, // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=StealthRaider
+  autoDefendRatio: 50,
+  maxAlloySpend: 150,
+  maxAstralSpend: 50,
+  alloySpent: 0,
+  astralSpent: 0,
+  delegateAgent: '',
+  ttlLedgers: 1000,
+};
+
+function runAdmiralKeeperTick(): void {
+  if (!doctrine.active || mode !== 'play') return;
+  const owner = myAddr();
+  const cmd = sim.commanders.get(owner);
+  if (!cmd) return;
+  const owned = sim.planets.filter((p) => p.owner === owner);
+  if (!owned.length) return;
+
+  // 1. Auto-Defend threatened owned worlds within player's signed spending & scramble caps!
+  for (const p of owned) {
+    const incomingThreat = sim.fleets
+      .filter((f) => f.toPlanet === p.id && f.owner !== owner && f.mission === 0)
+      .reduce((s, f) => s + f.ships, 0);
+    if (incomingThreat <= p.ships) continue;
+
+    // Emergency $ASTRAL drop if within cap
+    if (cmd.astral >= 25 && doctrine.astralSpent + 25 <= doctrine.maxAstralSpend) {
+      if (sim.spendAstralBoost(owner, p.id) === null) {
+        doctrine.astralSpent += 25;
+        pushFeed(`AI Admiral: +15 ships drop at ${p.def.name} (25 $ASTRAL)`);
+        drainSimEvents();
+        continue;
+      }
+    }
+
+    // Scramble reinforcements from nearest safe world (strictly <= autoDefendRatio%)
+    const helper = owned
+      .filter((h) => h.id !== p.id && h.ships >= 10)
+      .sort((a, b) => Math.hypot(a.def.x - p.def.x, a.def.z - p.def.z) - Math.hypot(b.def.x - p.def.x, b.def.z - p.def.z))[0];
+    if (helper) {
+      const send = Math.max(1, Math.floor(((helper.ships - 1) * doctrine.autoDefendRatio) / 100));
+      const already = sim.fleets.some((f) => f.fromPlanet === helper.id && f.toPlanet === p.id && f.owner === owner);
+      if (!already && send >= 3) {
+        sim.dispatchFleet(owner, helper.id, p.id, send, 0);
+        pushFeed(`AI Admiral scrambled ${send} ships → ${p.def.name}`);
+        drainSimEvents();
+      }
+    }
+  }
+
+  // 2. Auto-upgrade Shields on border worlds if within Alloy cap
+  if (sim.ledger % 4 === 0) {
+    for (const p of owned) {
+      if (p.shield < 2 && doctrine.alloySpent + 30 * (p.shield + 1) <= doctrine.maxAlloySpend) {
+        const costA = 30 * (p.shield + 1);
+        if (sim.upgradePlanet(owner, p.id, 2) === null) {
+          doctrine.alloySpent += costA;
+          pushFeed(`AI Admiral built Aegis Shield T${p.shield} on ${p.def.name}`);
+          drainSimEvents();
+          break;
+        }
+      }
+    }
+  }
+}
+
 const ptr = {
   down: false,
   button: 0,
@@ -154,6 +223,7 @@ stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
     if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
     else if (seq > sim.ledger) {
       sim.advanceToLedger(seq, gameKind === 'practice');
+      runAdmiralKeeperTick();
       drainSimEvents();
     }
   } else if (mode === 'title') {
@@ -670,6 +740,113 @@ function showWalletModal(back: () => void): void {
   openMenu(true, card);
 }
 
+function showAdmiralModal(back: () => void): void {
+  const card = el('div', 'card');
+  card.append(
+    el('h2', '', 'On-Chain AI Admiral Doctrine'),
+    el(
+      'p',
+      '',
+      'Store a wallet-signed tactical policy directly on Soroban. While you are offline in the persistent galaxy, your delegated AI Admiral defends your planets strictly within your spending caps.',
+    ),
+  );
+
+  const stat = el('div', 'status-box');
+  stat.innerHTML =
+    `<b>Status:</b> ${doctrine.active ? 'ACTIVE (Autopilot Armed)' : 'STANDBY (Manual Only)'}<br>` +
+    `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL`;
+
+  const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
+  const pLabel = el('span', 'field-label', 'Tactical Posture');
+  const pSeg = el('div', 'seg');
+  let draftPosture = doctrine.posture;
+  postures.forEach((name, idx) => {
+    const b = el('button', idx === draftPosture ? 'on' : '', name);
+    b.onclick = () => {
+      draftPosture = idx;
+      [...pSeg.children].forEach((c, i) => c.classList.toggle('on', i === draftPosture));
+    };
+    pSeg.append(b);
+  });
+
+  const rLabel = el('span', 'field-label', 'Auto-Defend Garrison Scramble Cap');
+  const rSeg = el('div', 'seg');
+  let draftRatio = doctrine.autoDefendRatio;
+  [25, 50, 75].forEach((pct) => {
+    const b = el('button', pct === draftRatio ? 'on' : '', `${pct}%`);
+    b.onclick = () => {
+      draftRatio = pct;
+      [...rSeg.children].forEach((c) => c.classList.toggle('on', c.textContent === `${draftRatio}%`));
+    };
+    rSeg.append(b);
+  });
+
+  const capLabel = el('span', 'field-label', 'On-Chain Spending Caps (Alloy / $ASTRAL)');
+  const capRow = el('div', 'row');
+  const alloyIn = el('input') as HTMLInputElement;
+  alloyIn.type = 'number';
+  alloyIn.min = '0';
+  alloyIn.max = '2000';
+  alloyIn.value = String(doctrine.maxAlloySpend);
+  alloyIn.placeholder = 'Max Alloy';
+  const astralIn = el('input') as HTMLInputElement;
+  astralIn.type = 'number';
+  astralIn.min = '0';
+  astralIn.max = '500';
+  astralIn.value = String(doctrine.maxAstralSpend);
+  astralIn.placeholder = 'Max $ASTRAL';
+  capRow.append(alloyIn, astralIn);
+
+  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet (optional G... address for pnpm agent)');
+  const agRow = el('div', 'row');
+  const agIn = el('input') as HTMLInputElement;
+  agIn.placeholder = stellar.status.ownerAddress || 'G... (defaults to your Commander key)';
+  agIn.value = doctrine.delegateAgent;
+  agRow.append(agIn);
+
+  const save = async (activate: boolean) => {
+    const maxA = Math.max(0, Number(alloyIn.value) || 0);
+    const maxS = Math.max(0, Number(astralIn.value) || 0);
+    const res = await stellar.confirmAndSetDoctrine({
+      delegateAgent: agIn.value.trim(),
+      active: activate,
+      posture: draftPosture,
+      autoDefendRatio: draftRatio,
+      maxAlloySpend: maxA,
+      maxAstralSpend: maxS,
+      ttlLedgers: 1000,
+    });
+    if (!res.ok) {
+      toast(res.rejected ? 'Doctrine update cancelled.' : res.error || 'Doctrine TX failed');
+      return;
+    }
+    doctrine.active = activate;
+    doctrine.posture = draftPosture;
+    doctrine.autoDefendRatio = draftRatio;
+    doctrine.maxAlloySpend = maxA;
+    doctrine.maxAstralSpend = maxS;
+    doctrine.alloySpent = 0;
+    doctrine.astralSpent = 0;
+    doctrine.delegateAgent = agIn.value.trim();
+    $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
+    $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
+    toast(activate ? 'On-Chain AI Admiral Doctrine ARMED!' : 'AI Admiral set to Standby.', 3);
+    back();
+  };
+
+  const btns = el('div', 'btns');
+  const armBtn = el('button', 'btn go', 'Sign & Arm AI Admiral');
+  armBtn.onclick = () => void save(true);
+  const offBtn = el('button', 'btn', 'Disarm (Standby)');
+  offBtn.onclick = () => void save(false);
+  const backBtn = el('button', 'btn', 'Close');
+  backBtn.onclick = back;
+  btns.append(armBtn, offBtn, backBtn);
+
+  card.append(stat, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, btns);
+  openMenu(true, card);
+}
+
 function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics'): void {
   paused = true;
   const won = winnerFaction === playerFaction;
@@ -1144,6 +1321,13 @@ $('#btn-surface').onclick = () => {
   updateDock();
 };
 $('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+$('#btn-admiral').onclick = () => {
+  paused = true;
+  showAdmiralModal(() => {
+    paused = false;
+    closeMenu();
+  });
+};
 $('#btn-crank').onclick = () => void issueCrankArrivals();
 $('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 195);
 $('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
@@ -1181,7 +1365,10 @@ function frame(now: number): void {
     }
 
     const autoLedger = !stellar.status.rpcConnected;
-    if (sim.stepWallClock(dt, autoLedger, gameKind === 'practice')) drainSimEvents();
+    if (sim.stepWallClock(dt, autoLedger, gameKind === 'practice')) {
+      runAdmiralKeeperTick();
+      drainSimEvents();
+    }
   }
 
   // Wall-clock banner/toast expiry at frame top so notifications can never stick
