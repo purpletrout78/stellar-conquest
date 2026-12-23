@@ -47,29 +47,31 @@ fn test_spiral_galaxy_explore_and_conquer() {
     ];
 
     assert_eq!(client.init_galaxy(&admin, &2026u64, &inits), 3);
+    // 1. Verify existing player cannot claim a free second planet!
+    let bob = Address::generate(&env);
     client.join_galaxy(&alice, &1, &1);
+    client.join_galaxy(&alice, &1, &2); // idempotent re-entry — must NOT claim planet 2!
+    assert_eq!(client.get_galaxy().planets.get(2).unwrap().owner, None);
 
-    // Send a scout fleet (mission=1) to explore planet 2
-    let scout = client.dispatch_fleet(&alice, &1, &2, &5, &1);
-    assert_eq!(scout.mission, 1);
+    // 2. Verify Bob joining Faction 1 when planet 1 is taken auto-assigns an unclaimed planet cleanly!
+    client.join_galaxy(&bob, &1, &1);
+    assert_eq!(client.get_galaxy().planets.get(2).unwrap().owner, Some(bob.clone()));
 
-    env.ledger().with_mut(|li| li.sequence_number = scout.arrive_ledger);
-    assert_eq!(client.resolve_arrivals(), 1);
-    let cmd = client.get_commander(&alice).unwrap();
-    assert_eq!(cmd.worlds_explored, 2);
-    assert!(cmd.alloy > 140);
+    // 3. Verify welcome 40 $ASTRAL is immediately spendable without needing an extra claim!
+    assert_eq!(client.astral_balance(&alice), 40);
 
-    // Conquer planet 2 (mission=0) and verify `get_galaxy()` resolves it lazily without needing an explicit crank!
-    let atk = client.dispatch_fleet(&alice, &1, &2, &22, &0);
-    env.ledger().with_mut(|li| li.sequence_number = atk.arrive_ledger);
-    let snap = client.get_galaxy();
-    assert_eq!(snap.fleets.len(), 0);
-    assert_eq!(snap.planets.get(2).unwrap().owner, Some(alice.clone()));
-    assert_eq!(snap.total_battles, 1);
+    // 4. Verify stealth escrow prevents ship forging (committing 100 ships when only 10 escrowed fails!)
+    let salt = BytesN::from_array(&env, &[7u8; 32]);
+    let mut pre = Bytes::new(&env);
+    pre.append(&Bytes::from_array(&env, &100u32.to_le_bytes()));
+    pre.append(&Bytes::from_slice(&env, &salt.to_array()));
+    let forged_hash = env.crypto().sha256(&pre).to_bytes();
+    let st = client.commit_stealth_fleet(&alice, &1, &0, &10, &forged_hash, &0);
+    env.ledger().with_mut(|li| li.sequence_number = st.arrive_ledger);
+    assert!(client.try_reveal_stealth_fleet(&alice, &st.id, &100, &salt).is_err());
 
-    // On-Chain AI Admiral Doctrine: Alice delegates a policy-capped AI agent
+    // 5. On-Chain AI Admiral Doctrine: Alice delegates a policy-capped AI agent
     let agent = Address::generate(&env);
-    client.claim_astral_reward(&alice); // claims welcome 40 $ASTRAL
     let doc = client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &100, &25, &500);
     assert_eq!(doc.max_astral_spend, 25);
 

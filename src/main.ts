@@ -253,17 +253,38 @@ stellar.onTxUpdate = (tx: TxRecord) => {
 };
 
 stellar.onChainSnapshot = (snap) => {
-  if (mode === 'play' && stellar.status.mode === 'contract') {
+  if (mode === 'play' && gameKind === 'persistent' && stellar.status.mode === 'contract') {
     sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets);
+    if (snap.commander) {
+      const cmd = sim.commanders.get(myAddr());
+      if (cmd) {
+        cmd.alloy = snap.commander.alloy;
+        cmd.crystal = snap.commander.crystal;
+        cmd.flux = snap.commander.flux;
+        cmd.astral = snap.commander.astral;
+        cmd.shardId = snap.commander.shardId;
+      }
+    }
     drainSimEvents();
     updateDock();
   }
 };
 
+// Local stealth secret cache so players can reveal arrived stealth fleets on Soroban
+interface StealthSecret {
+  toPlanet: number;
+  ships: number;
+  saltHex: string;
+  commitHash: string;
+  arriveLedger: number;
+}
+const stealthSecrets: StealthSecret[] = [];
+
 // ---- Match Lifecycle ----
 async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Promise<void> {
   snd.start();
   gameKind = kind;
+  stellar.practiceLocalOnly = kind === 'practice';
   const startL = stellar.status.latestLedger || 6_394_500;
   const candidateSim = new Sim(2026, startL, difficulty);
   const homeId = candidateSim.homeworldForFaction(playerFaction);
@@ -296,21 +317,25 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   }
   sim.events.length = 0;
 
-  // In persistent mode, immediately fetch live galaxy state from Soroban if contract is connected
+  // In persistent mode, immediately sync live galaxy state from Soroban so auto-assigned homeworld is focused
+  let focusId = homeId;
   if (kind === 'persistent' && stellar.status.contractId) {
-    void stellar.fetchContractGalaxy();
+    await stellar.fetchContractGalaxy();
+    const ownedOnChain = sim.planets.find((p) => p.owner === addr);
+    if (ownedOnChain) focusId = ownedOnChain.id;
   }
+  const actualHomeName = sim.planets[focusId]?.def.name || homeName;
 
-  selected.add(homeId);
-  view.focusPlanet(sim, homeId, 115);
+  selected.add(focusId);
+  view.focusPlanet(sim, focusId, 115);
   hud.hidden = false;
   closeMenu();
   updateLedgerHud();
   updateDock();
   pushFeed(
     kind === 'persistent'
-      ? `Joined Persistent Galaxy at ${homeName} (L#${sim.ledger})`
-      : `Practice vs AI Bots at ${homeName} (L#${sim.ledger})`,
+      ? `Joined Persistent Galaxy at ${actualHomeName} (L#${sim.ledger})`
+      : `Practice vs AI Bots at ${actualHomeName} (L#${sim.ledger})`,
     res.txHash ? `https://stellar.expert/explorer/testnet/tx/${res.txHash}` : undefined,
   );
   banner(
@@ -361,8 +386,12 @@ async function issueDispatch(fromIds: number[], toId: number, mission: FleetMiss
   if (isStealth) {
     const saltHex = randomSaltHex();
     const commitHash = await computeFleetCommitment(ships, saltHex);
+    const escrowShips = Math.min(src.ships - 1, ships + Math.min(5, Math.max(0, src.ships - 1 - ships)));
     stealthMeta = { commitHash, saltHex };
-    res = await stellar.confirmAndStealthDispatch(srcId, toId, dst.def.name, ships, commitHash, arriveLedger);
+    res = await stellar.confirmAndStealthDispatch(srcId, toId, dst.def.name, ships, escrowShips, commitHash, arriveLedger);
+    if (res.ok) {
+      stealthSecrets.push({ toPlanet: toId, ships, saltHex, commitHash, arriveLedger });
+    }
   } else {
     res = await stellar.confirmAndDispatch(srcId, toId, dst.def.name, ships, mission, arriveLedger);
   }
@@ -456,6 +485,49 @@ async function issueAstralBoost(planetId: number): Promise<void> {
     toast(`+15 Elite Vanguard ships deployed to ${p.def.name}!`);
     updateDock();
   }
+}
+
+async function issueRevealStealth(): Promise<void> {
+  if (signing) return;
+  const readyFleet = sim.fleets.find(
+    (f) => f.isStealth && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
+  );
+  if (!readyFleet) {
+    toast('No arrived stealth fleets waiting to reveal.');
+    return;
+  }
+  const secretIdx = stealthSecrets.findIndex(
+    (s) => s.toPlanet === readyFleet.toPlanet && (!readyFleet.commitHash || s.commitHash === readyFleet.commitHash),
+  );
+  const sec = secretIdx >= 0 ? stealthSecrets[secretIdx] : undefined;
+  if (!sec) {
+    toast('Missing local salt for this stealth fleet.');
+    return;
+  }
+  const pname = sim.planets[readyFleet.toPlanet]?.def.name || `P#${readyFleet.toPlanet}`;
+  const res = await stellar.confirmAndRevealStealth(readyFleet.id, pname, sec.ships, sec.saltHex);
+  if (!res.ok) {
+    toast(res.rejected ? 'Reveal cancelled.' : res.error || 'Reveal TX failed');
+    return;
+  }
+  if (secretIdx >= 0) stealthSecrets.splice(secretIdx, 1);
+  readyFleet.ships = sec.ships;
+  readyFleet.isStealth = false;
+  readyFleet.revealed = true;
+  sim.resolveArrivalsAt(sim.ledger);
+  drainSimEvents();
+  toast(`◈ Revealed ${sec.ships} stealth ships at ${pname}!`, 3);
+}
+
+async function issueClaimAstral(): Promise<void> {
+  if (signing) return;
+  const res = await stellar.confirmAndClaimAstral();
+  if (!res.ok) {
+    toast(res.rejected ? 'Claim cancelled.' : res.error || 'Claim TX failed');
+    return;
+  }
+  toast('$ASTRAL rewards claimed on Stellar Testnet!', 2.6);
+  void stellar.fetchContractGalaxy();
 }
 
 async function issueCrankArrivals(): Promise<void> {
@@ -997,6 +1069,12 @@ function updateHudFrame(): void {
   $('#ledger-num').textContent = `L#${sim.ledger.toLocaleString()}`;
   $('#ledger-sec').textContent = `+${Math.round(sim.subLedger * sim.ledgerSeconds * 1000)}ms`;
 
+  // Show glowing Reveal button whenever one of our stealth fleets has reached its arrival ledger!
+  const hasReadyStealth = sim.fleets.some(
+    (f) => f.isStealth && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
+  );
+  $('#btn-reveal').hidden = !hasReadyStealth;
+
   // Dominance Bar
   const dom = $('#dom-bar');
   const counts = [0, 0, 0, 0, 0];
@@ -1321,6 +1399,8 @@ $('#btn-surface').onclick = () => {
   updateDock();
 };
 $('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+$('#btn-reveal').onclick = () => void issueRevealStealth();
+$('#btn-claim').onclick = () => void issueClaimAstral();
 $('#btn-admiral').onclick = () => {
   paused = true;
   showAdmiralModal(() => {

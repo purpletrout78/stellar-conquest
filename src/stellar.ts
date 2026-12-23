@@ -73,7 +73,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CBN42GHHFZGV6GF6I4IC6YSHDS5UA6QDIR7XF7H3YUNWSJB2NBSBIS4D';
+  'CDSHKWIN4ESQ4I2VEK2Z23NIC3FTKKV46HZ5QHEVWJKC3CYFKPCPZHA3';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -125,6 +125,8 @@ export class StellarBridge {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lastLedgerWallMs = 0;
   private txSeq = 1;
+  /** When true (Practice vs AI Bots), NEVER touch the shared Stellar Testnet contract! */
+  practiceLocalOnly = false;
 
   txLog: TxRecord[] = [];
   onLedger: (ledger: number, avgSec: number, ledgerMs: number, protocolVersion: number) => void = () => {};
@@ -135,6 +137,7 @@ export class StellarBridge {
     totalBattles: number;
     planets: any[];
     fleets: any[];
+    commander?: { alloy: number; crystal: number; flux: number; astral: number; shardId: number };
   }) => void = () => {};
 
   /** Mandatory UI wallet confirmation handler — resolves true ONLY when user clicks Sign & Confirm. */
@@ -338,7 +341,7 @@ export class StellarBridge {
   }
 
   async fetchContractGalaxy(): Promise<void> {
-    if (!this.contractId || !this.rpcConnected) return;
+    if (this.practiceLocalOnly || !this.contractId || !this.rpcConnected) return;
     try {
       const sourcePub = this.ownerAddress || Keypair.random().publicKey();
       const sourceAccount = await this.rpcServer.getAccount(sourcePub).catch(() => null);
@@ -356,11 +359,56 @@ export class StellarBridge {
       if (rpc.Api.isSimulationSuccess(simRes) && simRes.result?.retval) {
         const val = scValToNative(simRes.result.retval);
         if (val && Array.isArray(val.planets)) {
+          let commander: { alloy: number; crystal: number; flux: number; astral: number; shardId: number } | undefined;
+          if (this.ownerAddress) {
+            try {
+              const ownerVal = new Address(this.ownerAddress).toScVal();
+              const cmdTx = new TransactionBuilder(sourceAccount, {
+                fee: BASE_FEE,
+                networkPassphrase: this.passphrase,
+              })
+                .addOperation(contract.call('get_commander', ownerVal))
+                .setTimeout(30)
+                .build();
+              const balTx = new TransactionBuilder(sourceAccount, {
+                fee: BASE_FEE,
+                networkPassphrase: this.passphrase,
+              })
+                .addOperation(contract.call('astral_balance', ownerVal))
+                .setTimeout(30)
+                .build();
+              const [cmdRes, balRes] = await Promise.all([
+                this.rpcServer.simulateTransaction(cmdTx),
+                this.rpcServer.simulateTransaction(balTx),
+              ]);
+              const cmdNative =
+                rpc.Api.isSimulationSuccess(cmdRes) && cmdRes.result?.retval
+                  ? scValToNative(cmdRes.result.retval)
+                  : null;
+              const balNative =
+                rpc.Api.isSimulationSuccess(balRes) && balRes.result?.retval
+                  ? scValToNative(balRes.result.retval)
+                  : 0;
+              if (cmdNative) {
+                commander = {
+                  alloy: Number(cmdNative.alloy || 0),
+                  crystal: Number(cmdNative.crystal || 0),
+                  flux: Number(cmdNative.flux || 0),
+                  astral: Number(balNative || 0),
+                  shardId: Number(cmdNative.shard_id || 1),
+                };
+              }
+            } catch {
+              // ignore optional commander read error
+            }
+          }
+
           this.onChainSnapshot({
             ledger: Number(val.ledger || this.latestLedger),
             totalBattles: Number(val.total_battles || 0),
             planets: val.planets,
             fleets: val.fleets || [],
+            commander,
           });
         }
       }
@@ -428,28 +476,57 @@ export class StellarBridge {
     toPlanet: number,
     toName: string,
     ships: number,
+    escrowShips: number,
     commitHash: string,
     arriveLedger: number,
   ): Promise<ActionResult> {
     return this.executeAction({
-      title: 'Commit Stealth Fleet (ZK-Ready)',
+      title: 'Commit Cloaked Stealth Fleet',
       operation: 'commit_stealth_fleet',
       memo: `SC:ST:${fromPlanet}>${toPlanet}`,
       dataKey: `sc_st_${this.txSeq}`,
       dataVal: `h:${commitHash.slice(0, 24)}@${arriveLedger}`,
       details: [
-        `Mode: Cloaked Fog-of-War Ambush (ship count HIDDEN from rivals)`,
+        `Mode: SHA-256 Commit–Reveal (exact strike count hidden inside 1..${escrowShips} escrow)`,
         `Route: P#${fromPlanet} → ${toName} (P#${toPlanet})`,
         `SHA-256 Commit: 0x${commitHash.slice(0, 16)}…${commitHash.slice(-8)}`,
-        `Secret Ships (local only): ${ships} · Revealed at L#${arriveLedger.toLocaleString()}`,
+        `Secret Strike Ships: ${ships} (unused ${escrowShips - ships} refunded on reveal at L#${arriveLedger.toLocaleString()})`,
       ],
       contractArgs: this.ownerAddress
         ? [
             new Address(this.ownerAddress).toScVal(),
             nativeToScVal(fromPlanet, { type: 'u32' }),
             nativeToScVal(toPlanet, { type: 'u32' }),
+            nativeToScVal(escrowShips, { type: 'u32' }),
             nativeToScVal(hexToBytes(commitHash), { type: 'bytes' }),
             nativeToScVal(0, { type: 'u32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndRevealStealth(
+    fleetId: number,
+    toName: string,
+    ships: number,
+    saltHex: string,
+  ): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Reveal Stealth Fleet & Strike',
+      operation: 'reveal_stealth_fleet',
+      memo: `SC:RV:F${fleetId}:${ships}`,
+      dataKey: `sc_rv_${fleetId}`,
+      dataVal: `s${ships}@L${this.latestLedger}`,
+      details: [
+        `Fleet #${fleetId} arriving at ${toName}`,
+        `Proves SHA-256(ships=${ships} || salt) on Soroban and resolves battle`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(BigInt(fleetId), { type: 'u64' }),
+            nativeToScVal(ships, { type: 'u32' }),
+            nativeToScVal(hexToBytes(saltHex), { type: 'bytes' }),
           ]
         : [],
     });
@@ -619,11 +696,11 @@ export class StellarBridge {
       return { ok: false, rejected: true, error: 'Transaction rejected in wallet' };
     }
 
-    // If offline or no funded wallet yet, approval still executes cleanly in local mode
-    if (!this.rpcConnected || this.walletKind === 'none') {
+    // In Practice vs AI Bots mode, NEVER send transactions to the shared Testnet contract!
+    if (this.practiceLocalOnly || !this.rpcConnected || this.walletKind === 'none') {
       const rec: TxRecord = {
         id: this.txSeq++,
-        action: `${opts.title} (local signed)`,
+        action: `${opts.title} (${this.practiceLocalOnly ? 'practice local' : 'local signed'})`,
         ledger: this.latestLedger,
         hash: '',
         status: 'confirmed',

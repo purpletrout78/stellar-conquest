@@ -126,8 +126,10 @@ pub struct Fleet {
     /// Protocol 30 (Bell / CAP-0088) millisecond-accurate dispatch & arrival timestamps
     pub start_ms: u64,
     pub arrive_ms: u64,
-    /// Feature #2 (ZK-ready Fog-of-War Commit-Reveal): optional SHA-256 commitment hiding ship count
+    /// Feature #2 (SHA-256 Commit-Reveal Fog-of-War): escrows `escrow_ships` from origin at launch
+    /// so players can hide decoy vs full strike (1..=escrow_ships) without ever forging ships.
     pub is_stealth: bool,
+    pub escrow_ships: u32,
     pub commit_hash: Option<BytesN<32>>,
 }
 
@@ -258,15 +260,23 @@ impl StellarConquestContract {
         Ok(planets.len())
     }
 
-    /// Join the galaxy by claiming an unclaimed homeworld (requires direct wallet signature).
+    /// Join the galaxy.
+    /// - If `owner` is already registered, returns their existing Commander (prevents free extra planets!).
+    /// - If `owner` is new, claims `preferred_planet` if unclaimed, otherwise auto-assigns ANY unclaimed
+    ///   outer/mid planet across the 42-world galaxy so dozens of players can join without collision.
     pub fn join_galaxy(
         env: Env,
         owner: Address,
         faction: u32,
-        home_planet: u32,
+        preferred_planet: u32,
     ) -> Result<Commander, ConquestError> {
         owner.require_auth();
         Self::crank_arrivals(&env)?;
+
+        let cmd_key = DataKey::Commander(owner.clone());
+        if let Some(existing) = env.storage().persistent().get::<DataKey, Commander>(&cmd_key) {
+            return Ok(existing);
+        }
 
         let mut planets: Vec<PlanetState> = env
             .storage()
@@ -274,14 +284,24 @@ impl StellarConquestContract {
             .get(&DataKey::Planets)
             .ok_or(ConquestError::NotInitialized)?;
 
-        let idx = planets
+        // 1. Try preferred planet if unclaimed
+        let mut chosen_idx: Option<u32> = planets
             .iter()
-            .position(|p| p.id == home_planet)
-            .ok_or(ConquestError::PlanetNotFound)? as u32;
-        let mut home = planets.get(idx).unwrap();
-        if home.owner.is_some() && home.owner != Some(owner.clone()) {
-            return Err(ConquestError::PlanetAlreadyClaimed);
+            .position(|p| p.id == preferred_planet && p.owner.is_none())
+            .map(|i| i as u32);
+
+        // 2. Otherwise pick ANY unclaimed non-relic world (biome != 4) first, then any unclaimed world
+        if chosen_idx.is_none() {
+            chosen_idx = planets
+                .iter()
+                .position(|p| p.owner.is_none() && p.biome != 4)
+                .or_else(|| planets.iter().position(|p| p.owner.is_none()))
+                .map(|i| i as u32);
         }
+
+        let idx = chosen_idx.ok_or(ConquestError::PlanetAlreadyClaimed)?;
+        let mut home = planets.get(idx).unwrap();
+        let home_id = home.id;
 
         let now = env.ledger().sequence();
         let safe_faction = faction.clamp(1, 4);
@@ -294,55 +314,49 @@ impl StellarConquestContract {
         home.last_ledger = now;
         planets.set(idx, home);
 
-        let cmd_key = DataKey::Commander(owner.clone());
-        let is_new = !env.storage().persistent().has(&cmd_key);
-        let shard_id: u64 = if is_new {
-            let next_id: u64 = env.storage().instance().get(&DataKey::NextShardId).unwrap_or(1);
-            env.storage().instance().set(&DataKey::NextShardId, &(next_id + 1));
-            next_id
-        } else {
-            env.storage()
-                .persistent()
-                .get::<DataKey, Commander>(&cmd_key)
-                .map(|c| c.shard_id)
-                .unwrap_or(1)
+        let shard_id: u64 = env.storage().instance().get(&DataKey::NextShardId).unwrap_or(1);
+        env.storage().instance().set(&DataKey::NextShardId, &(shard_id + 1));
+
+        let cmd = Commander {
+            owner: owner.clone(),
+            faction: safe_faction,
+            shard_id,
+            alloy: 140,
+            crystal: 110,
+            flux: 35,
+            astral_claimable: 0,
+            joined_ledger: now,
+            worlds_captured: 1,
+            worlds_explored: 1,
+            ships_launched: 0,
         };
-        let cmd = env
+
+        // Credit 40 $ASTRAL welcome grant directly into AstralBalance so players can use boosts right away
+        let bal_key = DataKey::AstralBalance(owner.clone());
+        let new_bal: i128 = env.storage().persistent().get(&bal_key).unwrap_or(0) + 40;
+        let supply: i128 = env.storage().instance().get(&DataKey::AstralTotalSupply).unwrap_or(0) + 40;
+        env.storage().persistent().set(&bal_key, &new_bal);
+        env.storage().instance().set(&DataKey::AstralTotalSupply, &supply);
+
+        let mut list: Vec<Address> = env
             .storage()
             .persistent()
-            .get::<DataKey, Commander>(&cmd_key)
-            .unwrap_or(Commander {
-                owner: owner.clone(),
-                faction: safe_faction,
-                shard_id,
-                alloy: 140,
-                crystal: 110,
-                flux: 35,
-                astral_claimable: 40, // Welcome grant for joining the galaxy
-                joined_ledger: now,
-                worlds_captured: 1,
-                worlds_explored: 1,
-                ships_launched: 0,
-            });
-
-        if is_new {
-            let mut list: Vec<Address> = env
-                .storage()
-                .persistent()
-                .get(&DataKey::CommanderList)
-                .unwrap_or(Vec::new(&env));
-            list.push_back(owner.clone());
-            env.storage().persistent().set(&DataKey::CommanderList, &list);
-        }
+            .get(&DataKey::CommanderList)
+            .unwrap_or(Vec::new(&env));
+        list.push_back(owner.clone());
+        env.storage().persistent().set(&DataKey::CommanderList, &list);
 
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &cmd);
         env.storage()
             .persistent()
             .extend_ttl(&cmd_key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        env.storage()
+            .persistent()
+            .extend_ttl(&bal_key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
 
         env.events()
-            .publish((symbol_short!("join"), owner), (home_planet, safe_faction, now));
+            .publish((symbol_short!("join"), owner), (home_id, safe_faction, now));
         Ok(cmd)
     }
 
@@ -576,6 +590,7 @@ impl StellarConquestContract {
             start_ms: now_ms,
             arrive_ms: now_ms + travel_ms,
             is_stealth: false,
+            escrow_ships: 0,
             commit_hash: None,
         };
 
@@ -598,14 +613,16 @@ impl StellarConquestContract {
         Ok(fleet)
     }
 
-    /// Feature #2: Launch a cloaked Stealth Fleet using a SHA-256 commitment
+    /// Launch a cloaked Stealth Fleet using a SHA-256 commitment:
     /// `commit_hash = sha256(ships_u32_le || salt_32_bytes)`.
-    /// Rivals see the fleet moving in real time, but ship strength stays hidden until arrival reveal.
+    /// Escrows `escrow_ships` from `origin` up front so rivals cannot tell whether the fleet is a
+    /// 1-ship decoy or full strike, while strictly preventing anyone from forging extra ships!
     pub fn commit_stealth_fleet(
         env: Env,
         owner: Address,
         from_planet: u32,
         to_planet: u32,
+        escrow_ships: u32,
         commit_hash: BytesN<32>,
         mission: u32,
     ) -> Result<Fleet, ConquestError> {
@@ -629,13 +646,25 @@ impl StellarConquestContract {
             .position(|p| p.id == to_planet)
             .ok_or(ConquestError::PlanetNotFound)? as u32;
 
-        let origin = planets.get(from_idx).unwrap();
+        let mut origin = planets.get(from_idx).unwrap();
         let target = planets.get(to_idx).unwrap();
         if origin.owner != Some(owner.clone()) {
             return Err(ConquestError::NotPlanetOwner);
         }
 
         let now = env.ledger().sequence();
+        let cmd_key = DataKey::Commander(owner.clone());
+        let mut opt_cmd = env.storage().persistent().get::<DataKey, Commander>(&cmd_key);
+        settle_planet(&mut origin, &mut opt_cmd, now);
+        if let Some(c) = opt_cmd {
+            env.storage().persistent().set(&cmd_key, &c);
+        }
+
+        if escrow_ships == 0 || origin.ships <= escrow_ships {
+            return Err(ConquestError::InsufficientGarrison);
+        }
+        origin.ships -= escrow_ships;
+
         let now_ms = env.ledger().timestamp() * 1000;
         let dx = (target.x - origin.x) as i64;
         let dz = (target.z - origin.z) as i64;
@@ -652,13 +681,14 @@ impl StellarConquestContract {
             faction: origin.faction,
             from_planet,
             to_planet,
-            ships: 0, // Hidden on-chain until `reveal_stealth_fleet` verifies commit_hash!
+            ships: 0, // Exact strike count hidden until reveal!
             mission: mission.min(1),
             start_ledger: now,
             arrive_ledger: now + travel_ledgers,
             start_ms: now_ms,
             arrive_ms: now_ms + (travel_ledgers as u64) * 4_200,
             is_stealth: true,
+            escrow_ships,
             commit_hash: Some(commit_hash.clone()),
         };
 
@@ -674,13 +704,14 @@ impl StellarConquestContract {
 
         env.events().publish(
             (symbol_short!("stealth"), owner),
-            (fleet_id, to_planet, commit_hash, fleet.arrive_ledger),
+            (fleet_id, to_planet, escrow_ships, commit_hash, fleet.arrive_ledger),
         );
         Ok(fleet)
     }
 
     /// Reveal a Stealth Fleet on arrival by supplying `(ships, salt)`.
-    /// Contract verifies `sha256(ships_le || salt) == commit_hash` natively on Soroban.
+    /// Enforces `1 <= ships <= escrow_ships` and `sha256(ships_le || salt) == commit_hash`.
+    /// Any unused escrowed ships (`escrow_ships - ships`) return safely to the origin planet.
     pub fn reveal_stealth_fleet(
         env: Env,
         owner: Address,
@@ -705,6 +736,9 @@ impl StellarConquestContract {
         if env.ledger().sequence() < fleet.arrive_ledger {
             return Err(ConquestError::RevealTooEarly);
         }
+        if ships == 0 || ships > fleet.escrow_ships {
+            return Err(ConquestError::InsufficientGarrison);
+        }
 
         let mut preimage = Bytes::new(&env);
         preimage.append(&Bytes::from_array(&env, &ships.to_le_bytes()));
@@ -714,7 +748,24 @@ impl StellarConquestContract {
             return Err(ConquestError::InvalidRevealProof);
         }
 
+        // Refund unused escrowed decoy ships back to origin planet if still owned by player
+        let refund = fleet.escrow_ships.saturating_sub(ships);
+        if refund > 0 {
+            if let Some(mut planets) = env.storage().persistent().get::<DataKey, Vec<PlanetState>>(&DataKey::Planets) {
+                if let Some(opos) = planets.iter().position(|p| p.id == fleet.from_planet) {
+                    let oidx = opos as u32;
+                    let mut orig = planets.get(oidx).unwrap();
+                    if orig.owner == Some(owner.clone()) {
+                        orig.ships += refund;
+                        planets.set(oidx, orig);
+                        env.storage().persistent().set(&DataKey::Planets, &planets);
+                    }
+                }
+            }
+        }
+
         fleet.ships = ships;
+        fleet.escrow_ships = 0;
         fleet.is_stealth = false;
         fleets.set(pos, fleet);
         env.storage().persistent().set(&DataKey::Fleets, &fleets);
@@ -997,7 +1048,8 @@ impl StellarConquestContract {
                     arrive_ledger: now + travel,
                     start_ms: now_ms,
                     arrive_ms: now_ms + (travel as u64) * 4_200,
-                    is_stealth: doc.posture == 3,
+                    is_stealth: false,
+                    escrow_ships: 0,
                     commit_hash: None,
                 };
                 let mut fleets: Vec<Fleet> = env
