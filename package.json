@@ -11,14 +11,14 @@
     "test": "vite-node tools/sim-test.ts",
     "e2e": "node tools/e2e.mjs",
     "agent": "vite-node tools/stellar-agent.ts",
-    "testnet:verify": "vite-node tools/verify-testnet.ts"
+    "testnet:verify": "vite-node tools/verify-testnet.ts",
+    "deployer:setup": "vite-node scripts/setup-deployer.ts"
   },
   "dependencies": {
     "@fontsource-variable/rubik": "^5.3.1",
     "@fontsource-variable/unbounded": "^5.3.1",
     "@stellar/stellar-sdk": "^17.5.0",
     "@stellar/varial-sdk": "^7.0.0",
-    "peerjs": "^1.5.5",
     "three": "^0.187.0"
   },
   "devDependencies": {

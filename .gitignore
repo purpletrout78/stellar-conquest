@@ -2,6 +2,8 @@ node_modules/
 dist/
 .env
 .env.local
+.stellar-deployer.env
+*.secret
 target/
 contracts/**/target/
 *.wasm

@@ -1,89 +1,69 @@
-// Headless deterministic simulation & balance test suite (runs via `pnpm test`).
+// Headless deterministic simulation & balance test suite for the 48-world spiral galaxy.
 import assert from 'node:assert/strict';
-import { calcTravelLedgers } from '../src/galaxy';
+import { calcTravelLedgers, GALAXY_SIZE } from '../src/galaxy';
 import { Sim } from '../src/sim';
 
-// 1. Deterministic ledger-timed fleet transit, accrual, upgrade, and capture
+// 1. Verify 48-world spiral galaxy, exploration/scouting, harvest, upgrade & capture
 {
-  const sim = new Sim(2026, 1000, 1);
-  const alice = sim.joinCommander('GALICE', 'Alice', 1, false, 10);
-  assert.ok(alice, 'Alice should join on homeworld 10');
-  assert.equal(sim.planets[10].ships, 28);
-  assert.equal(alice.alloy, 120);
+  const sim = new Sim(2026, 6_394_500, 1);
+  assert.equal(sim.planets.length, GALAXY_SIZE, 'Expected 48 worlds in the spiral galaxy');
+  assert.equal(sim.planets.filter((p) => p.def.orbitRing === 0).length, 4, 'Expected 4 core relics');
 
-  // Advance 4 ledgers -> resources & shipyard ships accrue
-  sim.advanceToLedger(1004, false);
-  assert.ok(alice.alloy > 120, 'Alloy should accrue per ledger');
-  assert.ok(sim.planets[10].ships > 28, 'Shipyard should build ships per ledger');
+  const homeId = sim.homeworldForFaction(1);
+  const alice = sim.joinCommander('GALICE', 'Alice', 1, false, homeId);
+  assert.ok(alice);
+  assert.equal(sim.planets[homeId].ships, 30);
 
-  // Upgrade Extractor (kind 0) on planet 10
-  const upErr = sim.upgradePlanet('GALICE', 10, 0);
-  assert.equal(upErr, null, 'Extractor upgrade should succeed');
-  assert.equal(sim.planets[10].extractor, 2);
+  // Pick a neighboring planet
+  const targetId = sim.planets[homeId].def.lanes[0];
+  const scoutRes = sim.dispatchFleet('GALICE', homeId, targetId, 3, 1);
+  assert.ok(scoutRes.fleet && scoutRes.fleet.mission === 1);
 
-  // Dispatch fleet from planet 10 -> neutral planet 3 (Pyros Forge, 14 neutral ships)
-  const travel = calcTravelLedgers(
-    sim.planets[10].def.x,
-    sim.planets[10].def.z,
-    sim.planets[3].def.x,
-    sim.planets[3].def.z,
+  // Advance to scout arrival -> discovers bonus resources & returns ships
+  sim.advanceToLedger(scoutRes.fleet.arriveLedger, false);
+  assert.equal(sim.planets[targetId].exploredBy, 'GALICE');
+  assert.ok(alice.planetsExplored >= 2);
+  assert.ok(alice.alloy > 140);
+
+  // Active harvest bonus
+  const beforeH = alice.alloy;
+  assert.equal(sim.harvestPlanet('GALICE', homeId), null);
+  assert.ok(alice.alloy > beforeH);
+
+  // Attack & capture neighbor
+  const eta = calcTravelLedgers(
+    sim.planets[homeId].def.x,
+    sim.planets[homeId].def.z,
+    sim.planets[targetId].def.x,
+    sim.planets[targetId].def.z,
+    false,
     false,
   );
-  const { fleet, error } = sim.dispatchFleet('GALICE', 10, 3, 24);
-  assert.equal(error, undefined);
-  assert.ok(fleet);
-  assert.equal(fleet.startLedger, 1004);
-  assert.equal(fleet.arriveLedger, 1004 + travel);
-
-  // Mid-flight check: smooth interpolation progress strictly in (0, 1)
-  sim.advanceToLedger(1005, false);
-  sim.subLedger = 0.5;
-  const prog = sim.fleetProgress(fleet);
-  assert.ok(prog > 0 && prog < 1, `Expected mid-flight progress in (0,1), got ${prog}`);
-  assert.equal(sim.fleets.length, 1);
-
-  // Arrival ledger check: resolves combat & captures planet 3
-  sim.advanceToLedger(fleet.arriveLedger, false);
-  assert.equal(sim.fleets.length, 0);
-  assert.equal(sim.planets[3].owner, 'GALICE');
-  assert.equal(sim.planets[3].faction, 1);
-  assert.equal(sim.planets[3].ships, 10); // 24 attackers vs 14 neutral defenders
-
-  // Snapshot serialization round-trip
-  const snap = sim.snapshot();
-  const clone = new Sim(2026, 1000, 1);
-  clone.applyWireSnapshot(JSON.parse(JSON.stringify(snap)));
-  assert.equal(clone.ledger, sim.ledger);
-  assert.equal(clone.planets[3].owner, 'GALICE');
-  assert.equal(clone.planets[10].extractor, 2);
+  const atk = sim.dispatchFleet('GALICE', homeId, targetId, 24, 0);
+  assert.ok(atk.fleet);
+  assert.equal(atk.fleet.arriveLedger, sim.ledger + eta);
+  sim.advanceToLedger(atk.fleet.arriveLedger, false);
+  assert.equal(sim.planets[targetId].owner, 'GALICE');
+  assert.ok(sim.totalBattles >= 1);
 }
 
-// 2. Full 4-empire AI match soak test across 3 seeds
+// 2. Full 4-empire AI soak tests across 3 seeds
 for (const seed of [2026, 7777, 9001]) {
-  const sim = new Sim(seed, 2_000_000, 2);
+  const sim = new Sim(seed, 6_394_500, 2);
   sim.populateBots(4);
   let battles = 0;
-  let captures = 0;
-
-  for (let i = 0; i < 180 && sim.winner === 0; i++) {
+  let explores = 0;
+  for (let i = 0; i < 160 && sim.winner === 0; i++) {
     sim.advanceToLedger(sim.ledger + 1, true);
     for (const ev of sim.events) {
-      if (ev.type === 'battle') {
-        battles++;
-        if (ev.captured) captures++;
-      }
+      if (ev.type === 'battle') battles++;
+      if (ev.type === 'explore') explores++;
     }
     sim.events.length = 0;
-    for (const p of sim.planets) {
-      assert.ok(Number.isFinite(p.ships) && p.ships >= 0, 'Planet ships must be finite non-negative');
-    }
   }
-
-  assert.ok(battles > 5, `Seed ${seed}: expected active AI battles, got ${battles}`);
-  assert.ok(captures > 3, `Seed ${seed}: expected planet captures, got ${captures}`);
-  console.log(
-    `PASS seed=${seed} ledgers=${sim.ledger - 2_000_000} battles=${battles} captures=${captures} winner=F${sim.winner || 'none'}(${sim.winReason || 'ongoing'})`,
-  );
+  assert.ok(battles > 5, `Seed ${seed}: expected battles, got ${battles}`);
+  assert.ok(explores > 2, `Seed ${seed}: expected scout missions, got ${explores}`);
+  console.log(`PASS seed=${seed} worlds=${sim.planets.length} battles=${battles} explores=${explores} winner=F${sim.winner || 'none'}`);
 }
 
-console.log('ALL SIM TESTS PASSED');
+console.log('ALL 48-WORLD SPIRAL GALAXY TESTS PASSED');

@@ -13,7 +13,7 @@ const PERSISTENT_THRESHOLD: u32 = 60_480;
 pub enum ConquestError {
     AlreadyInitialized = 1,
     NotInitialized = 2,
-    UnauthorizedSession = 3,
+    Unauthorized = 3,
     PlanetNotFound = 4,
     NotPlanetOwner = 5,
     PlanetAlreadyClaimed = 6,
@@ -23,6 +23,7 @@ pub enum ConquestError {
     InvalidUpgrade = 10,
     MaxUpgradeReached = 11,
     SameOriginAndTarget = 12,
+    AlreadyExplored = 13,
 }
 
 #[contracttype]
@@ -34,15 +35,8 @@ pub enum DataKey {
     Planets,
     Fleets,
     Commander(Address),
-    Session(Address, Address), // (owner, delegate_key)
-}
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionAuth {
-    pub owner: Address,
-    pub delegate: Address,
-    pub expires_ledger: u32,
+    CommanderList,
+    TotalBattles,
 }
 
 #[contracttype]
@@ -54,6 +48,9 @@ pub struct Commander {
     pub crystal: i128,
     pub flux: i128,
     pub joined_ledger: u32,
+    pub worlds_captured: u32,
+    pub worlds_explored: u32,
+    pub ships_launched: u32,
 }
 
 #[contracttype]
@@ -64,6 +61,7 @@ pub struct PlanetInit {
     pub z: i32,
     pub biome: u32, // 0=Terran, 1=Forge, 2=Crystal, 3=Cryo, 4=PulsarRelic
     pub neutral_ships: u32,
+    pub richness: u32, // 1=Standard, 2=Rich, 3=Abundant
 }
 
 #[contracttype]
@@ -73,6 +71,7 @@ pub struct PlanetState {
     pub x: i32,
     pub z: i32,
     pub biome: u32,
+    pub richness: u32,
     pub owner: Option<Address>,
     pub faction: u32, // 0 = neutral, 1..=4 = empire factions
     pub ships: u32,
@@ -80,6 +79,7 @@ pub struct PlanetState {
     pub shipyard: u32,
     pub shield: u32,
     pub warp_gate: u32,
+    pub explored_by: Option<Address>,
     pub last_ledger: u32,
 }
 
@@ -92,6 +92,7 @@ pub struct Fleet {
     pub from_planet: u32,
     pub to_planet: u32,
     pub ships: u32,
+    pub mission: u32, // 0 = Attack/Reinforce, 1 = Explore/Scout
     pub start_ledger: u32,
     pub arrive_ledger: u32,
 }
@@ -101,6 +102,7 @@ pub struct Fleet {
 pub struct GalaxySnapshot {
     pub ledger: u32,
     pub seed: u64,
+    pub total_battles: u32,
     pub planets: Vec<PlanetState>,
     pub fleets: Vec<Fleet>,
 }
@@ -118,15 +120,20 @@ fn isqrt(n: i64) -> i64 {
     x
 }
 
-fn biome_rates(biome: u32) -> (i128, i128, i128, u32) {
-    // Returns (alloy_per_ledger, crystal_per_ledger, flux_per_ledger, base_ships_per_2_ledgers)
-    match biome {
-        0 => (6, 5, 1, 2),  // Terran: balanced colony
-        1 => (10, 3, 1, 3), // Forge: heavy alloy & ship output
-        2 => (4, 10, 2, 1), // Crystalline: high energy crystal yield
-        3 => (5, 7, 3, 2),  // Cryo: research & strong natural defense
-        _ => (12, 12, 6, 4), // Pulsar Relic: central precursor prize world
-    }
+fn biome_rates(biome: u32, richness: u32) -> (i128, i128, i128, u32) {
+    let mult = match richness {
+        3 => 150i128,
+        2 => 125i128,
+        _ => 100i128,
+    };
+    let (a, c, f, s) = match biome {
+        0 => (6i128, 5i128, 1i128, 2u32),   // Terran
+        1 => (10, 3, 1, 3),                 // Forge
+        2 => (4, 10, 2, 1),                 // Aether Crystal
+        3 => (5, 7, 3, 2),                  // Cryo Bastion
+        _ => (14, 14, 7, 4),                // Pulsar Relic
+    };
+    ((a * mult) / 100, (c * mult) / 100, (f * mult) / 100, s)
 }
 
 fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, now: u32) {
@@ -140,7 +147,7 @@ fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, no
         return;
     }
 
-    let (base_a, base_c, base_f, base_ships) = biome_rates(planet.biome);
+    let (base_a, base_c, base_f, base_ships) = biome_rates(planet.biome, planet.richness);
     let ext_bonus = 100i128 + (planet.extractor as i128) * 45;
     if let Some(cmd) = commander.as_mut() {
         cmd.alloy += (base_a * ext_bonus * (elapsed as i128)) / 100;
@@ -149,31 +156,10 @@ fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, no
     }
 
     let ship_gain = ((base_ships + planet.shipyard * 2) * elapsed) / 2;
-    let cap = 120 + planet.shipyard * 45;
+    let cap = 140 + planet.shipyard * 50;
     if planet.ships < cap {
         planet.ships = (planet.ships + ship_gain).min(cap);
     }
-}
-
-fn verify_actor(env: &Env, actor: &Address, owner: &Address) -> Result<(), ConquestError> {
-    actor.require_auth();
-    if actor == owner {
-        return Ok(());
-    }
-    let key = DataKey::Session(owner.clone(), actor.clone());
-    if let Some(sess) = env
-        .storage()
-        .persistent()
-        .get::<DataKey, SessionAuth>(&key)
-    {
-        if env.ledger().sequence() <= sess.expires_ledger {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
-            return Ok(());
-        }
-    }
-    Err(ConquestError::UnauthorizedSession)
 }
 
 #[contract]
@@ -181,7 +167,7 @@ pub struct StellarConquestContract;
 
 #[contractimpl]
 impl StellarConquestContract {
-    /// Initialize the galaxy map with deterministic planetary coordinates & biomes.
+    /// Initialize the persistent multi-player spiral galaxy on Stellar.
     pub fn init_galaxy(
         env: Env,
         admin: Address,
@@ -201,6 +187,7 @@ impl StellarConquestContract {
                 x: p.x,
                 z: p.z,
                 biome: p.biome,
+                richness: p.richness.clamp(1, 3),
                 owner: None,
                 faction: 0,
                 ships: p.neutral_ships,
@@ -208,6 +195,7 @@ impl StellarConquestContract {
                 shipyard: 0,
                 shield: 0,
                 warp_gate: 0,
+                explored_by: None,
                 last_ledger: now,
             });
         }
@@ -215,10 +203,14 @@ impl StellarConquestContract {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Seed, &seed);
         env.storage().instance().set(&DataKey::NextFleetId, &1u64);
+        env.storage().instance().set(&DataKey::TotalBattles, &0u32);
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage()
             .persistent()
             .set(&DataKey::Fleets, &Vec::<Fleet>::new(&env));
+        env.storage()
+            .persistent()
+            .set(&DataKey::CommanderList, &Vec::<Address>::new(&env));
         env.storage()
             .persistent()
             .extend_ttl(&DataKey::Planets, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
@@ -226,42 +218,18 @@ impl StellarConquestContract {
             .persistent()
             .extend_ttl(&DataKey::Fleets, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
 
+        env.events().publish((symbol_short!("init"), admin), (seed, planets.len(), now));
         Ok(planets.len())
     }
 
-    /// 2026 Mixtape Delegated Auth: authorize a fast ephemeral session keypair
-    /// so point-and-click RTS orders sign immediately without browser popups.
-    pub fn delegate_session(
-        env: Env,
-        owner: Address,
-        delegate: Address,
-        ttl_ledgers: u32,
-    ) -> SessionAuth {
-        owner.require_auth();
-        let capped_ttl = ttl_ledgers.min(17_280).max(20);
-        let expires_ledger = env.ledger().sequence() + capped_ttl;
-        let auth = SessionAuth {
-            owner: owner.clone(),
-            delegate: delegate.clone(),
-            expires_ledger,
-        };
-        let key = DataKey::Session(owner, delegate);
-        env.storage().persistent().set(&key, &auth);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
-        auth
-    }
-
-    /// Register a commander and occupy an unclaimed frontier homeworld.
+    /// Join the galaxy by claiming an unclaimed homeworld (requires direct wallet signature).
     pub fn join_galaxy(
         env: Env,
-        actor: Address,
         owner: Address,
         faction: u32,
         home_planet: u32,
     ) -> Result<Commander, ConquestError> {
-        verify_actor(&env, &actor, &owner)?;
+        owner.require_auth();
         Self::crank_arrivals(&env)?;
 
         let mut planets: Vec<PlanetState> = env
@@ -280,16 +248,18 @@ impl StellarConquestContract {
         }
 
         let now = env.ledger().sequence();
-        let safe_faction = if faction == 0 { 1 } else { faction.min(4) };
+        let safe_faction = faction.clamp(1, 4);
         home.owner = Some(owner.clone());
         home.faction = safe_faction;
-        home.ships = home.ships.max(28);
+        home.ships = home.ships.max(30);
         home.extractor = home.extractor.max(1);
         home.shipyard = home.shipyard.max(1);
+        home.explored_by = Some(owner.clone());
         home.last_ledger = now;
         planets.set(idx, home);
 
         let cmd_key = DataKey::Commander(owner.clone());
+        let is_new = !env.storage().persistent().has(&cmd_key);
         let cmd = env
             .storage()
             .persistent()
@@ -297,11 +267,24 @@ impl StellarConquestContract {
             .unwrap_or(Commander {
                 owner: owner.clone(),
                 faction: safe_faction,
-                alloy: 120,
-                crystal: 90,
-                flux: 25,
+                alloy: 140,
+                crystal: 110,
+                flux: 35,
                 joined_ledger: now,
+                worlds_captured: 1,
+                worlds_explored: 1,
+                ships_launched: 0,
             });
+
+        if is_new {
+            let mut list: Vec<Address> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::CommanderList)
+                .unwrap_or(Vec::new(&env));
+            list.push_back(owner.clone());
+            env.storage().persistent().set(&DataKey::CommanderList, &list);
+        }
 
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &cmd);
@@ -314,14 +297,13 @@ impl StellarConquestContract {
         Ok(cmd)
     }
 
-    /// Settle ledger-accrued resources and shipyard production for a controlled planet.
+    /// Harvest ledger-accrued resources and newly constructed ships from a controlled world.
     pub fn harvest_planet(
         env: Env,
-        actor: Address,
         owner: Address,
         planet_id: u32,
     ) -> Result<Commander, ConquestError> {
-        verify_actor(&env, &actor, &owner)?;
+        owner.require_auth();
         Self::crank_arrivals(&env)?;
 
         let mut planets: Vec<PlanetState> = env
@@ -353,19 +335,20 @@ impl StellarConquestContract {
         planets.set(idx, planet);
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &updated_cmd);
+        env.events()
+            .publish((symbol_short!("harvest"), owner), (planet_id, now));
         Ok(updated_cmd)
     }
 
-    /// Upgrade planetary infrastructure or commission an immediate fleet surge.
-    /// kind: 0 = Extractor, 1 = Shipyard, 2 = Aegis Shield, 3 = Warp Gate, 4 = Surge (+12 ships)
+    /// Upgrade orbital infrastructure or commission ships (requires direct wallet signature).
+    /// kind: 0=Extractor, 1=Shipyard, 2=Aegis Shield, 3=Warp Gate, 4=Fleet Surge (+12), 5=Overdrive (+20)
     pub fn upgrade_planet(
         env: Env,
-        actor: Address,
         owner: Address,
         planet_id: u32,
         kind: u32,
     ) -> Result<PlanetState, ConquestError> {
-        verify_actor(&env, &actor, &owner)?;
+        owner.require_auth();
         Self::crank_arrivals(&env)?;
 
         let mut planets: Vec<PlanetState> = env
@@ -457,20 +440,20 @@ impl StellarConquestContract {
         Ok(planet)
     }
 
-    /// Dispatch a fleet across deep space. Travel duration is measured strictly in
-    /// Stellar ledger sequence numbers so all players interpolate movement in real time.
+    /// Dispatch a fleet (mission 0 = Conquer/Reinforce, mission 1 = Explore/Scout for bonus resources).
+    /// Travel duration depends strictly on Stellar ledger sequence numbers.
     pub fn dispatch_fleet(
         env: Env,
-        actor: Address,
         owner: Address,
         from_planet: u32,
         to_planet: u32,
         ships: u32,
+        mission: u32,
     ) -> Result<Fleet, ConquestError> {
+        owner.require_auth();
         if from_planet == to_planet {
             return Err(ConquestError::SameOriginAndTarget);
         }
-        verify_actor(&env, &actor, &owner)?;
         Self::crank_arrivals(&env)?;
 
         let mut planets: Vec<PlanetState> = env
@@ -503,20 +486,21 @@ impl StellarConquestContract {
         let now = env.ledger().sequence();
         let mut opt_cmd = Some(cmd);
         settle_planet(&mut origin, &mut opt_cmd, now);
-        let updated_cmd = opt_cmd.unwrap();
+        let mut updated_cmd = opt_cmd.unwrap();
 
         if ships == 0 || origin.ships <= ships {
-            // At least 1 garrison ship stays behind to hold planetary control
             return Err(ConquestError::InsufficientGarrison);
         }
 
         origin.ships -= ships;
+        updated_cmd.ships_launched += ships;
+
         let dx = (target.x - origin.x) as i64;
         let dz = (target.z - origin.z) as i64;
         let dist = isqrt(dx * dx + dz * dz);
-        // Galaxy coords span roughly [-220..220]; 1 ledger per ~55 units (min 2, max 10 ledgers)
-        let speed_div = if origin.warp_gate > 0 { 82 } else { 54 };
-        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 12);
+        let base_div = if origin.warp_gate > 0 { 115 } else { 76 };
+        let speed_div = if mission == 1 { base_div + 35 } else { base_div };
+        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
 
         let fleet_id: u64 = env
             .storage()
@@ -534,6 +518,7 @@ impl StellarConquestContract {
             from_planet,
             to_planet,
             ships,
+            mission: mission.min(1),
             start_ledger: now,
             arrive_ledger: now + travel_ledgers,
         };
@@ -552,17 +537,17 @@ impl StellarConquestContract {
 
         env.events().publish(
             (symbol_short!("dispatch"), owner),
-            (fleet_id, from_planet, to_planet, ships, fleet.arrive_ledger),
+            (fleet_id, from_planet, to_planet, ships, mission, fleet.arrive_ledger),
         );
         Ok(fleet)
     }
 
-    /// Permissionless crank: resolves all fleets whose `arrive_ledger <= current_ledger`.
+    /// Permissionless crank: settles every arrived fleet across the galaxy on-chain.
     pub fn resolve_arrivals(env: Env) -> Result<u32, ConquestError> {
         Self::crank_arrivals(&env)
     }
 
-    /// Read full live galaxy state for real-time Three.js client interpolation.
+    /// Full authoritative galaxy state for real-time Three.js rendering.
     pub fn get_galaxy(env: Env) -> Result<GalaxySnapshot, ConquestError> {
         let planets: Vec<PlanetState> = env
             .storage()
@@ -575,16 +560,17 @@ impl StellarConquestContract {
             .get(&DataKey::Fleets)
             .unwrap_or(Vec::new(&env));
         let seed: u64 = env.storage().instance().get(&DataKey::Seed).unwrap_or(0);
+        let total_battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
         Ok(GalaxySnapshot {
             ledger: env.ledger().sequence(),
             seed,
+            total_battles,
             planets,
             fleets,
         })
     }
 
-    /// Read a commander's resource treasury.
     pub fn get_commander(env: Env, owner: Address) -> Option<Commander> {
         env.storage().persistent().get(&DataKey::Commander(owner))
     }
@@ -604,6 +590,7 @@ impl StellarConquestContract {
         let now = env.ledger().sequence();
         let mut remaining = Vec::new(env);
         let mut resolved = 0u32;
+        let mut battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
         for f in fleets.iter() {
             if f.arrive_ledger > now {
@@ -616,7 +603,44 @@ impl StellarConquestContract {
                 let idx = pos as u32;
                 let mut target = planets.get(idx).unwrap();
 
-                // Settle defender up to the exact arrival ledger before resolving battle
+                if f.mission == 1 {
+                    // Exploration / Scout mission: award discovery cache and return ships to origin
+                    let atk_key = DataKey::Commander(f.owner.clone());
+                    if let Some(mut cmd) = env.storage().persistent().get::<DataKey, Commander>(&atk_key) {
+                        let first_time = target.explored_by.is_none();
+                        let rich = target.richness as i128;
+                        if first_time {
+                            target.explored_by = Some(f.owner.clone());
+                            cmd.alloy += 22 * rich;
+                            cmd.crystal += 20 * rich;
+                            cmd.flux += 8 * rich;
+                            cmd.worlds_explored += 1;
+                        } else {
+                            cmd.alloy += 6 * rich;
+                            cmd.crystal += 6 * rich;
+                        }
+                        env.storage().persistent().set(&atk_key, &cmd);
+                    }
+                    // Scout ships join friendly origin or target if owned
+                    if target.owner == Some(f.owner.clone()) {
+                        target.ships += f.ships;
+                    } else if let Some(opos) = planets.iter().position(|p| p.id == f.from_planet) {
+                        let oidx = opos as u32;
+                        let mut orig = planets.get(oidx).unwrap();
+                        if orig.owner == Some(f.owner.clone()) {
+                            orig.ships += f.ships;
+                            planets.set(oidx, orig);
+                        }
+                    }
+                    planets.set(idx, target);
+                    env.events().publish(
+                        (symbol_short!("explored"), f.owner),
+                        (f.to_planet, f.arrive_ledger),
+                    );
+                    continue;
+                }
+
+                // Settle defender before combat
                 if let Some(def_owner) = target.owner.clone() {
                     let def_key = DataKey::Commander(def_owner);
                     let mut def_cmd = env.storage().persistent().get::<DataKey, Commander>(&def_key);
@@ -629,14 +653,12 @@ impl StellarConquestContract {
                 }
 
                 if target.owner == Some(f.owner.clone()) {
-                    // Friendly reinforcement
-                    let cap = 160 + target.shipyard * 50;
+                    let cap = 180 + target.shipyard * 50;
                     target.ships = (target.ships + f.ships).min(cap);
                 } else {
-                    // Orbital combat: shields & cryo biome boost defender resilience
-                    let shield_pct = 100u32
-                        + target.shield * 28
-                        + if target.biome == 3 { 15 } else { 0 };
+                    battles += 1;
+                    let shield_pct =
+                        100u32 + target.shield * 28 + if target.biome == 3 { 15 } else { 0 };
                     let eff_defense = (target.ships * shield_pct + 99) / 100;
 
                     if f.ships > eff_defense {
@@ -644,14 +666,15 @@ impl StellarConquestContract {
                         target.owner = Some(f.owner.clone());
                         target.faction = f.faction;
                         target.ships = survivors;
+                        target.explored_by = Some(f.owner.clone());
                         target.last_ledger = f.arrive_ledger;
 
-                        // Award conquest flux bounty to attacker
                         let atk_key = DataKey::Commander(f.owner.clone());
                         if let Some(mut atk_cmd) =
                             env.storage().persistent().get::<DataKey, Commander>(&atk_key)
                         {
-                            atk_cmd.flux += 12;
+                            atk_cmd.flux += 12 + (target.richness * 3) as i128;
+                            atk_cmd.worlds_captured += 1;
                             env.storage().persistent().set(&atk_key, &atk_cmd);
                         }
 
@@ -660,16 +683,14 @@ impl StellarConquestContract {
                             (f.to_planet, survivors, f.arrive_ledger),
                         );
                     } else {
-                        let remaining_def =
-                            ((eff_defense - f.ships) * 100 / shield_pct).max(if eff_defense == f.ships { 1 } else { 1 });
-                        target.ships = remaining_def;
+                        let rem = ((eff_defense - f.ships) * 100 / shield_pct).max(1);
+                        target.ships = rem;
                         env.events().publish(
                             (symbol_short!("repel"), f.to_planet),
                             (target.ships, f.arrive_ledger),
                         );
                     }
                 }
-
                 planets.set(idx, target);
             }
         }
@@ -677,6 +698,7 @@ impl StellarConquestContract {
         if resolved > 0 {
             env.storage().persistent().set(&DataKey::Planets, &planets);
             env.storage().persistent().set(&DataKey::Fleets, &remaining);
+            env.storage().instance().set(&DataKey::TotalBattles, &battles);
         }
         Ok(resolved)
     }

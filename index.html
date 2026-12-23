@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Stellar Conquest — Full Orbit</title>
-  <meta name="description" content="Real-time ledger-synchronized 3D galaxy strategy game on Stellar Soroban.">
+  <meta name="description" content="On-chain 3D spiral galaxy strategy game powered by Stellar Soroban.">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
 </head>
 <body>
-  <canvas id="c" aria-label="3D Galaxy Map"></canvas>
+  <canvas id="c" aria-label="3D Spiral Galaxy Map"></canvas>
 
   <div id="hud" hidden>
     <!-- Top-Left: Resources & Stellar Ledger Clock -->
@@ -23,7 +23,7 @@
         <span id="ledger-mode">TESTNET</span>
         <b id="ledger-num">L#—</b>
         <span id="ledger-bar"><i id="ledger-fill"></i></span>
-        <small id="ledger-sec">4.0s</small>
+        <small id="ledger-sec">4.2s</small>
       </button>
     </div>
 
@@ -31,23 +31,31 @@
     <div id="tc">
       <div id="dom-bar"></div>
       <div id="dom-meta">
-        <span id="dom-score">Planets: 1 / 18</span>
-        <span id="relic-status">Pulsar Relics: 0 / 3</span>
+        <span id="dom-score">Worlds: 1 / 48</span>
+        <span id="relic-status">Core Relics: 0 / 4</span>
       </div>
     </div>
 
-    <!-- Top-Right: Controls & Live Event / Stellar TX Feed -->
+    <!-- Top-Right: Controls & Live Stellar TX Feed -->
     <div id="tr">
       <div id="top-actions">
+        <button id="btn-crank" type="button" title="Settle arrived fleets on Stellar (wallet-confirmed)">Settle</button>
         <button id="btn-home" type="button" title="Center camera on Homeworld (Space)">Home</button>
         <button id="btn-wallet" type="button" title="Stellar Wallet & Soroban Contract">Wallet</button>
         <button id="btn-mute" type="button" title="Toggle Audio (M)">Audio</button>
         <button id="btn-pause" type="button" title="Menu / Pause (Esc)">Menu</button>
       </div>
       <div id="feed">
-        <div id="feed-head">Live Galaxy &amp; Stellar Feed</div>
+        <div id="feed-head">Live Galaxy &amp; Stellar TX Feed</div>
         <ul id="feed-list"></ul>
       </div>
+    </div>
+
+    <!-- Surface View Overlay Pill -->
+    <div id="surface-bar" hidden>
+      <b id="surf-name">Planet Surface</b>
+      <span id="surf-meta">Orbital Horizon View</span>
+      <button id="btn-exit-surface" type="button">Return to Galaxy (Esc)</button>
     </div>
 
     <!-- Projected 3D Labels (Planets & Moving Fleets) -->
@@ -61,35 +69,61 @@
         <div>
           <b id="p-name">Nova Terra</b>
           <span id="p-biome">Terran Garden</span>
+          <span id="p-rich"></span>
           <span id="p-owner"></span>
         </div>
         <div id="p-stats">
-          <span id="p-ships">28 ships</span>
+          <span id="p-ships">30 ships</span>
           <span id="p-rates">+6A +5C +1F /L</span>
           <span id="p-def">DEF 100%</span>
+          <button id="btn-surface" type="button" class="mini-btn">Surface View</button>
         </div>
       </div>
 
       <div id="dock-controls">
         <div id="ratio-bar">
-          <span>Dispatch:</span>
+          <span>Fleet:</span>
           <button type="button" data-r="0.25">25%</button>
           <button type="button" data-r="0.5" class="on">50%</button>
           <button type="button" data-r="0.75">75%</button>
           <button type="button" data-r="1">100%</button>
+          <button type="button" id="btn-harvest" class="mini-btn gold-outline">Harvest Yield</button>
+          <button type="button" id="btn-scout" class="mini-btn cyan-outline">Explore Planet</button>
           <button type="button" id="btn-target" class="target-btn">Send Fleet</button>
         </div>
         <div id="actions"></div>
       </div>
     </div>
 
-    <div id="hint">Left-click planet to select · Drag from your planet (or Right-click target) to launch fleet · Scroll to zoom · Right-drag to orbit</div>
+    <div id="hint">Left-click planet · Drag or Right-click to dispatch · Scroll in closely (or Double-click) to land on Surface View · Every action confirms in Wallet</div>
     <div id="banner"><b></b><span></span></div>
     <div id="toast" role="status"></div>
   </div>
 
   <!-- Title / Pause / Wallet / Victory Overlay -->
   <div id="menu"></div>
+
+  <!-- Mandatory Stellar Wallet Signature Popup -->
+  <div id="wallet-modal" hidden>
+    <div class="wm-card">
+      <div class="wm-head">
+        <span class="wm-badge">STELLAR TRANSACTION</span>
+        <span id="wm-net">Stellar Testnet</span>
+      </div>
+      <h3 id="wm-title">Confirm Action</h3>
+      <div class="wm-op"><span>Operation</span><code id="wm-op-name">dispatch_fleet</code></div>
+      <ul id="wm-details"></ul>
+      <div class="wm-meta">
+        <div><span>Signer</span><b id="wm-signer">G...</b></div>
+        <div><span>Est. Fee</span><b id="wm-fee">0.00001 XLM</b></div>
+      </div>
+      <p id="wm-note">Your action executes ONLY after you confirm and sign this transaction.</p>
+      <div class="wm-btns">
+        <button id="wm-reject" type="button" class="btn">Reject</button>
+        <button id="wm-confirm" type="button" class="btn go">Sign &amp; Execute</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="./src/main.ts"></script>
 </body>

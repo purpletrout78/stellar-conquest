@@ -9,11 +9,11 @@ import {
   RELIC_HOLD_LEDGERS,
   upgradeCost,
   type FactionId,
+  type FleetMission,
   type UpgradeKind,
 } from './defs';
 import { calcTravelLedgers, effectiveDefense } from './galaxy';
 import { SpaceSound } from './audio';
-import { SectorNet } from './net';
 import { Sim, type SimEvent } from './sim';
 import {
   StellarBridge,
@@ -21,6 +21,7 @@ import {
   explorerContractUrl,
   shortAddr,
   type TxRecord,
+  type WalletPromptRequest,
 } from './stellar';
 import { GalaxyView } from './view';
 
@@ -38,21 +39,20 @@ const menu = $('#menu');
 
 const snd = new SpaceSound();
 const stellar = new StellarBridge();
-const net = new SectorNet();
 
-let sim = new Sim(2026, 1_845_000, 1);
+let sim = new Sim(2026, 6_394_500, 1);
 const view = new GalaxyView(canvas, sim);
 
 let mode: 'title' | 'play' = 'title';
 let paused = false;
+let signing = false;
 let playerFaction: FactionId = 1;
 let difficulty = 1;
 let dispatchRatio = 0.5;
-let targetMode = false;
+let targetMode: 'none' | 'attack' | 'scout' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
 
-// Pointer drag state: pan on empty space, drag-to-dispatch when starting on an owned planet
 const ptr = {
   down: false,
   button: 0,
@@ -65,19 +65,12 @@ const ptr = {
 };
 const keys = new Set<string>();
 
-interface FeedItem {
-  text: string;
-  url?: string;
-  linkText?: string;
-}
+// ---- Live Galaxy & Stellar TX Feed ----
+interface FeedItem { text: string; url?: string; linkText?: string; }
 const feedItems: FeedItem[] = [];
 function pushFeed(text: string, url?: string, linkText?: string): void {
   feedItems.unshift({ text, url, linkText });
   if (feedItems.length > 7) feedItems.length = 7;
-  renderFeed();
-}
-
-function renderFeed(): void {
   const ul = $('#feed-list');
   ul.replaceChildren();
   for (const item of feedItems) {
@@ -117,19 +110,45 @@ function myAddr(): string {
 
 function myHomePlanetId(): number {
   const mine = sim.planets.find((p) => p.owner === myAddr());
-  return mine ? mine.id : 10;
+  return mine ? mine.id : sim.homeworldForFaction(playerFaction);
 }
 
-// ---- Stellar Testnet Bridge Wiring ----
+// ---- Mandatory Wallet Confirmation Popup ----
+stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
+  new Promise<boolean>((resolve) => {
+    signing = true;
+    const modal = $('#wallet-modal');
+    $('#wm-net').textContent = req.network;
+    $('#wm-title').textContent = req.title;
+    $('#wm-op-name').textContent = req.operation;
+    $('#wm-signer').textContent = req.signer.startsWith('G') ? shortAddr(req.signer) : req.signer;
+    $('#wm-fee').textContent = req.estimatedFee;
+    $('#wm-note').textContent =
+      req.walletKind === 'varial'
+        ? 'Approving opens your Varial Wallet extension popup to sign this transaction.'
+        : 'Confirming signs and broadcasts this action to Stellar Testnet before executing in-game.';
+
+    const ul = $('#wm-details');
+    ul.replaceChildren(...req.details.map((d) => el('li', '', `• ${d}`)));
+    modal.hidden = false;
+
+    const finish = (ok: boolean) => {
+      modal.hidden = true;
+      signing = false;
+      resolve(ok);
+    };
+    $('#wm-confirm').onclick = () => finish(true);
+    $('#wm-reject').onclick = () => finish(false);
+  });
+
+// ---- Stellar Blockchain Sync ----
 stellar.onLedger = (seq, avgSec) => {
   sim.ledgerSeconds = avgSec;
-  if (mode === 'play' && !paused && net.role !== 'client') {
-    if (Math.abs(seq - sim.ledger) > 20) {
-      sim.rebaseLedger(seq);
-    } else if (seq > sim.ledger) {
+  if (mode === 'play' && !paused && !signing) {
+    if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
+    else if (seq > sim.ledger) {
       sim.advanceToLedger(seq, true);
       drainSimEvents();
-      broadcastState();
     }
   } else if (mode === 'title') {
     sim.rebaseLedger(seq);
@@ -149,98 +168,43 @@ stellar.onStatus = () => {
 
 stellar.onTxUpdate = (tx: TxRecord) => {
   if (tx.status === 'confirmed' && tx.url) {
-    pushFeed(`${tx.action}`, tx.url, `L#${tx.ledger} ↗`);
+    pushFeed(tx.action, tx.url, `L#${tx.ledger} ↗`);
+  } else if (tx.status === 'rejected') {
+    pushFeed(`Cancelled: ${tx.action.replace(' (cancelled)', '')}`);
   } else if (tx.status === 'failed' && tx.error) {
-    pushFeed(`TX note: ${tx.error.slice(0, 34)}`);
+    pushFeed(`TX error: ${tx.error.slice(0, 30)}`);
   }
 };
 
 stellar.onChainSnapshot = (snap) => {
   if (mode === 'play' && stellar.status.mode === 'contract') {
-    sim.applyOnChainSnapshot(snap.ledger, snap.planets, snap.fleets);
+    sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets);
     updateDock();
   }
 };
 
-// ---- Multiplayer PeerJS Wiring ----
-net.onJoin = (id, name, addr) => {
-  const used = new Set([...sim.commanders.values()].filter((c) => !c.isBot).map((c) => c.faction));
-  let fac: FactionId = 2;
-  for (let f = 1 as FactionId; f <= 4; f = (f + 1) as FactionId) {
-    if (!used.has(f)) {
-      fac = f;
-      break;
-    }
-  }
-  // Replace a bot slot if needed
-  const botOfFaction = [...sim.commanders.values()].find((c) => c.isBot && c.faction === fac);
-  if (botOfFaction) {
-    for (const p of sim.planets) {
-      if (p.owner === botOfFaction.address) p.owner = addr;
-    }
-    sim.commanders.delete(botOfFaction.address);
-    sim.commanders.set(addr, { ...botOfFaction, address: addr, name, isBot: false });
-  } else {
-    sim.joinCommander(addr, name, fac, false);
-  }
-  toast(`${name} joined as ${FACTIONS[fac].name}`);
-  pushFeed(`${name} joined sector (${FACTIONS[fac].short})`);
-  broadcastState(id);
-};
+// ---- Match Lifecycle ----
+async function startNewMatch(): Promise<void> {
+  snd.start();
+  const startL = stellar.status.latestLedger || 6_394_500;
+  const candidateSim = new Sim(2026, startL, difficulty);
+  const homeId = candidateSim.homeworldForFaction(playerFaction);
+  const homeName = candidateSim.planets[homeId].def.name;
 
-net.onLeave = (id) => {
-  toast('A rival commander disconnected; AI assumes command.');
-  void id;
-};
-
-net.onMsg = (_id, msg) => {
-  if (net.role === 'client') {
-    if (msg.t === 'snap') {
-      sim.applyWireSnapshot(msg.s);
-      updateDock();
-    }
+  // Require explicit wallet confirmation to claim your homeworld & enter the galaxy!
+  const res = await stellar.confirmAndJoinGalaxy(playerFaction, homeId, homeName);
+  if (!res.ok) {
+    toast(res.rejected ? 'Join cancelled in wallet.' : res.error || 'Could not confirm join TX', 3);
     return;
   }
-  // Host receives orders from guest clients
-  if (msg.t === 'dispatch') {
-    const res = sim.dispatchFleet(msg.owner, msg.from, msg.to, msg.ships);
-    if (res.fleet) {
-      drainSimEvents();
-      broadcastState();
-    }
-  } else if (msg.t === 'upgrade') {
-    const err = sim.upgradePlanet(msg.owner, msg.planetId, msg.kind);
-    if (!err) {
-      drainSimEvents();
-      broadcastState();
-    }
-  }
-};
 
-net.onLost = () => {
-  toast('Host disconnected — continuing in solo sector.');
-};
-
-function broadcastState(targetId?: string): void {
-  if (net.role === 'host' && net.count > 0) {
-    net.send({ t: 'snap', s: sim.snapshot() }, targetId);
-  }
-}
-
-// ---- Core Match Lifecycle ----
-function startNewMatch(): void {
-  snd.start();
+  sim = candidateSim;
   snd.playing = true;
   paused = false;
   mode = 'play';
-  targetMode = false;
+  targetMode = 'none';
   selected.clear();
   feedItems.length = 0;
-
-  const startL = stellar.status.latestLedger || 1_845_000;
-  sim = new Sim(2026, startL, difficulty);
-  const homeSlotOrder = [10, 12, 14, 16];
-  const preferredHome = homeSlotOrder[playerFaction - 1] ?? 10;
 
   const addr = myAddr();
   const cmdName =
@@ -248,27 +212,23 @@ function startNewMatch(): void {
       ? `${FACTIONS[playerFaction].short} (${shortAddr(addr)})`
       : FACTIONS[playerFaction].name;
 
-  sim.joinCommander(addr, cmdName, playerFaction, false, preferredHome);
+  sim.joinCommander(addr, cmdName, playerFaction, false, homeId);
   sim.populateBots(4);
   sim.events.length = 0;
 
-  if (stellar.status.contractId && stellar.status.rpcConnected) {
-    stellar.submitJoinGalaxy(playerFaction, preferredHome);
-  }
-
-  selected.add(preferredHome);
-  view.focusPlanet(sim, preferredHome, 175);
+  selected.add(homeId);
+  view.focusPlanet(sim, homeId, 200);
   hud.hidden = false;
   closeMenu();
   updateLedgerHud();
   updateDock();
-  pushFeed(`Deployed at ${sim.planets[preferredHome].def.name} (L#${sim.ledger})`);
-  banner('Full Orbit Initiated', 'Occupy 12 worlds or hold all 3 central Pulsar Relics for 12 ledgers.', 4.5);
+  pushFeed(`Claimed ${homeName} on L#${sim.ledger}`, res.txHash ? `https://stellar.expert/explorer/testnet/tx/${res.txHash}` : undefined);
+  banner('Spiral Galaxy Unlocked', 'Zoom right onto any world for Surface View · Control 4 Core Relics or 55% of systems.', 4.5);
   snd.fx('capture');
 }
 
 function returnToTitle(): void {
-  net.close();
+  view.exitSurfaceView();
   mode = 'title';
   paused = false;
   snd.playing = false;
@@ -277,68 +237,110 @@ function returnToTitle(): void {
   showTitleMenu();
 }
 
-// ---- Orders (Point-and-Click & Keyboard) ----
-function issueDispatch(fromIds: number[], toId: number): void {
+// ---- Wallet-Confirmed Player Actions ----
+async function issueDispatch(fromIds: number[], toId: number, mission: FleetMission = 0): Promise<void> {
+  if (signing) return;
   const owner = myAddr();
-  const validSources = fromIds.filter((id) => id !== toId && sim.planets[id]?.owner === owner);
-  if (!validSources.length) return;
+  const srcId = fromIds.find((id) => id !== toId && sim.planets[id]?.owner === owner);
+  if (srcId === undefined) return;
+  const src = sim.planets[srcId];
+  const dst = sim.planets[toId];
+  if (!src || !dst) return;
 
-  if (net.role === 'client') {
-    for (const fromId of validSources) {
-      const p = sim.planets[fromId];
-      const count = Math.max(1, Math.min(p.ships - 1, Math.round((p.ships - 1) * dispatchRatio)));
-      if (count > 0) net.send({ t: 'dispatch', owner, from: fromId, to: toId, ships: count });
-    }
-    snd.fx('launch');
+  const ships =
+    mission === 1
+      ? Math.min(3, Math.max(1, src.ships - 1))
+      : Math.max(1, Math.min(src.ships - 1, Math.round((src.ships - 1) * dispatchRatio)));
+  if (src.ships <= ships) {
+    snd.fx('no');
+    toast('Need at least 2 ships in garrison to dispatch');
     return;
   }
 
-  const launched = sim.dispatchRatio(owner, validSources, toId, dispatchRatio);
-  if (!launched.length) {
+  const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0, mission === 1);
+  const arriveLedger = sim.ledger + eta;
+
+  // Wallet confirmation popup — action runs ONLY after user approves & signs!
+  const res = await stellar.confirmAndDispatch(srcId, toId, dst.def.name, ships, mission, arriveLedger);
+  if (!res.ok) {
     snd.fx('no');
-    toast('Need at least 2 ships in garrison to launch a fleet');
+    toast(res.rejected ? 'Dispatch cancelled — no ships moved.' : res.error || 'Dispatch TX failed', 2.8);
+    return;
+  }
+
+  const out = sim.dispatchFleet(owner, srcId, toId, ships, mission, res.txHash);
+  if (out.error) {
+    snd.fx('no');
+    toast(out.error);
     return;
   }
   drainSimEvents();
-  broadcastState();
-
-  const f = launched[0];
-  const eta = f.arriveLedger - f.startLedger;
   toast(
-    `Launched ${launched.reduce((s, q) => s + q.ships, 0)} ships → ${sim.planets[toId].def.name} (ETA ${eta}L · L#${f.arriveLedger})`,
-    2.4,
+    mission === 1
+      ? `Scout fleet (${ships}) exploring ${dst.def.name} · ETA ${eta}L`
+      : `Launched ${ships} ships → ${dst.def.name} · ETA ${eta}L (L#${arriveLedger})`,
+    2.6,
   );
-  for (const fl of launched) {
-    stellar.submitDispatch(fl.fromPlanet, fl.toPlanet, fl.ships, fl.arriveLedger);
+}
+
+async function issueUpgrade(planetId: number, kind: UpgradeKind): Promise<void> {
+  if (signing) return;
+  const p = sim.planets[planetId];
+  if (!p || p.owner !== myAddr()) return;
+  const act = ACTIONS[kind];
+
+  const res = await stellar.confirmAndUpgrade(planetId, p.def.name, kind, act.name);
+  if (!res.ok) {
+    snd.fx('no');
+    toast(res.rejected ? 'Upgrade cancelled.' : res.error || 'Upgrade TX failed', 2.5);
+    return;
+  }
+
+  const err = sim.upgradePlanet(myAddr(), planetId, kind);
+  if (err) {
+    snd.fx('no');
+    toast(err);
+    return;
+  }
+  drainSimEvents();
+  toast(`${act.name} confirmed on ${p.def.name}`);
+  updateDock();
+}
+
+async function issueHarvest(planetId: number): Promise<void> {
+  if (signing) return;
+  const p = sim.planets[planetId];
+  if (!p || p.owner !== myAddr()) return;
+  const res = await stellar.confirmAndHarvest(planetId, p.def.name);
+  if (!res.ok) {
+    snd.fx('no');
+    toast(res.rejected ? 'Harvest cancelled.' : res.error || 'Harvest TX failed');
+    return;
+  }
+  const err = sim.harvestPlanet(myAddr(), planetId);
+  if (err) toast(err);
+  else {
+    drainSimEvents();
+    toast(`Harvested yield from ${p.def.name}!`);
+    updateDock();
   }
 }
 
-function issueUpgrade(planetId: number, kind: UpgradeKind): void {
-  const owner = myAddr();
-  if (net.role === 'client') {
-    net.send({ t: 'upgrade', owner, planetId, kind });
-    snd.fx('upgrade');
+async function issueCrankArrivals(): Promise<void> {
+  if (signing) return;
+  const res = await stellar.confirmAndCrankArrivals();
+  if (!res.ok) {
+    toast(res.rejected ? 'Settlement cancelled.' : res.error || 'Crank TX failed');
     return;
   }
-  const err = sim.upgradePlanet(owner, planetId, kind);
-  if (err) {
-    snd.fx('no');
-    toast(err, 2);
-    return;
-  }
+  const count = sim.resolveArrivalsAt(sim.ledger);
   drainSimEvents();
-  broadcastState();
-  const act = ACTIONS[kind];
-  toast(`${act.name} online at ${sim.planets[planetId].def.name}`);
-  stellar.submitUpgrade(planetId, kind, act.name);
-  updateDock();
+  toast(count > 0 ? `Settled ${count} arrived fleet(s) on L#${sim.ledger}!` : `Ledger #${sim.ledger} already up to date.`);
 }
 
 function drainSimEvents(): void {
   const evs = sim.events.splice(0, sim.events.length);
-  for (const ev of evs) {
-    handleEvent(ev);
-  }
+  for (const ev of evs) handleEvent(ev);
 }
 
 function handleEvent(ev: SimEvent): void {
@@ -351,29 +353,40 @@ function handleEvent(ev: SimEvent): void {
       if (ev.fleet.faction === playerFaction) snd.fx('launch');
       break;
     case 'upgrade':
+    case 'harvest':
       if (ev.faction === playerFaction) snd.fx('upgrade');
       break;
     case 'reinforce':
       if (ev.faction === playerFaction) snd.fx('reinforce');
       break;
+    case 'explore': {
+      const pname = sim.planets[ev.planetId].def.name;
+      pushFeed(`${FACTIONS[ev.faction].short} surveyed ${pname}`);
+      if (ev.faction === playerFaction) {
+        snd.fx('upgrade');
+        banner(
+          ev.firstTime ? `${pname} Discovered!` : `${pname} Resurveyed`,
+          `+${ev.bonusA} Alloy · +${ev.bonusC} Crystal · +${ev.bonusF} Flux`,
+          3.2,
+        );
+      }
+      break;
+    }
     case 'battle': {
       const pname = sim.planets[ev.planetId].def.name;
       const atkName = FACTIONS[ev.attackerFaction].short;
       if (ev.captured) {
-        pushFeed(`${atkName} captured ${pname} (${ev.survivors} left)`);
+        pushFeed(`${atkName} captured ${pname} (${ev.survivors})`);
         if (ev.attackerFaction === playerFaction) {
           snd.fx('capture');
-          banner(`${pname} Captured`, `+12 Astral Flux · Settled on Ledger #${ev.ledger}`, 3.0);
+          banner(`${pname} Captured`, `Settled on Ledger #${ev.ledger}`, 3.0);
         } else if (ev.defenderFaction === playerFaction) {
           snd.fx('battle');
-          banner(`${pname} Lost!`, `${FACTIONS[ev.attackerFaction].name} overran our garrison`, 3.2);
-        } else {
-          snd.fx('battle');
+          banner(`${pname} Lost!`, `${FACTIONS[ev.attackerFaction].name} overran our world`, 3.2);
         }
       } else {
-        pushFeed(`${pname} repelled ${atkName} assault`);
+        pushFeed(`${pname} repelled ${atkName}`);
         if (ev.defenderFaction === playerFaction) snd.fx('repel');
-        else if (ev.attackerFaction === playerFaction) snd.fx('battle');
       }
       break;
     }
@@ -386,12 +399,11 @@ function handleEvent(ev: SimEvent): void {
   }
 }
 
-// ---- Menus & Stellar Wallet Modal ----
+// ---- Menus ----
 function openMenu(mid: boolean, card: HTMLElement): void {
   menu.className = mid ? 'on mid' : 'on';
   menu.replaceChildren(card);
 }
-
 function closeMenu(): void {
   menu.className = '';
   menu.replaceChildren();
@@ -404,16 +416,15 @@ function buildStatusSummary(): string {
       ? `Soroban Contract Live (${shortAddr(st.contractId)})`
       : st.mode === 'testnet-live'
         ? `Stellar Testnet Live · Ledger #${st.latestLedger.toLocaleString()}`
-        : 'Local Ledger Simulator (4.0s/block)';
+        : 'Local Ledger Simulator (4.2s/block)';
   const walLabel =
     st.walletKind === 'varial'
       ? `Varial Wallet ${shortAddr(st.ownerAddress)} (${st.xlmBalance} XLM)`
       : st.walletKind === 'session'
-        ? `Testnet Session Key ${shortAddr(st.ownerAddress)} (${st.xlmBalance} XLM)`
-        : 'Guest Commander (click Stellar Wallet to fund on Testnet)';
+        ? `Testnet Keypair ${shortAddr(st.ownerAddress)} (${st.xlmBalance} XLM)`
+        : 'No wallet yet — click Stellar Wallet to connect Varial or fund via Friendbot';
   return `<b>${netLabel}</b><br>${walLabel}`;
 }
-
 function refreshTitleStatus(): void {
   const box = menu.querySelector('.status-box');
   if (box) box.innerHTML = buildStatusSummary();
@@ -422,13 +433,7 @@ function refreshTitleStatus(): void {
 function showTitleMenu(): void {
   const card = el('div', 'card');
   const h1 = el('h1', '', 'Stellar Conquest');
-  h1.append(el('em', '', 'Full Orbit · Ledger-Clocked 3D RTS'));
-
-  const lead = el(
-    'p',
-    '',
-    'Occupy sculpted worlds across a living 3D galaxy, harvest Alloy, Crystals & Astral Flux every Stellar ledger, and watch fleets cross space in real time.',
-  );
+  h1.append(el('em', '', '48-World Spiral Galaxy · On-Chain RTS'));
 
   const statusBox = el('div', 'status-box');
   statusBox.innerHTML = buildStatusSummary();
@@ -460,26 +465,23 @@ function showTitleMenu(): void {
   });
 
   const playBtn = el('button', 'btn go', 'Launch Conquest');
-  playBtn.onclick = () => startNewMatch();
-
+  playBtn.onclick = () => void startNewMatch();
   const walletBtn = el('button', 'btn', 'Stellar Wallet & Contract');
-  walletBtn.onclick = () => {
-    snd.start();
-    snd.fx('ui');
-    showWalletModal(() => showTitleMenu());
-  };
-
-  const mpBtn = el('button', 'btn', 'Multiplayer PvP');
-  mpBtn.onclick = () => {
-    snd.start();
-    snd.fx('ui');
-    showMultiplayerModal(() => showTitleMenu());
-  };
+  walletBtn.onclick = () => showWalletModal(() => showTitleMenu());
 
   const btns = el('div', 'btns');
-  btns.append(playBtn, walletBtn, mpBtn);
+  btns.append(playBtn, walletBtn);
 
-  card.append(h1, lead, statusBox, facLabel, facSeg, diffLabel, diffSeg, btns);
+  card.append(
+    h1,
+    el('p', '', 'A massive 4-arm barred spiral galaxy synchronized purely on the Stellar blockchain. Every order is confirmed by your wallet before executing.'),
+    statusBox,
+    facLabel,
+    facSeg,
+    diffLabel,
+    diffSeg,
+    btns,
+  );
   openMenu(false, card);
 }
 
@@ -488,24 +490,15 @@ function showPauseMenu(): void {
   const card = el('div', 'card');
   card.append(
     el('h2', '', 'Command Paused'),
-    el(
-      'p',
-      '',
-      stellar.status.rpcConnected
-        ? 'Connected to Stellar Testnet. Resume to stay synchronized with incoming blocks.'
-        : 'Local ledger simulation is paused.',
-    ),
+    el('p', '', 'All multiplayer state lives on the Stellar blockchain — no P2P servers required.'),
   );
   const btns = el('div', 'btns');
-  const resume = el('button', 'btn go', 'Resume Command');
-  resume.onclick = () => {
-    paused = false;
-    closeMenu();
-  };
+  const resume = el('button', 'btn go', 'Resume');
+  resume.onclick = () => { paused = false; closeMenu(); };
   const wallet = el('button', 'btn', 'Stellar Wallet & TX Log');
   wallet.onclick = () => showWalletModal(() => showPauseMenu());
-  const restart = el('button', 'btn', 'Restart Sector');
-  restart.onclick = () => startNewMatch();
+  const restart = el('button', 'btn', 'New Campaign');
+  restart.onclick = () => void startNewMatch();
   const quit = el('button', 'btn', 'Title Screen');
   quit.onclick = () => returnToTitle();
   btns.append(resume, wallet, restart, quit);
@@ -516,15 +509,15 @@ function showPauseMenu(): void {
 function showWalletModal(back: () => void): void {
   const st = stellar.status;
   const card = el('div', 'card');
-  card.append(el('h2', '', 'Stellar Testnet & Soroban'));
+  card.append(el('h2', '', 'Stellar Blockchain & Wallet'));
 
   const box = el('div', 'status-box');
   box.innerHTML =
-    `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live (Ledger #${st.latestLedger.toLocaleString()}, ~${st.avgLedgerSec.toFixed(1)}s/block)` : 'Offline / Local Emulator'}<br>` +
-    `<b>Commander:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)}</a> (${st.xlmBalance} XLM)` : 'Not connected'}<br>` +
-    `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)}</a>` : 'Not set (Testnet Action Proofs active when funded)'}`;
+    `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live (L#${st.latestLedger.toLocaleString()}, ~${st.avgLedgerSec.toFixed(1)}s/block)` : 'Offline / Local Emulator'}<br>` +
+    `<b>Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)}</a> (${st.xlmBalance} XLM)` : 'Not connected'}<br>` +
+    `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)}</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
 
-  const walletBtns = el('div', 'btns');
+  const wBtns = el('div', 'btns');
   const varialBtn = el('button', 'btn', 'Connect Varial Wallet');
   varialBtn.onclick = async () => {
     varialBtn.textContent = 'Connecting…';
@@ -533,127 +526,52 @@ function showWalletModal(back: () => void): void {
     else toast(`Connected Varial: ${shortAddr(res.address!)}`);
     showWalletModal(back);
   };
-
-  const sessionBtn = el('button', 'btn go', 'Instant Testnet Session Key (Friendbot)');
+  const sessionBtn = el('button', 'btn go', 'Instant Testnet Key (Friendbot)');
   sessionBtn.onclick = async () => {
-    sessionBtn.textContent = 'Funding via Friendbot…';
+    sessionBtn.textContent = 'Funding…';
     const res = await stellar.ensureTestnetSession(true);
-    if (res.error) toast(`Session key ready (offline): ${shortAddr(res.address)}`, 3.5);
-    else toast(`Funded Testnet Commander ${shortAddr(res.address)}!`, 3.5);
+    if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
+    else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
     showWalletModal(back);
   };
-  walletBtns.append(sessionBtn, varialBtn);
+  wBtns.append(varialBtn, sessionBtn);
 
-  if (st.walletKind === 'varial' && st.contractId) {
-    const delBtn = el('button', 'btn small', 'Delegate Popup-Free Session (2000L)');
-    delBtn.onclick = async () => {
-      delBtn.textContent = 'Signing delegation…';
-      await stellar.delegateSessionOnChain(2000);
-      showWalletModal(back);
-    };
-    walletBtns.append(delBtn);
-  }
-
-  // Contract ID input
-  const cidLabel = el('span', 'field-label', 'Soroban Contract ID (optional — from scripts/deploy-testnet.sh)');
+  const cidLabel = el('span', 'field-label', 'Soroban Contract ID (from scripts/deploy-testnet.sh)');
   const row = el('div', 'row');
   const input = el('input') as HTMLInputElement;
-  input.placeholder = 'C... (56-char Stellar Soroban Contract ID)';
+  input.placeholder = 'C... (56-char Contract ID)';
   input.value = st.contractId;
   const saveCid = el('button', 'btn small', 'Apply');
   saveCid.onclick = () => {
     const err = stellar.setContractId(input.value);
-    if (err) toast(err, 3.5);
-    else {
-      toast(input.value.trim() ? 'Soroban Contract bound!' : 'Cleared Contract ID');
-      showWalletModal(back);
-    }
+    if (err) toast(err, 3);
+    else { toast(input.value.trim() ? 'Contract connected!' : 'Cleared contract ID'); showWalletModal(back); }
   };
   row.append(input, saveCid);
 
-  // Recent Testnet Transactions
-  const txHead = el('span', 'field-label', `Recent Stellar Testnet Transactions (${stellar.txLog.length})`);
+  const txHead = el('span', 'field-label', `Recent Transactions (${stellar.txLog.length})`);
   const txList = el('div', 'tx-list');
   if (!stellar.txLog.length) {
-    txList.append(el('div', 'tx-item', 'No transactions yet — fund a Testnet Session Key and launch a fleet!'));
+    txList.append(el('div', 'tx-item', 'No signed transactions yet.'));
   } else {
     for (const tx of stellar.txLog.slice(0, 8)) {
       const item = el('div', 'tx-item');
       item.append(el('span', '', `${tx.action} · ${tx.status}`));
       if (tx.url) {
         const a = el('a', '', `${tx.hash.slice(0, 8)}… ↗`) as HTMLAnchorElement;
-        a.href = tx.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
+        a.href = tx.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
         item.append(a);
       }
       txList.append(item);
     }
   }
 
-  const backRow = el('div', 'btns');
   const backBtn = el('button', 'btn', 'Back');
   backBtn.onclick = back;
+  const backRow = el('div', 'btns');
   backRow.append(backBtn);
 
-  card.append(box, walletBtns, cidLabel, row, txHead, txList, backRow);
-  openMenu(true, card);
-}
-
-function showMultiplayerModal(back: () => void): void {
-  const card = el('div', 'card');
-  card.append(
-    el('h2', '', 'Multiplayer Sector (P2P + Stellar Ledger)'),
-    el(
-      'p',
-      '',
-      'Host a live galaxy sector for up to 4 human commanders. Both browsers share the same Stellar Testnet ledger clock and see fleets crossing space in real time.',
-    ),
-  );
-
-  const hostBtn = el('button', 'btn go', 'Host New Sector');
-  hostBtn.onclick = async () => {
-    hostBtn.textContent = 'Opening sector…';
-    try {
-      const code = await net.host();
-      startNewMatch();
-      toast(`Hosting sector ${code} — share this code with friends!`, 6);
-      pushFeed(`Hosting PvP sector code: ${code}`);
-    } catch {
-      toast('Could not open PeerJS signaling right now. Solo vs AI still works!', 4);
-      showMultiplayerModal(back);
-    }
-  };
-
-  const row = el('div', 'row');
-  const codeIn = el('input') as HTMLInputElement;
-  codeIn.placeholder = 'Enter 6-letter Sector Code';
-  codeIn.maxLength = 6;
-  const joinBtn = el('button', 'btn', 'Join Sector');
-  joinBtn.onclick = async () => {
-    const code = codeIn.value.trim().toUpperCase();
-    if (code.length < 4) {
-      codeIn.focus();
-      return;
-    }
-    joinBtn.textContent = 'Joining…';
-    try {
-      await net.join(code, shortAddr(myAddr()), myAddr());
-      startNewMatch();
-      toast(`Joined sector ${code}!`, 3.5);
-    } catch {
-      toast('Sector not found or unreachable.', 3.5);
-      showMultiplayerModal(back);
-    }
-  };
-  row.append(codeIn, joinBtn);
-
-  const backBtns = el('div', 'btns');
-  const backBtn = el('button', 'btn', 'Back');
-  backBtn.onclick = back;
-  backBtns.append(hostBtn, backBtn);
-
-  card.append(row, backBtns);
+  card.append(box, wBtns, cidLabel, row, txHead, txList, backRow);
   openMenu(true, card);
 }
 
@@ -662,18 +580,18 @@ function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics
   const won = winnerFaction === playerFaction;
   const card = el('div', 'card');
   card.append(
-    el('h2', '', won ? 'Full Orbit Achieved!' : `${FACTIONS[winnerFaction].name} Prevails`),
+    el('h2', '', won ? 'Galaxy Conquered!' : `${FACTIONS[winnerFaction].name} Prevails`),
     el(
       'p',
       '',
       reason === 'relics'
-        ? `${FACTIONS[winnerFaction].name} held all three central Pulsar Relics for ${RELIC_HOLD_LEDGERS} Stellar ledgers.`
-        : `${FACTIONS[winnerFaction].name} conquered over 65% of the galaxy by Ledger #${sim.ledger.toLocaleString()}.`,
+        ? `${FACTIONS[winnerFaction].name} held all 4 Core Pulsar Relics for ${RELIC_HOLD_LEDGERS} ledgers.`
+        : `${FACTIONS[winnerFaction].name} dominated over 55% of the spiral galaxy by L#${sim.ledger.toLocaleString()}.`,
     ),
   );
   const btns = el('div', 'btns');
-  const again = el('button', 'btn go', 'Play Another Sector');
-  again.onclick = () => startNewMatch();
+  const again = el('button', 'btn go', 'Play Again');
+  again.onclick = () => void startNewMatch();
   const title = el('button', 'btn', 'Title Screen');
   title.onclick = () => returnToTitle();
   btns.append(again, title);
@@ -681,13 +599,11 @@ function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics
   openMenu(true, card);
 }
 
-// ---- HUD & Planetary Dock Rendering ----
+// ---- HUD & Dock ----
 function updateLedgerHud(): void {
   const st = stellar.status;
-  const pill = $('#ledger-pill');
-  pill.className = st.mode === 'contract' ? 'contract' : st.mode === 'testnet-live' ? 'live' : '';
-  $('#ledger-mode').textContent =
-    st.mode === 'contract' ? 'SOROBAN' : st.mode === 'testnet-live' ? 'TESTNET' : 'LOCAL';
+  $('#ledger-pill').className = st.mode === 'contract' ? 'contract' : st.mode === 'testnet-live' ? 'live' : '';
+  $('#ledger-mode').textContent = st.mode === 'contract' ? 'SOROBAN' : st.mode === 'testnet-live' ? 'TESTNET' : 'LOCAL';
   $('#ledger-num').textContent = `L#${sim.ledger.toLocaleString()}`;
   $('#ledger-sec').textContent = `${sim.ledgerSeconds.toFixed(1)}s`;
 }
@@ -702,7 +618,7 @@ function buildActionButtons(): void {
     btn.innerHTML = `<div class="act-top"><span>${act.name}</span><kbd>${act.key}</kbd></div><div class="act-cost"></div><div class="act-lvl"></div>`;
     btn.onclick = () => {
       const pid = [...selected][0];
-      if (pid !== undefined) issueUpgrade(pid, act.kind);
+      if (pid !== undefined) void issueUpgrade(pid, act.kind);
     };
     wrap.append(btn);
   }
@@ -716,10 +632,7 @@ function updateDock(): void {
     return;
   }
   const p = sim.planets[pid];
-  if (!p) {
-    dock.hidden = true;
-    return;
-  }
+  if (!p) { dock.hidden = true; return; }
   dock.hidden = false;
 
   const b = BIOMES[p.def.biome];
@@ -730,61 +643,41 @@ function updateDock(): void {
   const pBiome = $('#p-biome');
   pBiome.textContent = b.name;
   pBiome.style.color = b.palette.css;
-
+  $('#p-rich').textContent = '★'.repeat(p.def.richness);
   const pOwner = $('#p-owner');
   pOwner.textContent = p.faction === 0 ? 'Unclaimed Frontier' : FACTIONS[p.faction].name;
   pOwner.style.color = FACTIONS[p.faction].color;
 
   $('#p-ships').textContent = `${p.ships} / ${sim.planetCap(p)} ships`;
   $('#p-rates').textContent = `+${rates.alloy}A +${rates.crystal}C +${rates.flux}F /L`;
-  const defPct = 100 + p.shield * 28 + b.defenseBonus;
-  $('#p-def').textContent = `DEF ${defPct}%`;
+  $('#p-def').textContent = `DEF ${100 + p.shield * 28 + b.defenseBonus}%`;
+
+  $('#btn-surface').textContent = view.surfacePlanetId === p.id ? 'Exit Surface' : 'Surface View';
 
   const controls = $('#dock-controls');
   controls.hidden = !isMine;
   if (!isMine) return;
 
-  const targetBtn = $('#btn-target');
-  targetBtn.classList.toggle('armed', targetMode);
-  targetBtn.textContent = targetMode ? 'Click Target Planet…' : 'Send Fleet';
+  $('#btn-target').classList.toggle('armed', targetMode === 'attack');
+  $('#btn-target').textContent = targetMode === 'attack' ? 'Click Target…' : 'Send Fleet';
+  $('#btn-scout').classList.toggle('armed', targetMode === 'scout');
+  $('#btn-scout').textContent = targetMode === 'scout' ? 'Click to Explore…' : 'Explore Planet';
 
   const cmd = sim.commanders.get(myAddr());
-  const btns = $('#actions').querySelectorAll<HTMLButtonElement>('.act-btn');
-  btns.forEach((btn) => {
+  $('#actions').querySelectorAll<HTMLButtonElement>('.act-btn').forEach((btn) => {
     const kind = Number(btn.dataset.kind) as UpgradeKind;
     const act = ACTIONS[kind];
-    const lvl =
-      kind === 0
-        ? p.extractor
-        : kind === 1
-          ? p.shipyard
-          : kind === 2
-            ? p.shield
-            : kind === 3
-              ? p.warpGate
-              : 0;
+    const lvl = kind === 0 ? p.extractor : kind === 1 ? p.shipyard : kind === 2 ? p.shield : kind === 3 ? p.warpGate : 0;
     const maxed = act.maxLvl > 0 && lvl >= act.maxLvl;
     const cost = upgradeCost(kind, lvl);
-    const canAfford =
-      Boolean(cmd) &&
-      !maxed &&
-      cmd!.alloy >= cost.alloy &&
-      cmd!.crystal >= cost.crystal &&
-      cmd!.flux >= cost.flux;
-
-    btn.disabled = !canAfford;
-    const costParts = [
-      cost.alloy ? `${cost.alloy}A` : '',
-      cost.crystal ? `${cost.crystal}C` : '',
-      cost.flux ? `${cost.flux}F` : '',
-    ].filter(Boolean);
-    btn.querySelector('.act-cost')!.textContent = maxed ? 'MAXED' : costParts.join(' · ');
-    btn.querySelector('.act-lvl')!.textContent =
-      act.maxLvl > 0 ? `Tier ${lvl}/${act.maxLvl}` : kind === 4 ? '+12 Ships' : '+20 Ships';
+    btn.disabled = !cmd || maxed || cmd.alloy < cost.alloy || cmd.crystal < cost.crystal || cmd.flux < cost.flux;
+    btn.querySelector('.act-cost')!.textContent = maxed
+      ? 'MAXED'
+      : [cost.alloy ? `${cost.alloy}A` : '', cost.crystal ? `${cost.crystal}C` : '', cost.flux ? `${cost.flux}F` : ''].filter(Boolean).join(' · ');
+    btn.querySelector('.act-lvl')!.textContent = act.maxLvl > 0 ? `Tier ${lvl}/${act.maxLvl}` : kind === 4 ? '+12 Ships' : '+20 Ships';
   });
 }
 
-// Projected 3D planet & fleet labels
 const planetTags: HTMLElement[] = [];
 function ensurePlanetTags(): void {
   if (planetTags.length === sim.planets.length) return;
@@ -793,7 +686,7 @@ function ensurePlanetTags(): void {
   planetTags.length = 0;
   for (const p of sim.planets) {
     const d = el('div', 'p-tag');
-    d.innerHTML = `<div class="p-pill"><span class="p-cnt"></span><span class="p-pips"></span></div><span class="p-sub">${p.def.name}</span>`;
+    d.innerHTML = `<div class="p-alert" hidden></div><div class="p-pill"><span class="p-cnt"></span><span class="p-res"></span></div><span class="p-sub">${p.def.name}</span>`;
     wrap.append(d);
     planetTags.push(d);
   }
@@ -814,41 +707,55 @@ function updateHudFrame(): void {
   $('#ledger-fill').style.transform = `scaleX(${Math.max(0.02, sim.subLedger).toFixed(3)})`;
   $('#ledger-num').textContent = `L#${sim.ledger.toLocaleString()}`;
 
-  // Galaxy Dominance Bar
+  // Dominance Bar
   const dom = $('#dom-bar');
   const counts = [0, 0, 0, 0, 0];
   for (const p of sim.planets) counts[p.faction]++;
   if (dom.children.length !== 5) {
-    dom.replaceChildren(
-      ...FACTIONS.map((f) => {
-        const s = el('span');
-        s.style.background = f.color;
-        return s;
-      }),
-    );
+    dom.replaceChildren(...FACTIONS.map((f) => { const s = el('span'); s.style.background = f.color; return s; }));
   }
-  for (let i = 0; i < 5; i++) {
-    (dom.children[i] as HTMLElement).style.width = `${((counts[i] / sim.planets.length) * 100).toFixed(1)}%`;
-  }
+  for (let i = 0; i < 5; i++) (dom.children[i] as HTMLElement).style.width = `${((counts[i] / sim.planets.length) * 100).toFixed(1)}%`;
   $('#dom-score').textContent = `Worlds: ${counts[playerFaction]} / ${sim.planets.length}`;
 
   const relicsOwned = sim.planets.filter((p) => p.def.orbitRing === 0 && p.faction === playerFaction).length;
   const rEl = $('#relic-status');
   if (sim.relicHolder !== 0) {
-    const left = Math.max(0, RELIC_HOLD_LEDGERS - sim.relicHoldLedgers);
-    rEl.textContent = `${FACTIONS[sim.relicHolder].short} Relics 3/3 · ${left}L left`;
+    rEl.textContent = `${FACTIONS[sim.relicHolder].short} Relics 4/4 · ${Math.max(0, RELIC_HOLD_LEDGERS - sim.relicHoldLedgers)}L`;
     rEl.classList.add('hot');
   } else {
-    rEl.textContent = `Pulsar Relics: ${relicsOwned} / 3`;
+    rEl.textContent = `Core Relics: ${relicsOwned} / 4`;
     rEl.classList.remove('hot');
   }
 
-  // Planet projected tags
+  // Surface View banner toggle
+  const sBar = $('#surface-bar');
+  if (view.surfacePlanetId >= 0) {
+    const sp = sim.planets[view.surfacePlanetId];
+    sBar.hidden = false;
+    $('#surf-name').textContent = sp.def.name;
+    $('#surf-meta').textContent = `${BIOMES[sp.def.biome].name} · ${'★'.repeat(sp.def.richness)} Resource World`;
+  } else {
+    sBar.hidden = true;
+  }
+
+  // Group incoming fleets per planet so players see resources & active exploration BEFORE clicking!
+  const incStats = new Map<number, { atk: number; scout: number }>();
+  for (const f of sim.fleets) {
+    const cur = incStats.get(f.toPlanet) || { atk: 0, scout: 0 };
+    if (f.mission === 1) cur.scout += f.ships;
+    else cur.atk += f.ships;
+    incStats.set(f.toPlanet, cur);
+  }
+
   ensurePlanetTags();
   for (let i = 0; i < sim.planets.length; i++) {
     const p = sim.planets[i];
     const tag = planetTags[i];
-    const proj = view.project(p.def.x, p.def.y + p.def.radius * 1.45, p.def.z);
+    if (view.surfacePlanetId >= 0) {
+      tag.style.display = 'none';
+      continue;
+    }
+    const proj = view.project(p.def.x, p.def.y + p.def.radius * 1.65, p.def.z);
     if (!proj.visible || proj.x < -60 || proj.x > innerWidth + 60 || proj.y < -40 || proj.y > innerHeight + 40) {
       tag.style.display = 'none';
       continue;
@@ -856,69 +763,73 @@ function updateHudFrame(): void {
     tag.style.display = 'flex';
     tag.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
     tag.classList.toggle('sel', selected.has(p.id));
-    const pill = tag.firstElementChild as HTMLElement;
+
+    // Active exploration / assault alert badge directly above the planet!
+    const alertEl = tag.children[0] as HTMLElement;
+    const inc = incStats.get(p.id);
+    if (inc && inc.atk > 0) {
+      alertEl.hidden = false;
+      alertEl.className = 'p-alert attack';
+      alertEl.textContent = `⚔ ${inc.atk} incoming`;
+    } else if (inc && inc.scout > 0) {
+      alertEl.hidden = false;
+      alertEl.className = 'p-alert scout';
+      alertEl.textContent = '◎ exploring';
+    } else if (p.exploredBy !== null && p.faction === 0) {
+      alertEl.hidden = false;
+      alertEl.className = 'p-alert scout';
+      alertEl.textContent = 'surveyed';
+    } else {
+      alertEl.hidden = true;
+    }
+
+    const pill = tag.children[1] as HTMLElement;
     pill.style.setProperty('--c', FACTIONS[p.faction].color);
-    pill.firstElementChild!.textContent = String(p.ships);
-    const pips =
-      (p.extractor ? `E${p.extractor}` : '') +
-      (p.shipyard ? ` S${p.shipyard}` : '') +
-      (p.shield ? ` D${p.shield}` : '') +
-      (p.warpGate ? ' W' : '');
-    pill.lastElementChild!.textContent = pips.trim();
-    const sub = tag.lastElementChild as HTMLElement;
+    pill.children[0].textContent = String(p.ships);
+    const rates = sim.planetRates(p);
+    // Resource yield visible right on every planet BEFORE clicking!
+    pill.children[1].innerHTML =
+      `<span class="ra">${rates.alloy}A</span>` +
+      `<span class="rc">${rates.crystal}C</span>` +
+      (rates.flux >= 3 ? `<span class="rf">${rates.flux}F</span>` : '');
+
+    const sub = tag.children[2] as HTMLElement;
     sub.style.display = selected.has(p.id) || hovered === p.id || p.def.orbitRing === 0 ? 'block' : 'none';
   }
 
-  // Fleet projected ETA tags
+  // Fleet ETA tags
   const fWrap = $('#fleet-labels');
-  while (fWrap.children.length < sim.fleets.length) {
-    fWrap.append(el('div', 'f-tag'));
-  }
-  while (fWrap.children.length > sim.fleets.length) {
-    fWrap.lastElementChild!.remove();
-  }
+  while (fWrap.children.length < sim.fleets.length) fWrap.append(el('div', 'f-tag'));
+  while (fWrap.children.length > sim.fleets.length) fWrap.lastElementChild!.remove();
   for (let i = 0; i < sim.fleets.length; i++) {
     const f = sim.fleets[i];
     const node = fWrap.children[i] as HTMLElement;
+    if (view.surfacePlanetId >= 0) { node.style.display = 'none'; continue; }
     const proj = view.fleetScreenPos(sim, f);
-    if (!proj.visible) {
-      node.style.display = 'none';
-      continue;
-    }
+    if (!proj.visible) { node.style.display = 'none'; continue; }
     const rem = Math.max(1, Math.ceil(f.arriveLedger - sim.smoothLedger));
     node.style.display = 'block';
     node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
-    node.style.setProperty('--c', FACTIONS[f.faction].color);
-    node.textContent = `${f.ships} · ${rem}L`;
+    node.style.setProperty('--c', f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
+    node.textContent = f.mission === 1 ? `◎ ${f.ships} · ${rem}L` : `⚔ ${f.ships} · ${rem}L`;
   }
 
-  // Route preview arc & tactical ETA tooltip
-  const previewSrc =
-    ptr.dragOriginPlanet >= 0
-      ? ptr.dragOriginPlanet
-      : targetMode && selected.size > 0
-        ? [...selected][0]
-        : -1;
+  // Live Trajectory Preview Arc
+  const previewSrc = ptr.dragOriginPlanet >= 0 ? ptr.dragOriginPlanet : targetMode !== 'none' && selected.size > 0 ? [...selected][0] : -1;
   const routeTip = $('#route-tip');
-  if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc) {
+  if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc && view.surfacePlanetId < 0) {
     const src = sim.planets[previewSrc];
     const dst = sim.planets[hovered];
-    view.setPreviewRoute(sim, previewSrc, hovered, FACTIONS[playerFaction].hex);
-    const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0);
-    const send = Math.max(1, Math.min(src.ships - 1, Math.round((src.ships - 1) * dispatchRatio)));
+    const isScout = targetMode === 'scout';
+    view.setPreviewRoute(sim, previewSrc, hovered, isScout ? 0x38bdf8 : FACTIONS[playerFaction].hex);
+    const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0, isScout);
+    const send = isScout ? Math.min(3, Math.max(1, src.ships - 1)) : Math.max(1, Math.min(src.ships - 1, Math.round((src.ships - 1) * dispatchRatio)));
     const def = effectiveDefense(dst.ships, dst.shield, dst.def.biome);
-    const verdict =
-      dst.owner === myAddr()
-        ? 'Reinforce Ally'
-        : send > def * 1.15
-          ? 'Victory Likely'
-          : send > def * 0.85
-            ? 'Close Battle'
-            : 'Heavy Resistance';
+    const verdict = isScout ? 'Discovery Cache Mission' : dst.owner === myAddr() ? 'Reinforce Ally' : send > def * 1.15 ? 'Victory Likely' : send > def * 0.85 ? 'Close Battle' : 'Heavy Defense';
     routeTip.hidden = false;
-    routeTip.style.left = `${Math.min(innerWidth - 230, ptr.x + 18)}px`;
+    routeTip.style.left = `${Math.min(innerWidth - 235, ptr.x + 18)}px`;
     routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
-    routeTip.innerHTML = `<b>${send} ships</b> → ${dst.def.name}<br>ETA: <b>${eta} Ledgers</b> (~${Math.round(eta * sim.ledgerSeconds)}s) · ${verdict}`;
+    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name}<br>ETA: <b>${eta} Ledgers</b> (~${Math.round(eta * sim.ledgerSeconds)}s) · ${verdict}`;
   } else {
     view.setPreviewRoute(sim, -1, -1, 0);
     routeTip.hidden = true;
@@ -927,10 +838,10 @@ function updateHudFrame(): void {
   updateDock();
 }
 
-// ---- Input Handling (Point-and-Click, Drag-to-Dispatch, Camera) ----
+// ---- Pointer & Keyboard Input ----
 canvas.addEventListener('pointerdown', (e) => {
   snd.start();
-  if (mode !== 'play' || paused) return;
+  if (mode !== 'play' || paused || signing) return;
   ptr.down = true;
   ptr.button = e.button;
   ptr.sx = ptr.x = e.clientX;
@@ -939,7 +850,7 @@ canvas.addEventListener('pointerdown', (e) => {
   ptr.dragOriginPlanet = -1;
 
   const hit = view.pickPlanet(e.clientX, e.clientY);
-  if (e.button === 0 && hit >= 0 && sim.planets[hit]?.owner === myAddr() && !targetMode) {
+  if (e.button === 0 && hit >= 0 && sim.planets[hit]?.owner === myAddr() && targetMode === 'none') {
     ptr.dragOriginPlanet = hit;
   }
 });
@@ -949,19 +860,13 @@ addEventListener('pointermove', (e) => {
   const dy = e.clientY - ptr.y;
   ptr.x = e.clientX;
   ptr.y = e.clientY;
-
-  if (mode !== 'play' || paused) return;
+  if (mode !== 'play' || paused || signing) return;
   hovered = view.pickPlanet(e.clientX, e.clientY);
   canvas.style.cursor = hovered >= 0 ? 'pointer' : ptr.down ? 'grabbing' : 'grab';
-
   if (!ptr.down) return;
   if (Math.hypot(e.clientX - ptr.sx, e.clientY - ptr.sy) > 6) ptr.moved = true;
-
-  if (ptr.button === 2) {
-    view.orbitCamera(dx, dy);
-  } else if (ptr.button === 0 && ptr.dragOriginPlanet < 0) {
-    view.panCamera(dx, dy);
-  }
+  if (ptr.button === 2) view.orbitCamera(dx, dy);
+  else if (ptr.button === 0 && ptr.dragOriginPlanet < 0) view.panCamera(dx, dy);
 });
 
 addEventListener('pointerup', (e) => {
@@ -971,43 +876,32 @@ addEventListener('pointerup', (e) => {
   const btn = ptr.button;
   ptr.down = false;
   ptr.dragOriginPlanet = -1;
+  if (mode !== 'play' || paused || signing) return;
 
-  if (mode !== 'play' || paused) return;
   const hit = view.pickPlanet(e.clientX, e.clientY);
-
-  // 1. Drag from owned planet -> target planet dispatches fleet!
   if (btn === 0 && dragOrigin >= 0 && hit >= 0 && hit !== dragOrigin) {
-    const sources = selected.has(dragOrigin) ? [...selected] : [dragOrigin];
-    issueDispatch(sources, hit);
+    void issueDispatch([dragOrigin], hit, 0);
     return;
   }
-
-  // 2. Right-click on any planet dispatches from selected owned planets!
   if (btn === 2 && !wasMoved && hit >= 0 && selected.size > 0) {
-    issueDispatch([...selected], hit);
+    void issueDispatch([...selected], hit, 0);
     return;
   }
-
-  // 3. Left-click select or armed target-mode dispatch
   if (btn === 0 && !wasMoved) {
-    if (targetMode && hit >= 0 && selected.size > 0) {
-      targetMode = false;
-      issueDispatch([...selected], hit);
+    if (targetMode !== 'none' && hit >= 0 && selected.size > 0) {
+      const m: FleetMission = targetMode === 'scout' ? 1 : 0;
+      targetMode = 'none';
+      void issueDispatch([...selected], hit, m);
       updateDock();
       return;
     }
-    targetMode = false;
+    targetMode = 'none';
     if (hit >= 0) {
-      if (e.shiftKey && sim.planets[hit].owner === myAddr()) {
-        if (selected.has(hit)) selected.delete(hit);
-        else selected.add(hit);
-      } else {
-        selected.clear();
-        selected.add(hit);
-      }
+      selected.clear();
+      selected.add(hit);
       snd.fx('select');
       updateDock();
-    } else if (!e.shiftKey) {
+    } else if (view.surfacePlanetId < 0) {
       selected.clear();
       updateDock();
     }
@@ -1015,123 +909,88 @@ addEventListener('pointerup', (e) => {
 });
 
 canvas.addEventListener('dblclick', (e) => {
-  if (mode !== 'play' || paused) return;
+  if (mode !== 'play' || paused || signing) return;
   const hit = view.pickPlanet(e.clientX, e.clientY);
-  if (hit >= 0) view.focusPlanet(sim, hit, 130);
+  if (hit >= 0) {
+    selected.clear();
+    selected.add(hit);
+    view.enterSurfaceView(sim, hit);
+    updateDock();
+  }
 });
 
 canvas.addEventListener(
   'wheel',
   (e) => {
-    if (mode !== 'play' || paused) return;
+    if (mode !== 'play' || paused || signing) return;
     e.preventDefault();
-    view.zoomCamera(e.deltaY);
+    view.zoomCamera(e.deltaY, sim, [...selected][0] ?? -1);
   },
   { passive: false },
 );
 
-addEventListener('contextmenu', (e) => {
-  if (mode === 'play') e.preventDefault();
-});
+addEventListener('contextmenu', (e) => { if (mode === 'play') e.preventDefault(); });
 
 addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof HTMLInputElement || signing) return;
   if (e.code === 'Escape') {
-    if (targetMode) {
-      targetMode = false;
-      updateDock();
-    } else if (mode === 'play') {
-      if (paused) {
-        paused = false;
-        closeMenu();
-      } else {
-        showPauseMenu();
-      }
+    if (view.surfacePlanetId >= 0) { view.exitSurfaceView(); updateDock(); }
+    else if (targetMode !== 'none') { targetMode = 'none'; updateDock(); }
+    else if (mode === 'play') {
+      if (paused) { paused = false; closeMenu(); }
+      else showPauseMenu();
     }
     return;
   }
   if (mode !== 'play' || paused) return;
   keys.add(e.code);
-
-  if (e.code === 'Space' || e.code === 'Home') {
-    e.preventDefault();
-    view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 165);
-  } else if (e.code === 'KeyM') {
-    snd.muted = !snd.muted;
-    snd.applyLevels();
-    $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio';
-  } else if (e.code === 'KeyZ') setRatio(0.25);
-  else if (e.code === 'KeyX') setRatio(0.5);
-  else if (e.code === 'KeyC') setRatio(0.75);
-  else if (e.code === 'KeyV') setRatio(1);
+  if (e.code === 'Space') { e.preventDefault(); view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190); }
+  else if (e.code === 'KeyM') { snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; }
   else if (e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
     const pid = [...selected][0];
-    if (n >= 1 && n <= 6 && pid !== undefined) {
-      issueUpgrade(pid, (n - 1) as UpgradeKind);
-    }
+    if (n >= 1 && n <= 6 && pid !== undefined) void issueUpgrade(pid, (n - 1) as UpgradeKind);
   }
 });
-
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 addEventListener('resize', () => view.resize());
 
-// HUD button hooks
-function setRatio(r: number): void {
-  dispatchRatio = r;
-  $('#ratio-bar')
-    .querySelectorAll<HTMLButtonElement>('button[data-r]')
-    .forEach((b) => b.classList.toggle('on', Number(b.dataset.r) === r));
-}
-
-$('#ratio-bar')
-  .querySelectorAll<HTMLButtonElement>('button[data-r]')
-  .forEach((b) => {
-    b.onclick = () => {
-      snd.fx('ui');
-      setRatio(Number(b.dataset.r));
-    };
-  });
-
-$('#btn-target').onclick = () => {
-  snd.fx('ui');
-  targetMode = !targetMode;
+// Button bindings
+$('#ratio-bar').querySelectorAll<HTMLButtonElement>('button[data-r]').forEach((b) => {
+  b.onclick = () => {
+    snd.fx('ui');
+    dispatchRatio = Number(b.dataset.r);
+    $('#ratio-bar').querySelectorAll('button[data-r]').forEach((x) => x.classList.toggle('on', x === b));
+  };
+});
+$('#btn-target').onclick = () => { targetMode = targetMode === 'attack' ? 'none' : 'attack'; updateDock(); };
+$('#btn-scout').onclick = () => { targetMode = targetMode === 'scout' ? 'none' : 'scout'; updateDock(); };
+$('#btn-harvest').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueHarvest(pid); };
+$('#btn-surface').onclick = () => {
+  const pid = [...selected][0];
+  if (pid === undefined) return;
+  if (view.surfacePlanetId === pid) view.exitSurfaceView();
+  else view.enterSurfaceView(sim, pid);
   updateDock();
 };
-$('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 170);
-$('#btn-wallet').onclick = () => {
-  paused = true;
-  showWalletModal(() => {
-    paused = false;
-    closeMenu();
-  });
-};
-$('#ledger-pill').onclick = () => {
-  paused = true;
-  showWalletModal(() => {
-    paused = false;
-    closeMenu();
-  });
-};
-$('#btn-mute').onclick = () => {
-  snd.start();
-  snd.muted = !snd.muted;
-  snd.applyLevels();
-  $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio';
-};
+$('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+$('#btn-crank').onclick = () => void issueCrankArrivals();
+$('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 195);
+$('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
+$('#ledger-pill').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
+$('#btn-mute').onclick = () => { snd.start(); snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; };
 $('#btn-pause').onclick = () => showPauseMenu();
 
-// ---- Main Animation Loop ----
+// Main loop
 let lastNow = performance.now();
 function frame(now: number): void {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
   lastNow = now;
 
-  if (mode === 'play' && !paused) {
-    // Keyboard camera pan & orbit
-    const panSpd = 380 * dt;
+  if (mode === 'play' && !paused && !signing) {
+    const panSpd = 460 * dt;
     if (keys.has('KeyW') || keys.has('ArrowUp')) view.panCamera(0, panSpd);
     if (keys.has('KeyS') || keys.has('ArrowDown')) view.panCamera(0, -panSpd);
     if (keys.has('KeyA') || keys.has('ArrowLeft')) view.panCamera(panSpd, 0);
@@ -1139,42 +998,18 @@ function frame(now: number): void {
     if (keys.has('KeyQ')) view.orbitCamera(-210 * dt, 0);
     if (keys.has('KeyE')) view.orbitCamera(210 * dt, 0);
 
-    // Advance smooth sub-ledger progress; auto-advance ledger if offline or local host
-    const autoLedger = !stellar.status.rpcConnected && net.role !== 'client';
-    if (sim.stepWallClock(dt, autoLedger)) {
-      drainSimEvents();
-      broadcastState();
-    }
+    const autoLedger = !stellar.status.rpcConnected;
+    if (sim.stepWallClock(dt, autoLedger)) drainSimEvents();
   }
 
   view.update(sim, dt, mode, selected, hovered);
-
-  if (mode === 'play') {
-    updateHudFrame();
-  }
+  if (mode === 'play') updateHudFrame();
 
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('#toast').classList.remove('on');
   if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) $('#banner').classList.remove('on');
 }
 
-// Expose deterministic QA hooks for Playwright E2E verification
-(window as any).qa = {
-  get sim() {
-    return sim;
-  },
-  get view() {
-    return view;
-  },
-  get stellar() {
-    return stellar;
-  },
-  get selected() {
-    return selected;
-  },
-  startNewMatch,
-  issueDispatch,
-  issueUpgrade,
-};
+(window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
 
 buildActionButtons();
 stellar.startPolling(2500);

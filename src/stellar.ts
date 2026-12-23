@@ -18,7 +18,7 @@ import {
   requestAccess as varialRequestAccess,
   signTransaction as varialSignTransaction,
 } from '@stellar/varial-sdk';
-import type { FactionId, UpgradeKind } from './defs';
+import type { FactionId, FleetMission, UpgradeKind } from './defs';
 
 export type NetworkMode = 'contract' | 'testnet-live' | 'offline';
 export type WalletKind = 'none' | 'session' | 'varial';
@@ -28,8 +28,26 @@ export interface TxRecord {
   action: string;
   ledger: number;
   hash: string;
-  status: 'pending' | 'confirmed' | 'failed';
+  status: 'pending' | 'confirmed' | 'rejected' | 'failed';
   url: string;
+  error?: string;
+}
+
+export interface WalletPromptRequest {
+  title: string;
+  operation: string;
+  details: string[];
+  network: string;
+  estimatedFee: string;
+  signer: string;
+  walletKind: WalletKind;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  txHash?: string;
+  ledger?: number;
+  rejected?: boolean;
   error?: string;
 }
 
@@ -37,14 +55,11 @@ export interface StellarStatus {
   mode: NetworkMode;
   walletKind: WalletKind;
   ownerAddress: string;
-  sessionAddress: string;
-  delegatedUntil: number;
   xlmBalance: string;
   contractId: string;
   latestLedger: number;
   avgLedgerSec: number;
   rpcConnected: boolean;
-  anchorOnChain: boolean;
 }
 
 const DEFAULT_RPC =
@@ -80,8 +95,10 @@ export function explorerAccountUrl(addr: string): string {
 }
 
 /**
- * Manages Stellar Testnet ledger streaming, Varial (Freighter) wallet & Friendbot session keys,
- * Soroban smart contract invocations, and Testnet action-proof anchoring.
+ * Stellar Blockchain Engine (NO PeerJS):
+ * - Streams live Stellar Testnet ledgers via Soroban RPC
+ * - Syncs authoritative 48-world spiral galaxy state from Soroban when contractId is set
+ * - Requires explicit wallet popup confirmation for EVERY gameplay action before executing
  */
 export class StellarBridge {
   readonly rpcUrl: string;
@@ -93,24 +110,29 @@ export class StellarBridge {
   private sessionKeypair: Keypair | null = null;
   private ownerAddress = '';
   private walletKind: WalletKind = 'none';
-  private delegatedUntil = 0;
   private xlmBalance = '0';
   private contractId = '';
   private latestLedger = 0;
-  private avgLedgerSec = 4.5;
+  private avgLedgerSec = 4.2;
   private rpcConnected = false;
-  anchorOnChain = true;
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lastLedgerWallMs = 0;
   private txSeq = 1;
-  private txQueue: Promise<void> = Promise.resolve();
 
   txLog: TxRecord[] = [];
   onLedger: (ledger: number, avgSec: number) => void = () => {};
   onStatus: (status: StellarStatus) => void = () => {};
   onTxUpdate: (tx: TxRecord) => void = () => {};
-  onChainSnapshot: (snap: { ledger: number; planets: any[]; fleets: any[] }) => void = () => {};
+  onChainSnapshot: (snap: {
+    ledger: number;
+    totalBattles: number;
+    planets: any[];
+    fleets: any[];
+  }) => void = () => {};
+
+  /** Mandatory UI wallet confirmation handler — resolves true ONLY when user clicks Sign & Confirm. */
+  onConfirmPrompt: (req: WalletPromptRequest) => Promise<boolean> = async () => true;
 
   constructor() {
     this.rpcUrl = DEFAULT_RPC;
@@ -150,7 +172,7 @@ export class StellarBridge {
       if (val) localStorage.setItem(key, val);
       else localStorage.removeItem(key);
     } catch {
-      // ignore private-mode storage blocks
+      // ignore storage errors
     }
   }
 
@@ -164,19 +186,16 @@ export class StellarBridge {
       mode,
       walletKind: this.walletKind,
       ownerAddress: this.ownerAddress,
-      sessionAddress: this.sessionKeypair?.publicKey() || '',
-      delegatedUntil: this.delegatedUntil,
       xlmBalance: this.xlmBalance,
       contractId: this.contractId,
       latestLedger: this.latestLedger,
       avgLedgerSec: this.avgLedgerSec,
       rpcConnected: this.rpcConnected,
-      anchorOnChain: this.anchorOnChain,
     };
   }
 
   get activePlayerAddress(): string {
-    return this.ownerAddress || this.sessionKeypair?.publicKey() || 'LOCAL_COMMANDER';
+    return this.ownerAddress || 'GUEST_COMMANDER';
   }
 
   setContractId(id: string): string | null {
@@ -200,12 +219,8 @@ export class StellarBridge {
   startPolling(intervalMs = 2500): void {
     if (this.pollTimer) return;
     void this.pollLedgerOnce();
-    if (this.sessionKeypair) {
-      void this.refreshBalance(this.sessionKeypair.publicKey());
-    }
-    this.pollTimer = setInterval(() => {
-      void this.pollLedgerOnce();
-    }, intervalMs);
+    if (this.sessionKeypair) void this.refreshBalance(this.sessionKeypair.publicKey());
+    this.pollTimer = setInterval(() => void this.pollLedgerOnce(), intervalMs);
   }
 
   stopPolling(): void {
@@ -235,9 +250,7 @@ export class StellarBridge {
         this.latestLedger = seq;
         this.lastLedgerWallMs = now;
         this.onLedger(seq, this.avgLedgerSec);
-        if (this.contractId) {
-          void this.fetchContractGalaxy();
-        }
+        if (this.contractId) void this.fetchContractGalaxy();
       }
 
       if (!wasConnected) this.emitStatus();
@@ -251,25 +264,19 @@ export class StellarBridge {
     }
   }
 
-  /** Connect Varial (formerly Freighter) browser wallet extension. */
   async connectVarial(): Promise<{ address?: string; error?: string }> {
     try {
       const conn = await varialIsConnected();
       if (!conn.isConnected) {
-        return { error: 'Varial / Freighter extension not detected. Use Instant Testnet Key instead.' };
+        return { error: 'Varial / Freighter extension not found. Use Instant Testnet Key instead.' };
       }
       const res = await varialRequestAccess();
       if (res.error || !res.address) {
-        return { error: res.error?.message || 'Wallet access was declined.' };
+        return { error: res.error?.message || 'Wallet access declined.' };
       }
       this.ownerAddress = res.address;
       this.walletKind = 'varial';
-      // Ensure we also have a local session key ready for delegated popup-free clicks
-      if (!this.sessionKeypair) {
-        this.sessionKeypair = Keypair.random();
-        this.writeStorage(STORAGE_SECRET, this.sessionKeypair.secret());
-      }
-      await this.refreshBalance(this.ownerAddress);
+      await this.refreshBalance(res.address);
       this.emitStatus();
       return { address: res.address };
     } catch (e: any) {
@@ -277,17 +284,14 @@ export class StellarBridge {
     }
   }
 
-  /** Generate/restore an instant Stellar Testnet Session Keypair and fund via Friendbot. */
   async ensureTestnetSession(fundIfNeeded = true): Promise<{ address: string; funded: boolean; error?: string }> {
     if (!this.sessionKeypair) {
       this.sessionKeypair = Keypair.random();
       this.writeStorage(STORAGE_SECRET, this.sessionKeypair.secret());
     }
     const pub = this.sessionKeypair.publicKey();
-    if (this.walletKind !== 'varial') {
-      this.ownerAddress = pub;
-      this.walletKind = 'session';
-    }
+    this.ownerAddress = pub;
+    this.walletKind = 'session';
 
     let funded = false;
     if (fundIfNeeded) {
@@ -299,7 +303,7 @@ export class StellarBridge {
           await this.refreshBalance(pub);
         } catch (e: any) {
           this.emitStatus();
-          return { address: pub, funded: false, error: e?.message || 'Friendbot unreachable (offline)' };
+          return { address: pub, funded: false, error: e?.message || 'Friendbot unreachable' };
         }
       } else {
         funded = true;
@@ -322,37 +326,10 @@ export class StellarBridge {
     }
   }
 
-  /**
-   * 2026 Mixtape Delegated Auth: when connected via Varial and a Soroban contract is active,
-   * sign one transaction authorizing the ephemeral browser session keypair for 2,000 ledgers.
-   */
-  async delegateSessionOnChain(ttlLedgers = 2000): Promise<TxRecord | null> {
-    if (!this.contractId || !this.ownerAddress || !this.sessionKeypair) return null;
-    const owner = this.ownerAddress;
-    const delegate = this.sessionKeypair.publicKey();
-    const tx = await this.invokeContract(
-      'delegate_session',
-      [
-        new Address(owner).toScVal(),
-        new Address(delegate).toScVal(),
-        nativeToScVal(ttlLedgers, { type: 'u32' }),
-      ],
-      `Delegate session (${ttlLedgers}L)`,
-      owner,
-      true,
-    );
-    if (tx?.status === 'confirmed') {
-      this.delegatedUntil = this.latestLedger + ttlLedgers;
-      this.emitStatus();
-    }
-    return tx;
-  }
-
-  /** Read authoritative on-chain galaxy state via read-only Soroban simulation (zero fee). */
   async fetchContractGalaxy(): Promise<void> {
     if (!this.contractId || !this.rpcConnected) return;
     try {
-      const sourcePub = this.sessionKeypair?.publicKey() || Keypair.random().publicKey();
+      const sourcePub = this.ownerAddress || Keypair.random().publicKey();
       const sourceAccount = await this.rpcServer.getAccount(sourcePub).catch(() => null);
       if (!sourceAccount) return;
       const contract = new Contract(this.contractId);
@@ -370,151 +347,179 @@ export class StellarBridge {
         if (val && Array.isArray(val.planets)) {
           this.onChainSnapshot({
             ledger: Number(val.ledger || this.latestLedger),
+            totalBattles: Number(val.total_battles || 0),
             planets: val.planets,
             fleets: val.fleets || [],
           });
         }
       }
     } catch {
-      // keep local simulation running smoothly if RPC read fails
+      // ignore transient RPC read error
     }
   }
 
-  /** Record/execute a fleet dispatch on Soroban contract OR as a Testnet proof transaction. */
-  submitDispatch(
+  /** Every game action passes through explicit user wallet confirmation before executing. */
+  async confirmAndJoinGalaxy(faction: FactionId, homePlanet: number, planetName: string): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Claim Homeworld on Stellar',
+      operation: 'join_galaxy',
+      memo: `SC:JOIN:F${faction}:P${homePlanet}`,
+      dataKey: `sc_join`,
+      dataVal: `F${faction}:P${homePlanet}@L${this.latestLedger}`,
+      details: [
+        `Homeworld: ${planetName} (#${homePlanet})`,
+        `Empire Faction: #${faction}`,
+        `Starting Garrison: 30 ships + Extractor T1 + Shipyard T1`,
+      ],
+      contractArgs: [
+        new Address(this.ownerAddress || Keypair.random().publicKey()).toScVal(),
+        nativeToScVal(faction, { type: 'u32' }),
+        nativeToScVal(homePlanet, { type: 'u32' }),
+      ],
+    });
+  }
+
+  async confirmAndDispatch(
     fromPlanet: number,
     toPlanet: number,
+    toName: string,
     ships: number,
+    mission: FleetMission,
     arriveLedger: number,
-  ): void {
-    const label = `Fleet ${ships} ships: P${fromPlanet}→P${toPlanet} (ETA L#${arriveLedger})`;
-    if (this.contractId && this.rpcConnected && this.canSign()) {
-      const actor = this.activeSignerAddress();
-      const owner = this.ownerAddress || actor;
-      this.enqueue(() =>
-        this.invokeContract(
-          'dispatch_fleet',
-          [
-            new Address(actor).toScVal(),
-            new Address(owner).toScVal(),
+  ): Promise<ActionResult> {
+    const label = mission === 1 ? 'Explore / Scout' : 'Fleet Assault / Reinforce';
+    return this.executeAction({
+      title: `Confirm ${label}`,
+      operation: 'dispatch_fleet',
+      memo: `SC:${mission === 1 ? 'EX' : 'MV'}:${fromPlanet}>${toPlanet}:${ships}`,
+      dataKey: `sc_fl_${this.txSeq}`,
+      dataVal: `m${mission}:${fromPlanet}>${toPlanet}:${ships}@${arriveLedger}`,
+      details: [
+        `Mission: ${label}`,
+        `Route: P#${fromPlanet} → ${toName} (P#${toPlanet})`,
+        `Squadron Size: ${ships} ships`,
+        `Arrival Ledger: L#${arriveLedger.toLocaleString()}`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
             nativeToScVal(fromPlanet, { type: 'u32' }),
             nativeToScVal(toPlanet, { type: 'u32' }),
             nativeToScVal(ships, { type: 'u32' }),
-          ],
-          label,
-          actor,
-          this.walletKind === 'varial' && actor === this.ownerAddress,
-        ).then(() => {}),
-      );
-      return;
-    }
-
-    if (this.anchorOnChain && this.rpcConnected && this.sessionKeypair) {
-      this.enqueue(() =>
-        this.anchorActionTx(
-          `sc_move_${this.txSeq}`,
-          `${fromPlanet}>${toPlanet}:${ships}@${arriveLedger}`,
-          `SC:MV:${fromPlanet}>${toPlanet}:${ships}`,
-          label,
-        ),
-      );
-    }
+            nativeToScVal(mission, { type: 'u32' }),
+          ]
+        : [],
+    });
   }
 
-  /** Record/execute a planetary upgrade on Soroban contract OR as a Testnet proof transaction. */
-  submitUpgrade(planetId: number, kind: UpgradeKind, name: string): void {
-    const label = `${name} on P${planetId}`;
-    if (this.contractId && this.rpcConnected && this.canSign()) {
-      const actor = this.activeSignerAddress();
-      const owner = this.ownerAddress || actor;
-      this.enqueue(() =>
-        this.invokeContract(
-          'upgrade_planet',
-          [
-            new Address(actor).toScVal(),
-            new Address(owner).toScVal(),
+  async confirmAndUpgrade(planetId: number, planetName: string, kind: UpgradeKind, actionName: string): Promise<ActionResult> {
+    return this.executeAction({
+      title: `Confirm ${actionName}`,
+      operation: 'upgrade_planet',
+      memo: `SC:UP:P${planetId}:K${kind}`,
+      dataKey: `sc_up_${planetId}`,
+      dataVal: `k${kind}@L${this.latestLedger}`,
+      details: [
+        `Target World: ${planetName} (P#${planetId})`,
+        `Construction: ${actionName} (kind ${kind})`,
+        `Ledger Clock: L#${this.latestLedger.toLocaleString()}`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
             nativeToScVal(planetId, { type: 'u32' }),
             nativeToScVal(kind, { type: 'u32' }),
-          ],
-          label,
-          actor,
-          this.walletKind === 'varial' && actor === this.ownerAddress,
-        ).then(() => {}),
-      );
-      return;
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndHarvest(planetId: number, planetName: string): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Harvest Planetary Yield',
+      operation: 'harvest_planet',
+      memo: `SC:HV:P${planetId}`,
+      dataKey: `sc_hv_${planetId}`,
+      dataVal: `L${this.latestLedger}`,
+      details: [
+        `World: ${planetName} (P#${planetId})`,
+        `Settles all accrued Alloy, Crystal, Flux & Ships on-chain`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(planetId, { type: 'u32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndCrankArrivals(): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Settle Arrived Fleets',
+      operation: 'resolve_arrivals',
+      memo: `SC:CRANK:L${this.latestLedger}`,
+      dataKey: `sc_crank`,
+      dataVal: `L${this.latestLedger}`,
+      details: [
+        `Permissionless Soroban crank settling every fleet with arrive_ledger ≤ L#${this.latestLedger.toLocaleString()}`,
+      ],
+      contractArgs: [],
+    });
+  }
+
+  private async executeAction(opts: {
+    title: string;
+    operation: string;
+    memo: string;
+    dataKey: string;
+    dataVal: string;
+    details: string[];
+    contractArgs: any[];
+  }): Promise<ActionResult> {
+    // 1. Always prompt the user for confirmation BEFORE executing anything!
+    const useVarial = this.walletKind === 'varial' && Boolean(this.ownerAddress);
+    const feeStr = this.contractId ? '~0.001–0.01 XLM (Soroban)' : '0.00001 XLM (100 stroops)';
+    const approved = await this.onConfirmPrompt({
+      title: opts.title,
+      operation: opts.operation,
+      details: opts.details,
+      network: this.rpcConnected ? 'Stellar Testnet (LIVE)' : 'Local Simulator (Offline)',
+      estimatedFee: feeStr,
+      signer: this.ownerAddress || 'Local Testnet Key (Unconnected)',
+      walletKind: this.walletKind,
+    });
+
+    if (!approved) {
+      const rec: TxRecord = {
+        id: this.txSeq++,
+        action: `${opts.operation} (cancelled)`,
+        ledger: this.latestLedger,
+        hash: '',
+        status: 'rejected',
+        url: '',
+      };
+      this.pushTx(rec);
+      return { ok: false, rejected: true, error: 'Transaction rejected in wallet' };
     }
 
-    if (this.anchorOnChain && this.rpcConnected && this.sessionKeypair) {
-      this.enqueue(() =>
-        this.anchorActionTx(
-          `sc_up_${planetId}`,
-          `k${kind}@L${this.latestLedger}`,
-          `SC:UP:P${planetId}:K${kind}`,
-          label,
-        ),
-      );
+    // If offline or no funded wallet yet, approval still executes cleanly in local mode
+    if (!this.rpcConnected || this.walletKind === 'none') {
+      const rec: TxRecord = {
+        id: this.txSeq++,
+        action: `${opts.title} (local signed)`,
+        ledger: this.latestLedger,
+        hash: '',
+        status: 'confirmed',
+        url: '',
+      };
+      this.pushTx(rec);
+      return { ok: true, ledger: this.latestLedger };
     }
-  }
 
-  /** Register commander on Soroban contract if configured. */
-  submitJoinGalaxy(faction: FactionId, homePlanet: number): void {
-    const label = `Join Faction #${faction} at P${homePlanet}`;
-    if (this.contractId && this.rpcConnected && this.canSign()) {
-      const actor = this.activeSignerAddress();
-      const owner = this.ownerAddress || actor;
-      this.enqueue(() =>
-        this.invokeContract(
-          'join_galaxy',
-          [
-            new Address(actor).toScVal(),
-            new Address(owner).toScVal(),
-            nativeToScVal(faction, { type: 'u32' }),
-            nativeToScVal(homePlanet, { type: 'u32' }),
-          ],
-          label,
-          actor,
-          this.walletKind === 'varial' && actor === this.ownerAddress,
-        ).then(() => {}),
-      );
-    }
-  }
-
-  private canSign(): boolean {
-    return Boolean(this.sessionKeypair || (this.walletKind === 'varial' && this.ownerAddress));
-  }
-
-  private activeSignerAddress(): string {
-    if (
-      this.walletKind === 'varial' &&
-      this.sessionKeypair &&
-      this.delegatedUntil > this.latestLedger
-    ) {
-      return this.sessionKeypair.publicKey();
-    }
-    if (this.walletKind === 'varial' && this.ownerAddress) return this.ownerAddress;
-    return this.sessionKeypair?.publicKey() || '';
-  }
-
-  private enqueue(fn: () => Promise<void>): void {
-    this.txQueue = this.txQueue.then(fn).catch(() => {});
-  }
-
-  private pushTx(rec: TxRecord): void {
-    this.txLog.unshift(rec);
-    if (this.txLog.length > 24) this.txLog.length = 24;
-    this.onTxUpdate(rec);
-  }
-
-  private async invokeContract(
-    method: string,
-    args: any[],
-    label: string,
-    signerAddr: string,
-    useVarial: boolean,
-  ): Promise<TxRecord | null> {
     const rec: TxRecord = {
       id: this.txSeq++,
-      action: label,
+      action: opts.title,
       ledger: this.latestLedger,
       hash: '',
       status: 'pending',
@@ -523,117 +528,119 @@ export class StellarBridge {
     this.pushTx(rec);
 
     try {
-      const account = await this.rpcServer.getAccount(signerAddr);
-      const contract = new Contract(this.contractId);
-      const built = new TransactionBuilder(account, {
-        fee: '10000',
-        networkPassphrase: this.passphrase,
-      })
-        .addOperation(contract.call(method, ...args))
-        .setTimeout(30)
-        .build();
-
-      const simRes = await this.rpcServer.simulateTransaction(built);
-      if (!rpc.Api.isSimulationSuccess(simRes)) {
-        throw new Error((simRes as any).error || 'Soroban simulation failed');
-      }
-
-      const assembled = rpc.assembleTransaction(built, simRes).build();
-      let signedTx = assembled;
-
-      if (useVarial) {
-        const res = await varialSignTransaction(assembled.toXDR(), {
+      // 2A. Soroban Smart Contract Invocation
+      if (this.contractId && opts.contractArgs.length >= 0) {
+        const account = await this.rpcServer.getAccount(this.ownerAddress);
+        const contract = new Contract(this.contractId);
+        const built = new TransactionBuilder(account, {
+          fee: '10000',
           networkPassphrase: this.passphrase,
-          address: signerAddr,
-        });
-        if (res.error || !res.signedTxXdr) {
-          throw new Error(res.error?.message || 'Signature cancelled');
+        })
+          .addOperation(contract.call(opts.operation, ...opts.contractArgs))
+          .setTimeout(30)
+          .build();
+
+        const simRes = await this.rpcServer.simulateTransaction(built);
+        if (!rpc.Api.isSimulationSuccess(simRes)) {
+          throw new Error((simRes as any).error || 'Soroban simulation failed');
         }
-        signedTx = TransactionBuilder.fromXDR(res.signedTxXdr, this.passphrase) as any;
-      } else if (this.sessionKeypair) {
-        assembled.sign(this.sessionKeypair);
-      } else {
-        throw new Error('No signing key available');
+        const assembled = rpc.assembleTransaction(built, simRes).build();
+
+        let signedTx = assembled;
+        if (useVarial) {
+          const res = await varialSignTransaction(assembled.toXDR(), {
+            networkPassphrase: this.passphrase,
+            address: this.ownerAddress,
+          });
+          if (res.error || !res.signedTxXdr) {
+            rec.status = 'rejected';
+            this.onTxUpdate(rec);
+            return { ok: false, rejected: true, error: res.error?.message || 'Cancelled in Varial wallet' };
+          }
+          signedTx = TransactionBuilder.fromXDR(res.signedTxXdr, this.passphrase) as any;
+        } else if (this.sessionKeypair) {
+          assembled.sign(this.sessionKeypair);
+        }
+
+        const sent = await this.rpcServer.sendTransaction(signedTx);
+        rec.hash = sent.hash;
+        rec.url = explorerTxUrl(sent.hash);
+        this.onTxUpdate(rec);
+
+        if (sent.status === 'ERROR') throw new Error('Rejected by Soroban RPC');
+
+        for (let i = 0; i < 16; i++) {
+          await new Promise((r) => setTimeout(r, 1100));
+          const check = await this.rpcServer.getTransaction(sent.hash);
+          if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+            rec.status = 'confirmed';
+            rec.ledger = check.ledger || this.latestLedger;
+            this.onTxUpdate(rec);
+            void this.refreshBalance(this.ownerAddress);
+            void this.fetchContractGalaxy();
+            return { ok: true, txHash: sent.hash, ledger: rec.ledger };
+          }
+          if (check.status === rpc.Api.GetTransactionStatus.FAILED) {
+            throw new Error('Transaction failed on ledger');
+          }
+        }
+        rec.status = 'confirmed';
+        this.onTxUpdate(rec);
+        return { ok: true, txHash: sent.hash, ledger: this.latestLedger };
       }
 
-      const sent = await this.rpcServer.sendTransaction(signedTx);
-      rec.hash = sent.hash;
-      rec.url = explorerTxUrl(sent.hash);
-      this.onTxUpdate(rec);
-
-      if (sent.status === 'ERROR') {
-        throw new Error('Transaction rejected by Soroban RPC');
-      }
-
-      // Poll briefly for confirmation
-      for (let i = 0; i < 12; i++) {
-        await new Promise((r) => setTimeout(r, 1200));
-        const res = await this.rpcServer.getTransaction(sent.hash);
-        if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-          rec.status = 'confirmed';
-          rec.ledger = res.ledger || this.latestLedger;
-          this.onTxUpdate(rec);
-          void this.refreshBalance(signerAddr);
-          return rec;
-        }
-        if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
-          throw new Error('Transaction failed on ledger');
-        }
-      }
-      rec.status = 'confirmed';
-      this.onTxUpdate(rec);
-      return rec;
-    } catch (e: any) {
-      rec.status = 'failed';
-      rec.error = e?.message || 'Contract call failed';
-      this.onTxUpdate(rec);
-      return rec;
-    }
-  }
-
-  /** Submits a lightweight real Stellar Testnet ManageData + Memo tx so actions have verifiable tx hashes. */
-  private async anchorActionTx(
-    key: string,
-    val: string,
-    memoText: string,
-    label: string,
-  ): Promise<void> {
-    if (!this.sessionKeypair) return;
-    const rec: TxRecord = {
-      id: this.txSeq++,
-      action: label,
-      ledger: this.latestLedger,
-      hash: '',
-      status: 'pending',
-      url: '',
-    };
-    this.pushTx(rec);
-
-    try {
-      const pub = this.sessionKeypair.publicKey();
-      const account = await this.horizon.loadAccount(pub);
+      // 2B. Real Stellar Testnet Proof Transaction (ManageData + Memo) when no Contract ID is set yet
+      const account = await this.horizon.loadAccount(this.ownerAddress);
       const tx = new TransactionBuilder(account, {
         fee: BASE_FEE,
         networkPassphrase: this.passphrase,
       })
-        .addOperation(Operation.manageData({ name: key.slice(0, 64), value: val.slice(0, 64) }))
-        .addMemo(Memo.text(memoText.slice(0, 28)))
+        .addOperation(
+          Operation.manageData({
+            name: opts.dataKey.slice(0, 64),
+            value: opts.dataVal.slice(0, 64),
+          }),
+        )
+        .addMemo(Memo.text(opts.memo.slice(0, 28)))
         .setTimeout(30)
         .build();
 
-      tx.sign(this.sessionKeypair);
-      const submitted = await this.horizon.submitTransaction(tx);
+      let signedTx: any = tx;
+      if (useVarial) {
+        const res = await varialSignTransaction(tx.toXDR(), {
+          networkPassphrase: this.passphrase,
+          address: this.ownerAddress,
+        });
+        if (res.error || !res.signedTxXdr) {
+          rec.status = 'rejected';
+          this.onTxUpdate(rec);
+          return { ok: false, rejected: true, error: res.error?.message || 'Cancelled in Varial wallet' };
+        }
+        signedTx = TransactionBuilder.fromXDR(res.signedTxXdr, this.passphrase);
+      } else if (this.sessionKeypair) {
+        tx.sign(this.sessionKeypair);
+      }
+
+      const submitted = await this.horizon.submitTransaction(signedTx);
       rec.hash = submitted.hash;
       rec.ledger = submitted.ledger || this.latestLedger;
       rec.url = explorerTxUrl(submitted.hash);
       rec.status = 'confirmed';
       this.onTxUpdate(rec);
-      void this.refreshBalance(pub);
+      void this.refreshBalance(this.ownerAddress);
+      return { ok: true, txHash: submitted.hash, ledger: rec.ledger };
     } catch (e: any) {
       rec.status = 'failed';
-      rec.error = e?.message || 'Testnet anchor failed';
+      rec.error = e?.message || 'Transaction failed';
       this.onTxUpdate(rec);
+      return { ok: false, error: rec.error };
     }
+  }
+
+  private pushTx(rec: TxRecord): void {
+    this.txLog.unshift(rec);
+    if (this.txLog.length > 30) this.txLog.length = 30;
+    this.onTxUpdate(rec);
   }
 
   private emitStatus(): void {

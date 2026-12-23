@@ -3,10 +3,12 @@
 export type BiomeId = 0 | 1 | 2 | 3 | 4;
 export type FactionId = 0 | 1 | 2 | 3 | 4; // 0 = Neutral Frontier, 1..4 = Empires
 export type UpgradeKind = 0 | 1 | 2 | 3 | 4 | 5;
+export type FleetMission = 0 | 1; // 0 = Conquer / Reinforce, 1 = Explore / Scout
 
 export interface BiomeDef {
   id: BiomeId;
   name: string;
+  short: string;
   tag: string;
   alloy: number;
   crystal: number;
@@ -21,6 +23,9 @@ export interface BiomeDef {
     water: number;
     atmo: number;
     gem: number;
+    skyTop: number;
+    skyHorizon: number;
+    ground: number;
     css: string;
   };
 }
@@ -29,6 +34,7 @@ export const BIOMES: BiomeDef[] = [
   {
     id: 0,
     name: 'Terran Garden',
+    short: 'Terran',
     tag: 'Balanced Colony',
     alloy: 6,
     crystal: 5,
@@ -36,19 +42,23 @@ export const BIOMES: BiomeDef[] = [
     shipsPer2L: 2,
     defenseBonus: 0,
     palette: {
-      low: 0x4d9a5a,
-      mid: 0x7bc255,
+      low: 0x3b8f50,
+      mid: 0x6ec458,
       high: 0xc2d684,
-      peak: 0xf1f5f9,
-      water: 0x1d82b8,
-      atmo: 0x64d2ff,
+      peak: 0xf4f7fb,
+      water: 0x187bb5,
+      atmo: 0x5ccdff,
       gem: 0x7df0ff,
+      skyTop: 0x1b5fa8,
+      skyHorizon: 0x9ce2f8,
+      ground: 0x4f9448,
       css: '#6ee7b7',
     },
   },
   {
     id: 1,
     name: 'Forge World',
+    short: 'Forge',
     tag: 'Heavy Alloy & Fleet Output',
     alloy: 10,
     crystal: 3,
@@ -56,19 +66,23 @@ export const BIOMES: BiomeDef[] = [
     shipsPer2L: 3,
     defenseBonus: 0,
     palette: {
-      low: 0x7a2b1e,
+      low: 0x6e2418,
       mid: 0xb84e2d,
       high: 0xe68a45,
       peak: 0xffd27d,
-      water: 0xff541f,
+      water: 0xff4c1a,
       atmo: 0xff8a4c,
       gem: 0xffb74d,
+      skyTop: 0x38110c,
+      skyHorizon: 0xd95f2b,
+      ground: 0x593126,
       css: '#fb923c',
     },
   },
   {
     id: 2,
     name: 'Aether Crystal',
+    short: 'Crystal',
     tag: 'Rich Energy Crystals',
     alloy: 4,
     crystal: 10,
@@ -76,53 +90,64 @@ export const BIOMES: BiomeDef[] = [
     shipsPer2L: 1,
     defenseBonus: 0,
     palette: {
-      low: 0x4c358f,
+      low: 0x432b85,
       mid: 0x7956c7,
       high: 0xb896f7,
       peak: 0xf3e8ff,
-      water: 0x2c4fb8,
+      water: 0x2648b0,
       atmo: 0xc084fc,
       gem: 0x67e8f9,
+      skyTop: 0x1e0e47,
+      skyHorizon: 0x8f66e0,
+      ground: 0x463473,
       css: '#c084fc',
     },
   },
   {
     id: 3,
     name: 'Cryo Bastion',
-    tag: '+15% Natural Armor & Flux',
+    short: 'Cryo',
+    tag: '+15% Armor & Flux',
     alloy: 5,
     crystal: 7,
     flux: 3,
     shipsPer2L: 2,
     defenseBonus: 15,
     palette: {
-      low: 0x5c8ead,
+      low: 0x5283a3,
       mid: 0x97c5de,
       high: 0xd9eff7,
       peak: 0xffffff,
-      water: 0x1e568f,
+      water: 0x184f87,
       atmo: 0x7dd3fc,
       gem: 0xf472b6,
+      skyTop: 0x102d4f,
+      skyHorizon: 0xbce6fc,
+      ground: 0xaad0e3,
       css: '#7dd3fc',
     },
   },
   {
     id: 4,
     name: 'Pulsar Relic',
+    short: 'Relic',
     tag: 'Precursor Core · Victory Node',
-    alloy: 12,
-    crystal: 12,
-    flux: 6,
+    alloy: 14,
+    crystal: 14,
+    flux: 7,
     shipsPer2L: 4,
     defenseBonus: 10,
     palette: {
-      low: 0x29524a,
+      low: 0x1f4f47,
       mid: 0x3ea38b,
       high: 0xe6c465,
       peak: 0xfff6cc,
       water: 0x14b8a6,
       atmo: 0xffd166,
       gem: 0xffe066,
+      skyTop: 0x1c1438,
+      skyHorizon: 0xe8b84f,
+      ground: 0x326e62,
       css: '#ffd166',
     },
   },
@@ -150,16 +175,16 @@ export interface ActionDef {
   key: string;
   name: string;
   desc: string;
-  maxLvl: number; // 0 = repeatable action
+  maxLvl: number;
 }
 
 export const ACTIONS: ActionDef[] = [
   { kind: 0, key: '1', name: 'Extractor', desc: '+45% Alloy & Crystal, +25% Flux/ledger', maxLvl: 3 },
-  { kind: 1, key: '2', name: 'Shipyard', desc: '+1 Ship/ledger & +45 Garrison cap', maxLvl: 3 },
+  { kind: 1, key: '2', name: 'Shipyard', desc: '+1 Ship/ledger & +50 Garrison cap', maxLvl: 3 },
   { kind: 2, key: '3', name: 'Aegis Shield', desc: '+28% Defense & Orbital Laser battery', maxLvl: 3 },
   { kind: 3, key: '4', name: 'Warp Gate', desc: '-35% Fleet travel ledgers from here', maxLvl: 1 },
   { kind: 4, key: '5', name: 'Fleet Surge', desc: 'Commission +12 Ships immediately', maxLvl: 0 },
-  { kind: 5, key: '6', name: 'Astral Overdrive', desc: 'Spend Flux for +20 Elite Ships', maxLvl: 0 },
+  { kind: 5, key: '6', name: 'Overdrive', desc: 'Spend Flux for +20 Elite Ships', maxLvl: 0 },
 ];
 
 export function upgradeCost(
@@ -183,12 +208,12 @@ export function upgradeCost(
   }
 }
 
-export const DEFAULT_LEDGER_SECONDS = 4.0; // Stellar ~4s ledger cadence
-export const RELIC_HOLD_LEDGERS = 12; // Hold all 3 central Pulsar Relics for 12 ledgers to win
-export const SUPREMACY_RATIO = 0.67; // Control >= 12 of 18 planets to win by supremacy
+export const DEFAULT_LEDGER_SECONDS = 4.2;
+export const RELIC_HOLD_LEDGERS = 12;
+export const SUPREMACY_RATIO = 0.55; // Control >= 27 of 48 worlds in the spiral galaxy
 
 export const DIFFICULTIES = [
-  { id: 0, name: 'Cadet', aiInterval: 3, aggression: 0.72, startBonus: 0 },
-  { id: 1, name: 'Commander', aiInterval: 2, aggression: 1.0, startBonus: 4 },
-  { id: 2, name: 'Admiral', aiInterval: 1, aggression: 1.25, startBonus: 10 },
+  { id: 0, name: 'Cadet', aiInterval: 4, aggression: 0.72, startBonus: 0 },
+  { id: 1, name: 'Commander', aiInterval: 3, aggression: 1.0, startBonus: 4 },
+  { id: 2, name: 'Admiral', aiInterval: 2, aggression: 1.25, startBonus: 10 },
 ] as const;
