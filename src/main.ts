@@ -95,6 +95,11 @@ async function syncEnrolledCommander(): Promise<void> {
   }
 }
 
+function isCloudKeeperArmed(): boolean {
+  const cloudAddr = stellar.cloudKeeperAddress;
+  return Boolean(doctrine.active && cloudAddr && doctrine.delegateAgent === cloudAddr);
+}
+
 async function syncOnChainDoctrine(): Promise<void> {
   if (gameKind !== 'persistent' || !stellar.status.contractId || !stellar.status.ownerAddress) return;
   const onChain = await stellar.fetchAdmiralDoctrine(stellar.status.ownerAddress);
@@ -109,6 +114,9 @@ async function syncOnChainDoctrine(): Promise<void> {
   doctrine.shipsDispatched = onChain.shipsDispatched;
   doctrine.delegateAgent = onChain.delegateAgent;
   doctrine.expiresLedger = onChain.expiresLedger;
+  if (isCloudKeeperArmed() && !doctrine.lastAction.includes('Cloud 24/7 AI Admiral ARMED')) {
+    doctrine.lastAction = 'Cloud 24/7 AI Admiral ARMED — runs even when you close this tab!';
+  }
   $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
   $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
   updateAdmiralHud();
@@ -157,12 +165,18 @@ function updateAdmiralHud(): void {
   }
   box.hidden = false;
   box.classList.toggle('armed', doctrine.active);
+  const cloudArmed = isCloudKeeperArmed();
   $('#admiral-state').textContent = doctrine.active
-    ? `AI ADMIRAL · ARMED (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})`
+    ? cloudArmed
+      ? `AI ADMIRAL · CLOUD 24/7 (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})`
+      : `AI ADMIRAL · ARMED (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})`
     : 'AI ADMIRAL · STANDBY';
   $('#admiral-budget').textContent =
     `${doctrine.alloySpent}/${doctrine.maxAlloySpend}A · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL`;
-  $('#admiral-act').textContent = doctrine.lastAction;
+  $('#admiral-act').textContent =
+    cloudArmed && !doctrine.lastAction.includes('Cloud 24/7 AI Admiral ARMED')
+      ? 'Cloud 24/7 AI Admiral ARMED — runs even when you close this tab!'
+      : doctrine.lastAction;
 }
 
 function runAdmiralKeeperTick(): void {
@@ -492,6 +506,21 @@ function runPersistentAdmiralTick(): void {
         false,
         'expired',
       );
+    }
+    return;
+  }
+
+  const cloudAddr = stellar.cloudKeeperAddress;
+  if (cloudAddr && doctrine.delegateAgent === cloudAddr) {
+    const cloudKey = `cloud-247:${cloudAddr}`;
+    if (doctrine.lastIdleKey !== cloudKey) {
+      recordAdmiralActivity(
+        'Cloud 24/7 AI Admiral ARMED — runs even when you close this tab!',
+        false,
+        cloudKey,
+      );
+    } else {
+      updateAdmiralHud();
     }
     return;
   }
@@ -2079,43 +2108,66 @@ function showAdmiralModal(back: () => void): void {
     void syncOnChainDoctrine();
   }
   let agentSecretCache = '';
-  const initialBrowserAgent = stellar.delegatedAgentAddress;
+  const cloudAddr = stellar.cloudKeeperAddress;
+  let browserAgentPub = stellar.delegatedAgentAddress;
+  let fundingSuffix = browserAgentPub ? '' : ' · funding…';
+
+  type ExecMode = 'cloud' | 'browser' | 'cli';
+  const isCustomCliDelegate =
+    gameKind === 'persistent' &&
+    Boolean(doctrine.delegateAgent) &&
+    doctrine.delegateAgent !== cloudAddr &&
+    (!browserAgentPub || doctrine.delegateAgent !== browserAgentPub) &&
+    doctrine.delegateAgent !== stellar.status.ownerAddress;
+
+  // Default to Cloud 24/7 if VITE_KEEPER_PUBLIC_KEY is configured, otherwise Browser Tab
+  // (while preserving an already-armed mode on-chain when reopening the modal).
+  let execMode: ExecMode = cloudAddr ? 'cloud' : 'browser';
+  if (gameKind === 'persistent' && doctrine.active && doctrine.delegateAgent) {
+    if (cloudAddr && doctrine.delegateAgent === cloudAddr) {
+      execMode = 'cloud';
+    } else if (browserAgentPub && doctrine.delegateAgent === browserAgentPub) {
+      execMode = 'browser';
+    } else if (isCustomCliDelegate) {
+      execMode = 'cli';
+    }
+  }
+
   const card = el('div', 'card');
   const introP = el(
     'p',
     '',
     gameKind === 'persistent'
-      ? `Sign once to authorize your dedicated Delegated Agent wallet (${initialBrowserAgent ? shortAddr(initialBrowserAgent) : 'initializing…'}). It automatically signs & submits real Stellar Testnet transactions within your caps—no popups, no terminal required!`
+      ? cloudAddr
+        ? 'Sign once to arm your On-Chain AI Admiral Doctrine. Choose Cloud 24/7 (runs offline even after closing this tab), Browser Tab, or External CLI — Soroban enforces every posture and spending cap on-chain!'
+        : `Sign once to authorize your dedicated Delegated Agent wallet (${browserAgentPub ? shortAddr(browserAgentPub) : 'initializing…'}). It automatically signs & submits real Stellar Testnet transactions within your caps—no popups, no terminal required!`
       : 'In Practice Mode, the local autopilot runs in-browser against AI bots using your selected posture and spending caps.',
   );
   card.append(el('h2', '', 'On-Chain AI Admiral Doctrine'), introP);
 
-  const isExternalDelegate =
-    gameKind === 'persistent' &&
-    Boolean(doctrine.delegateAgent) &&
-    Boolean(initialBrowserAgent) &&
-    doctrine.delegateAgent !== initialBrowserAgent;
-
   const stat = el('div', 'status-box');
-  const renderStat = (agentPub: string, fundingNote = '') => {
-    const ext =
-      gameKind === 'persistent' &&
-      Boolean(doctrine.delegateAgent) &&
-      Boolean(agentPub) &&
-      doctrine.delegateAgent !== agentPub;
-    const execDesc =
-      gameKind !== 'persistent'
-        ? 'Local Practice Autopilot (in-browser)'
-        : ext
-          ? `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`
-          : `Browser Delegated Agent (${agentPub ? shortAddr(agentPub) : 'preparing…'})${fundingNote}`;
+  const renderStat = () => {
+    let execDesc = 'Local Practice Autopilot (in-browser)';
+    if (gameKind === 'persistent') {
+      if (doctrine.active && cloudAddr && doctrine.delegateAgent === cloudAddr) {
+        execDesc = `Cloud 24/7 Keeper (${shortAddr(cloudAddr)}) · Offline Autopilot`;
+      } else if (doctrine.active && doctrine.delegateAgent && browserAgentPub && doctrine.delegateAgent !== browserAgentPub) {
+        execDesc = `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
+      } else if (execMode === 'cloud' && cloudAddr) {
+        execDesc = `Cloud 24/7 Keeper (${shortAddr(cloudAddr)})`;
+      } else if (execMode === 'cli' && doctrine.delegateAgent && doctrine.delegateAgent !== browserAgentPub) {
+        execDesc = `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
+      } else {
+        execDesc = `Browser Delegated Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'})${fundingSuffix}`;
+      }
+    }
     stat.innerHTML =
       `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
       `<b>Execution:</b> ${execDesc}<br>` +
       `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
       `<b>Current Activity:</b> ${doctrine.lastAction}`;
   };
-  renderStat(initialBrowserAgent, initialBrowserAgent ? '' : ' · funding…');
+  renderStat();
 
   const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
   const pLabel = el('span', 'field-label', 'Tactical Posture');
@@ -2158,15 +2210,25 @@ function showAdmiralModal(back: () => void): void {
   astralIn.placeholder = 'Max $ASTRAL';
   capRow.append(alloyIn, astralIn);
 
-  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet (auto-filled Browser Agent · paste custom G... for external CLI)');
+  const execLabel = el('span', 'field-label', 'Execution Mode');
+  const execSeg = el('div', 'seg');
+  const execModes: Array<{ id: ExecMode; label: string }> = [
+    { id: 'cloud', label: 'Cloud 24/7 (Offline)' },
+    { id: 'browser', label: 'Browser Tab' },
+    { id: 'cli', label: 'External CLI' },
+  ];
+  const execNote = el('div', 'wp-sub');
+  execNote.style.marginTop = '-4px';
+  execNote.style.marginBottom = '6px';
+
+  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet');
   const agRow = el('div', 'row');
   const agIn = el('input') as HTMLInputElement;
-  agIn.placeholder = 'Preparing dedicated Browser Delegated Agent (G…)';
-  // Default cleanly to Browser Delegated Agent key unless an explicit custom external agent is currently armed
-  agIn.value = isExternalDelegate ? doctrine.delegateAgent : initialBrowserAgent;
+  let customCliCache = isCustomCliDelegate ? doctrine.delegateAgent : '';
+
   const copyCliBtn = el('button', 'btn small', 'Copy 24/7 Headless CLI Command') as HTMLButtonElement;
   copyCliBtn.type = 'button';
-  copyCliBtn.title = 'Optional: run the same delegated agent 24/7 in a terminal after closing this tab';
+  copyCliBtn.title = 'Optional: run the delegated agent 24/7 in a terminal via pnpm agent -- --watch';
   copyCliBtn.onclick = async () => {
     const key = await stellar.ensureDelegatedAgentKey();
     agentSecretCache = key.secret;
@@ -2179,29 +2241,96 @@ function showAdmiralModal(back: () => void): void {
       toast('Clipboard unavailable — check browser permissions.', 3);
     }
   };
+  agIn.oninput = () => {
+    if (execMode === 'cli') {
+      customCliCache = agIn.value.trim();
+    }
+  };
   agRow.append(agIn, copyCliBtn);
+
+  const syncExecModeUi = () => {
+    [...execSeg.children].forEach((c, idx) => c.classList.toggle('on', execModes[idx].id === execMode));
+    if (execMode === 'cloud') {
+      agIn.readOnly = true;
+      agIn.value = cloudAddr;
+      agIn.placeholder = cloudAddr
+        ? `${cloudAddr} (Vercel Cloud 24/7 Keeper)`
+        : 'Set VITE_KEEPER_PUBLIC_KEY + KEEPER_SECRET on Vercel';
+      copyCliBtn.hidden = true;
+      execNote.textContent = cloudAddr
+        ? `Vercel Cloud Keeper (${shortAddr(cloudAddr)}) — runs 24/7 on-chain even when you close this tab!`
+        : 'Set VITE_KEEPER_PUBLIC_KEY + KEEPER_SECRET in Vercel env vars to enable Cloud 24/7 (or choose Browser Tab).';
+    } else if (execMode === 'browser') {
+      agIn.readOnly = true;
+      agIn.value = browserAgentPub;
+      agIn.placeholder = browserAgentPub
+        ? `${browserAgentPub} (Browser Delegated Agent)`
+        : 'Preparing dedicated Browser Delegated Agent (G…)';
+      copyCliBtn.hidden = false;
+      execNote.textContent = `Browser Delegated Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'}) — executes automatically while this tab is open.`;
+    } else {
+      agIn.readOnly = false;
+      agIn.value = customCliCache || browserAgentPub;
+      agIn.placeholder = 'Paste custom G… agent public key for pnpm agent -- --watch';
+      copyCliBtn.hidden = false;
+      execNote.textContent = 'Authorize any custom G… agent key (or click Copy CLI Command) to run `pnpm agent -- --watch`.';
+    }
+    renderStat();
+  };
+
+  execModes.forEach((m) => {
+    const b = el('button', m.id === execMode ? 'on' : '', m.label) as HTMLButtonElement;
+    b.type = 'button';
+    b.onclick = () => {
+      if (execMode === 'cli') customCliCache = agIn.value.trim();
+      execMode = m.id;
+      syncExecModeUi();
+    };
+    execSeg.append(b);
+  });
+  syncExecModeUi();
 
   // Automatically initialize & Friendbot-fund the dedicated Browser Delegated Agent key
   void stellar.ensureDelegatedAgentKey().then((key) => {
     agentSecretCache = key.secret;
-    if (!agIn.value.trim() || agIn.value.trim() === stellar.status.ownerAddress) {
-      agIn.value = key.publicKey;
+    browserAgentPub = key.publicKey;
+    fundingSuffix = key.funded ? ' · Funded on Testnet' : ' · Ready';
+    if (doctrine.active && doctrine.delegateAgent === key.publicKey && execMode === 'cli' && customCliCache === key.publicKey) {
+      customCliCache = '';
+      execMode = 'browser';
     }
-    agIn.placeholder = `${key.publicKey} (Browser Delegated Agent)`;
-    if (gameKind === 'persistent') {
+    if (gameKind === 'persistent' && !cloudAddr) {
       introP.textContent = `Sign once to authorize your dedicated Delegated Agent wallet (${shortAddr(key.publicKey)}). It automatically signs & submits real Stellar Testnet transactions within your caps—no popups, no terminal required!`;
     }
-    renderStat(key.publicKey, key.funded ? ' · Funded on Testnet' : ' · Ready');
+    syncExecModeUi();
   });
 
   const save = async (activate: boolean) => {
     const maxA = Math.max(0, Number(alloyIn.value) || 0);
     const maxS = Math.max(0, Number(astralIn.value) || 0);
-    let targetAgent = agIn.value.trim();
+    let targetAgent = '';
+    if (execMode === 'cloud') {
+      if (activate && gameKind === 'persistent' && !cloudAddr) {
+        toast('Cloud 24/7 Keeper not configured — set VITE_KEEPER_PUBLIC_KEY + KEEPER_SECRET on Vercel, or select Browser Tab.', 3.8);
+        return;
+      }
+      targetAgent = cloudAddr || doctrine.delegateAgent || browserAgentPub;
+    } else if (execMode === 'browser') {
+      if (!browserAgentPub) {
+        const key = await stellar.ensureDelegatedAgentKey();
+        browserAgentPub = key.publicKey;
+      }
+      targetAgent = browserAgentPub;
+    } else {
+      targetAgent = agIn.value.trim();
+      if (activate && gameKind === 'persistent' && (!targetAgent.startsWith('G') || targetAgent.length < 50)) {
+        toast('Paste a valid Stellar G… public key for External CLI mode.', 3.4);
+        return;
+      }
+    }
     if (!targetAgent) {
       const key = await stellar.ensureDelegatedAgentKey();
       targetAgent = key.publicKey;
-      agIn.value = targetAgent;
     }
     const res = await stellar.confirmAndSetDoctrine({
       delegateAgent: targetAgent,
@@ -2229,13 +2358,26 @@ function showAdmiralModal(back: () => void): void {
     lastAdmiralTxLedger = 0;
     $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
     $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
+    const armedWithCloud = Boolean(activate && cloudAddr && targetAgent === cloudAddr);
     recordAdmiralActivity(
       activate
-        ? `Armed (${POSTURE_NAMES[draftPosture]} · ${draftRatio}% scramble · ${maxA}A / ${maxS} $ASTRAL cap)`
+        ? armedWithCloud
+          ? 'Cloud 24/7 AI Admiral ARMED — runs even when you close this tab!'
+          : `Armed (${POSTURE_NAMES[draftPosture]} · ${draftRatio}% scramble · ${maxA}A / ${maxS} $ASTRAL cap)`
         : 'Disarmed — returned to manual command.',
       true,
     );
-    toast(activate ? 'On-Chain AI Admiral Doctrine ARMED!' : 'AI Admiral set to Standby.', 3);
+    if (armedWithCloud) {
+      void triggerCloudKeeperPing();
+    }
+    toast(
+      activate
+        ? armedWithCloud
+          ? 'Cloud 24/7 AI Admiral ARMED!'
+          : 'On-Chain AI Admiral Doctrine ARMED!'
+        : 'AI Admiral set to Standby.',
+      3,
+    );
     back();
   };
 
@@ -2258,7 +2400,7 @@ function showAdmiralModal(back: () => void): void {
   backBtn.onclick = back;
   btns.append(armBtn, offBtn, backBtn);
 
-  card.append(stat, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, logLabel, logList, btns);
+  card.append(stat, execLabel, execSeg, execNote, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, logLabel, logList, btns);
   openMenu(true, card);
 }
 
@@ -2949,6 +3091,42 @@ function frame(now: number): void {
 
   view.update(sim, dt, mode === 'spectate' ? 'play' : mode, selected, hovered);
   if (mode === 'play' || mode === 'spectate') updateHudFrame();
+}
+
+// Gentle background Cloud 24/7 AI Admiral Keeper ping (every 45s in Persistent or Spectator mode)
+let cloudPingBusy = false;
+async function triggerCloudKeeperPing(): Promise<void> {
+  if (cloudPingBusy || stellar.practiceLocalOnly || !stellar.cloudKeeperAddress) return;
+  if (mode !== 'spectate' && !(mode === 'play' && gameKind === 'persistent')) return;
+  cloudPingBusy = true;
+  try {
+    const res = await stellar.pingCloudKeeper();
+    if (res?.ok && Array.isArray(res.executed) && res.executed.length > 0) {
+      for (const item of res.executed) {
+        if (mode === 'play' && item.owner === myAddr()) {
+          pushFeed(`Cloud AI: ${item.action}`, item.url);
+          recordAdmiralActivity(
+            `Cloud 24/7 AI Admiral ARMED — runs even when you close this tab! (${item.action})`,
+            true,
+          );
+        } else {
+          pushFeed(`Cloud AI [${shortAddr(item.owner)}]: ${item.action}`, item.url);
+        }
+      }
+      if (stellar.status.contractId) {
+        void stellar.fetchContractGalaxy();
+        if (mode === 'play') void syncOnChainDoctrine();
+      }
+    }
+  } finally {
+    cloudPingBusy = false;
+  }
+}
+
+if (stellar.cloudKeeperAddress) {
+  setInterval(() => {
+    void triggerCloudKeeperPing();
+  }, 45_000);
 }
 
 (window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };

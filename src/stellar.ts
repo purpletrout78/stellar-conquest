@@ -77,6 +77,8 @@ const DEFAULT_CONTRACT =
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
+const DEFAULT_CLOUD_KEEPER =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_KEEPER_PUBLIC_KEY) || '';
 
 const STORAGE_SECRET = 'sc.testnet.session.secret';
 const STORAGE_AGENT_SECRET = 'sc.testnet.agent.secret';
@@ -223,6 +225,35 @@ export class StellarBridge {
 
   get delegatedAgentAddress(): string {
     return this.agentKeypair ? this.agentKeypair.publicKey() : '';
+  }
+
+  get cloudKeeperAddress(): string {
+    const addr = String(DEFAULT_CLOUD_KEEPER || '').trim();
+    return addr && StrKey.isValidEd25519PublicKey(addr) ? addr : '';
+  }
+
+  async pingCloudKeeper(): Promise<{
+    ok: boolean;
+    keeper?: string;
+    ledger?: number;
+    evaluated?: number;
+    executed?: Array<{ owner: string; action: string; txHash: string; url: string }>;
+  } | null> {
+    if (this.practiceLocalOnly) return null;
+    try {
+      const resp = await fetch('/api/admiral-keeper', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok) return null;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return null;
+      const data = await resp.json();
+      if (!data || typeof data !== 'object') return null;
+      return data;
+    } catch {
+      return null;
+    }
   }
 
   async ensureDelegatedAgentKey(): Promise<{ publicKey: string; secret: string; funded: boolean }> {

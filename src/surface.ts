@@ -999,7 +999,36 @@ export class PlanetSurfaceScene {
     const sysPos = new T.Vector3();
     const otherPos = new T.Vector3();
 
-    // 1. Real Barred-Spiral Galaxy Starfield (2,600 stars sampled from the actual galaxy layout)
+    // 0. Precompute the 4 Black Holes' sky directions & angular Einstein radii for real gravitational starlight lensing!
+    const bhSkyDirs: T.Vector3[] = [];
+    const bhSkyRads: number[] = [];
+    const bhSkyInfos: { bh: (typeof sim.blackHoles)[number]; dir: T.Vector3; angR: number }[] = [];
+    const bhPosTmp = { x: 0, y: 0, z: 0 };
+    for (const bh of sim.blackHoles) {
+      getBlackHoleOrbitPos(bh, galaxyTime, bhPosTmp);
+      rel.set(bhPosTmp.x - myPos.x, bhPosTmp.y - myPos.y, bhPosTmp.z - myPos.z);
+      const dist = rel.length();
+      if (dist < 1e-3) continue;
+      rel.divideScalar(dist).applyQuaternion(galToSkyQuat);
+      const dir = rel.clone();
+      const angR = T.MathUtils.clamp(
+        ((bh.horizonRadius * 760) / Math.max(dist, 65)) * (bh.isSupermassive ? 0.55 : 0.42),
+        bh.isSupermassive ? 13 : 6,
+        bh.isSupermassive ? 38 : 20,
+      );
+      bhSkyInfos.push({ bh, dir, angR });
+      if (bhSkyDirs.length < 4) {
+        bhSkyDirs.push(dir);
+        // Angular Einstein radius in radians (amplified slightly so background star arcs read clearly!)
+        bhSkyRads.push((angR / 760) * 2.35);
+      }
+    }
+    while (bhSkyDirs.length < 4) {
+      bhSkyDirs.push(new T.Vector3(0, 1, 0));
+      bhSkyRads.push(0);
+    }
+
+    // 1. Real Barred-Spiral Galaxy Starfield (2,600 stars with real GPU Gravitational Lensing around all 4 Black Holes!)
     const starCount = 2600;
     const starPos = new Float32Array(starCount * 3);
     const starCol = new Float32Array(starCount * 3);
@@ -1054,16 +1083,76 @@ export class PlanetSurfaceScene {
     starGeo.setAttribute('position', new T.BufferAttribute(starPos, 3));
     starGeo.setAttribute('color', new T.BufferAttribute(starCol, 3));
     const starMat = this.keepMat(
-      new T.PointsMaterial({
-        size: 6.2,
-        vertexColors: true,
+      new T.ShaderMaterial({
         transparent: true,
-        opacity: 0.96,
         blending: T.AdditiveBlending,
         depthWrite: false,
-        map: this.glowTex,
+        uniforms: {
+          uTex: { value: this.glowTex },
+          uBhDirs: { value: bhSkyDirs },
+          uBhRad: { value: bhSkyRads },
+          uTime: { value: 0 },
+          uPixelRatio: { value: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1, 1.75) },
+        },
+        vertexShader: `
+          attribute vec3 color;
+          varying vec3 vColor;
+          varying float vMag;
+          uniform vec3 uBhDirs[4];
+          uniform float uBhRad[4];
+          uniform float uPixelRatio;
+
+          void main() {
+            float skyR = length(position);
+            vec3 dir = position / max(skyR, 0.001);
+            float mag = 0.0;
+
+            // Real Einstein-ring gravitational lensing deflection around all 4 Black Holes
+            for (int i = 0; i < 4; i++) {
+              float re = uBhRad[i];
+              if (re <= 0.0001) continue;
+              vec3 bhDir = uBhDirs[i];
+              float cosA = clamp(dot(dir, bhDir), -1.0, 1.0);
+              float theta = acos(cosA);
+              if (theta < re * 5.2) {
+                float safeTheta = max(theta, re * 0.24);
+                float deflect = min((re * re) / safeTheta, re * 1.55);
+                vec3 tang = dir - bhDir * cosA;
+                float tLen = length(tang);
+                if (tLen < 0.0001) {
+                  tang = normalize(cross(bhDir, abs(bhDir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+                } else {
+                  tang /= tLen;
+                }
+                dir = normalize(dir + tang * deflect);
+                mag += exp(-pow((theta - re * 0.95) / (re * 0.85), 2.0)) * 1.35;
+              }
+            }
+
+            vColor = mix(color, vec3(1.0, 0.93, 0.78), clamp(mag * 0.35, 0.0, 0.65));
+            vMag = mag;
+            vec4 mv = modelViewMatrix * vec4(dir * skyR, 1.0);
+            gl_Position = projectionMatrix * mv;
+            gl_PointSize = clamp(6.0 * uPixelRatio * (1.0 + mag * 0.48), 2.2, 20.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vColor;
+          varying float vMag;
+          uniform sampler2D uTex;
+          uniform float uTime;
+
+          void main() {
+            vec4 tex = texture2D(uTex, gl_PointCoord);
+            float alpha = tex.a * 0.96;
+            if (alpha < 0.01) discard;
+            float shimmer = 1.0 + vMag * (0.55 + 0.12 * sin(uTime * 2.4));
+            gl_FragColor = vec4(vColor * tex.rgb * shimmer, alpha);
+          }
+        `,
       }),
     );
+    this.bhDiskMats.push(starMat);
     const starPoints = new T.Points(starGeo, starMat);
     starPoints.renderOrder = -20;
     this.celestialGroup.add(starPoints);
@@ -1120,7 +1209,7 @@ export class PlanetSurfaceScene {
 
     // 3. Real 16 Star Systems: Blazing Parent Sun + 15 Distant Spectral Suns
     for (const s of sim.systems) {
-      getSystemOrbitPos(s, galaxyTime, sysPos);
+      getSystemOrbitPos(s, galaxyTime, sysPos, sim.blackHoles);
       rel.copy(sysPos).sub(myPos);
       const dist = rel.length();
       if (dist < 1e-3) continue;
@@ -1225,7 +1314,7 @@ export class PlanetSurfaceScene {
     const visibleOthers = sim.blueprints
       .filter((other) => other.id !== bp.id)
       .map((other) => {
-        getPlanetOrbitPos(other, sim.systems[other.systemId], galaxyTime, otherPos);
+        getPlanetOrbitPos(other, sim.systems[other.systemId], galaxyTime, otherPos, sim.blackHoles);
         return { other, pos: otherPos.clone(), dist: otherPos.distanceTo(myPos), sameSys: other.systemId === bp.systemId };
       })
       .filter((entry) => entry.sameSys || entry.dist < 185)
@@ -1306,22 +1395,9 @@ export class PlanetSurfaceScene {
     }
 
     // 5. Real Supermassive Core Black Hole + 3 Rogue Black Holes at their TRUE live galactic directions!
-    const bhPos = { x: 0, y: 0, z: 0 };
-    for (const bh of sim.blackHoles) {
-      getBlackHoleOrbitPos(bh, galaxyTime, bhPos);
-      rel.set(bhPos.x - myPos.x, bhPos.y - myPos.y, bhPos.z - myPos.z);
-      const dist = rel.length();
-      if (dist < 1e-3) continue;
-      rel.divideScalar(dist).applyQuaternion(galToSkyQuat);
-
-      const angR = T.MathUtils.clamp(
-        ((bh.horizonRadius * 760) / Math.max(dist, 65)) * (bh.isSupermassive ? 0.55 : 0.42),
-        bh.isSupermassive ? 13 : 6,
-        bh.isSupermassive ? 38 : 20,
-      );
-
+    for (const { bh, dir, angR } of bhSkyInfos) {
       const bhGrp = new T.Group();
-      bhGrp.position.copy(rel).multiplyScalar(760);
+      bhGrp.position.copy(dir).multiplyScalar(760);
 
       // Pitch-black Event Horizon sphere (eclipses spiral galaxy stars behind it!)
       const horizon = new T.Mesh(
@@ -1376,21 +1452,84 @@ export class PlanetSurfaceScene {
       disk.renderOrder = -15;
       bhGrp.add(disk);
 
-      // Glowing Einstein Lensing Halo Ring facing the observer
-      const halo = new T.Mesh(
-        this.keepGeo(new T.RingGeometry(angR * 1.02, angR * 1.38, 48)),
-        this.keepMat(
-          new T.MeshBasicMaterial({
-            color: 0xffc978,
-            transparent: true,
-            opacity: 0.72,
-            side: T.DoubleSide,
-            blending: T.AdditiveBlending,
-            depthWrite: false,
-          }),
-        ),
+      // Crisp Billboarded Interstellar-Style Gravitational Lensing Shader:
+      // black shadow + glowing Einstein photon ring + warped upper/lower bent-light arches + space distortion ring
+      const lensMat = this.keepMat(
+        new T.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          side: T.DoubleSide,
+          uniforms: {
+            uTime: { value: 0 },
+            uSupermassive: { value: bh.isSupermassive ? 1.0 : 0.0 },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            varying vec2 vUv;
+            uniform float uTime;
+            uniform float uSupermassive;
+
+            void main() {
+              vec2 p = (vUv - 0.5) * 7.4;
+              float r = length(p);
+              if (r > 3.65) discard;
+
+              float ang = atan(p.y, p.x);
+              float poleWeight = pow(abs(p.y) / max(r, 0.0001), 1.5);
+              float doppler = 0.85 + 0.24 * cos(ang - 0.5);
+
+              // Event horizon shadow
+              float shadowMask = smoothstep(1.05, 0.94, r);
+
+              // Incandescent Einstein photon ring + inner sub-ring
+              float photonRing = exp(-pow((r - 1.06) / 0.055, 2.0)) * 1.75;
+              float subRing = exp(-pow((r - 1.18) / 0.095, 2.0)) * 0.58;
+
+              // Warped upper & lower bent-light accretion arches
+              float archCenter = mix(1.08, 1.52, poleWeight);
+              float archWidth = mix(0.11, 0.36, poleWeight);
+              float archEnv = exp(-pow((r - archCenter) / archWidth, 2.0)) * smoothstep(0.98, 1.10, r);
+              float topBoost = p.y >= 0.0 ? 1.2 : 0.8;
+              float filaments = 0.64 + 0.36 * sin(ang * 7.0 - uTime * 2.5 + r * 8.0)
+                              * (0.76 + 0.24 * sin(ang * 12.0 + uTime * 1.8 - r * 11.0));
+              float bentArch = archEnv * poleWeight * topBoost * filaments * (1.08 + 0.24 * uSupermassive);
+
+              // Subtle background spacetime distortion ring & caustic shimmer
+              float shimmerWave = 0.72 + 0.28 * sin(ang * 5.0 + uTime * 1.4 - r * 3.2);
+              float einsteinDistort = exp(-pow((r - 2.25) / 0.16, 2.0)) * shimmerWave * 0.22;
+              float refractHalo = exp(-pow((r - 1.62) / 0.65, 2.0)) * smoothstep(3.6, 1.2, r) * shimmerWave * 0.34;
+
+              vec3 whiteHot = vec3(1.0, 0.96, 0.85);
+              vec3 amberGold = vec3(1.0, 0.56, 0.16);
+              vec3 blueCaustic = vec3(0.55, 0.78, 1.0);
+
+              vec3 lightCol = vec3(0.0);
+              lightCol += whiteHot * photonRing * doppler;
+              lightCol += mix(whiteHot, amberGold, 0.55) * subRing * doppler;
+              lightCol += mix(amberGold, whiteHot, smoothstep(1.6, 1.08, r)) * bentArch * 1.38 * doppler;
+              lightCol += mix(amberGold, blueCaustic, smoothstep(1.4, 2.4, r)) * (refractHalo + einsteinDistort);
+
+              float lightAlpha = clamp(photonRing * 0.95 + subRing * 0.7 + bentArch * 0.9 + refractHalo + einsteinDistort, 0.0, 1.0);
+              float outAlpha = max(shadowMask, lightAlpha) * smoothstep(3.65, 2.95, r);
+              vec3 outCol = mix(lightCol, vec3(0.0), shadowMask * (1.0 - clamp(photonRing * 0.85, 0.0, 1.0)));
+
+              gl_FragColor = vec4(outCol, outAlpha);
+            }
+          `,
+        }),
       );
-      halo.quaternion.setFromUnitVectors(fwdZ, v1.copy(rel).negate());
+      this.bhDiskMats.push(lensMat);
+      const halo = new T.Mesh(
+        this.keepGeo(new T.PlaneGeometry(angR * 7.4, angR * 7.4)),
+        lensMat,
+      );
+      halo.quaternion.setFromUnitVectors(fwdZ, v1.copy(dir).negate());
       halo.renderOrder = -15;
       bhGrp.add(halo);
 
@@ -1401,7 +1540,7 @@ export class PlanetSurfaceScene {
             map: this.glowTex,
             color: bh.isSupermassive ? 0xffb866 : 0xf97316,
             transparent: true,
-            opacity: bh.isSupermassive ? 0.46 : 0.34,
+            opacity: bh.isSupermassive ? 0.38 : 0.28,
             blending: T.AdditiveBlending,
             depthWrite: false,
           }),
@@ -1440,8 +1579,8 @@ export class PlanetSurfaceScene {
     const myPos = new T.Vector3(bp.x, bp.y, bp.z);
     const mySunPos = new T.Vector3(sys.x, sys.y, sys.z);
     if (sim) {
-      getPlanetOrbitPos(bp, sys, galaxyTime, myPos);
-      getSystemOrbitPos(sys, galaxyTime, mySunPos);
+      getPlanetOrbitPos(bp, sys, galaxyTime, myPos, sim.blackHoles);
+      getSystemOrbitPos(sys, galaxyTime, mySunPos, sim.blackHoles);
     }
     const rawToSun = v1.copy(mySunPos).sub(myPos);
     if (rawToSun.lengthSq() < 1e-4) rawToSun.set(0.7, 0, -0.7);

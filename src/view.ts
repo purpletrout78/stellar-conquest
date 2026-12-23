@@ -34,6 +34,7 @@ interface BlackHoleVis {
   group: T.Group;
   disk: T.Mesh;
   halo: T.Mesh;
+  haloMat: T.ShaderMaterial;
 }
 
 interface MothershipVis {
@@ -353,17 +354,84 @@ export class GalaxyView {
       disk.rotation.x = bh.isSupermassive ? 0.12 : 0.25;
       grp.add(disk);
 
-      // Subtle glowing Einstein lensing halo ring
+      // Interstellar-style Gravitational Lensing Shader (billboarded toward camera):
+      // pitch-black event horizon shadow + razor-sharp golden-white Einstein photon ring
+      // + warped upper & lower bent-light accretion arches + refractive Einstein halo shimmer
+      const haloMat = new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: T.DoubleSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uSupermassive: { value: bh.isSupermassive ? 1.0 : 0.0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          uniform float uTime;
+          uniform float uSupermassive;
+
+          void main() {
+            // Map quad UV to horizon-radius units: r = 1.0 is the event horizon edge
+            vec2 p = (vUv - 0.5) * 7.2;
+            float r = length(p);
+            if (r > 3.55) discard;
+
+            float ang = atan(p.y, p.x);
+            float absY = abs(p.y);
+            float poleWeight = pow(absY / max(r, 0.0001), 1.55);
+            float doppler = 0.84 + 0.24 * cos(ang - 0.55);
+
+            // 1. Pitch-black central event horizon shadow
+            float shadowMask = smoothstep(1.06, 0.94, r);
+
+            // 2. Razor-sharp golden-white Einstein photon ring + inner sub-ring
+            float photonRing = exp(-pow((r - 1.05) / 0.052, 2.0)) * 1.65;
+            float subRing = exp(-pow((r - 1.17) / 0.095, 2.0)) * 0.55;
+
+            // 3. Warped upper & lower bent-light accretion arches (Gargantua lensing signature)
+            // Back side of the accretion disk bends over the top (p.y > 0) and under the bottom (p.y < 0)
+            float archCenter = mix(1.08, 1.48, poleWeight);
+            float archWidth = mix(0.11, 0.34, poleWeight);
+            float archEnv = exp(-pow((r - archCenter) / archWidth, 2.0)) * smoothstep(0.98, 1.10, r);
+            float topBoost = p.y >= 0.0 ? 1.18 : 0.78;
+            float filaments = 0.62 + 0.38 * sin(ang * 7.0 - uTime * 2.6 + r * 8.5)
+                            * (0.75 + 0.25 * sin(ang * 13.0 + uTime * 1.9 - r * 12.0));
+            float bentArch = archEnv * poleWeight * topBoost * filaments * (1.05 + 0.25 * uSupermassive);
+
+            // 4. Subtle refractive Einstein halo shimmer around the lensing radius
+            float shimmerWave = 0.72 + 0.28 * sin(ang * 5.0 + uTime * 1.5 - r * 3.0);
+            float refractHalo = exp(-pow((r - 1.58) / 0.62, 2.0)) * smoothstep(3.5, 1.2, r) * shimmerWave * 0.34;
+            float outerCaustic = exp(-pow((r - 2.15) / 0.14, 2.0)) * shimmerWave * 0.14;
+
+            vec3 whiteHot = vec3(1.0, 0.96, 0.84);
+            vec3 amberGold = vec3(1.0, 0.56, 0.16);
+            vec3 deepViolet = vec3(0.48, 0.68, 1.0);
+
+            vec3 lightCol = vec3(0.0);
+            lightCol += whiteHot * photonRing * doppler;
+            lightCol += mix(whiteHot, amberGold, 0.55) * subRing * doppler;
+            lightCol += mix(amberGold, whiteHot, smoothstep(1.55, 1.08, r)) * bentArch * 1.35 * doppler;
+            lightCol += mix(amberGold, deepViolet, smoothstep(1.35, 2.45, r)) * (refractHalo + outerCaustic);
+
+            // Combine opaque black shadow core with luminous lensed rings & arches
+            float lightAlpha = clamp(photonRing * 0.95 + subRing * 0.7 + bentArch * 0.9 + refractHalo + outerCaustic, 0.0, 1.0);
+            float outAlpha = max(shadowMask, lightAlpha) * smoothstep(3.55, 2.85, r);
+            vec3 outCol = mix(lightCol, vec3(0.0), shadowMask * (1.0 - clamp(photonRing * 0.85, 0.0, 1.0)));
+
+            gl_FragColor = vec4(outCol, outAlpha);
+          }
+        `,
+      });
       const lensing = new T.Mesh(
-        new T.RingGeometry(bh.horizonRadius * 1.02, bh.horizonRadius * 1.32, 48),
-        new T.MeshBasicMaterial({
-          color: 0xffc978,
-          transparent: true,
-          opacity: 0.65,
-          side: T.DoubleSide,
-          blending: T.AdditiveBlending,
-          depthWrite: false,
-        }),
+        new T.PlaneGeometry(bh.horizonRadius * 7.2, bh.horizonRadius * 7.2),
+        haloMat,
       );
       grp.add(lensing);
 
@@ -380,7 +448,25 @@ export class GalaxyView {
       );
       grp.add(danger);
 
-      this.blackHoleVis.push({ group: grp, disk, halo: lensing });
+      // Subtle hierarchical orbit ring for any satellite Star System orbiting this minor Black Hole
+      if (!bh.isSupermassive) {
+        const satSys = sim.systems.find((s) => s.parentBhId === bh.id);
+        if (satSys && satSys.bhOrbitRadius > 0) {
+          const satPts: T.Vector3[] = [];
+          for (let k = 0; k <= 72; k++) {
+            const ang = (k / 72) * Math.PI * 2;
+            satPts.push(new T.Vector3(Math.cos(ang) * satSys.bhOrbitRadius, 0, Math.sin(ang) * satSys.bhOrbitRadius));
+          }
+          grp.add(
+            new T.Line(
+              new T.BufferGeometry().setFromPoints(satPts),
+              new T.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.22, depthWrite: false }),
+            ),
+          );
+        }
+      }
+
+      this.blackHoleVis.push({ group: grp, disk, halo: lensing, haloMat });
       this.scene.add(grp);
     }
 
@@ -868,14 +954,15 @@ export class GalaxyView {
         getBlackHoleOrbitPos(bh, this.time, bhv.group.position);
       }
       (bhv.disk.material as T.ShaderMaterial).uniforms.uTime.value = this.time;
+      bhv.haloMat.uniforms.uTime.value = this.time;
       bhv.halo.quaternion.copy(this.cam.quaternion);
     }
 
-    // Update Star Systems orbiting the Supermassive Core Black Hole (Keplerian differential rotation)
+    // Update Star Systems orbiting the Supermassive Core Black Hole (or their parent minor Black Hole)
     for (let i = 0; i < sim.systems.length; i++) {
       const grp = this.systemGroups[i];
       if (!grp) continue;
-      getSystemOrbitPos(sim.systems[i], this.time, v1);
+      getSystemOrbitPos(sim.systems[i], this.time, v1, sim.blackHoles);
       grp.position.copy(v1);
     }
 
@@ -938,7 +1025,7 @@ export class GalaxyView {
       const vis = this.planetVisuals[i];
       const sys = sim.systems[ps.def.systemId];
       const live = this.planetLivePos[i];
-      getPlanetOrbitPos(ps.def, sys, this.time, live);
+      getPlanetOrbitPos(ps.def, sys, this.time, live, sim.blackHoles);
       vis.root.position.copy(live);
 
       if (this.surfacePlanetId !== ps.id) {

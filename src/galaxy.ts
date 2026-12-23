@@ -15,6 +15,10 @@ export interface StarSystemBlueprint {
   coronaColor: number;
   arm: number; // -1 = Core, 0..3 = Spiral Arm
   planetIds: number[];
+  parentBhId: number;    // -1 = orbits Supermassive Core (0,0,0), >= 1 = orbits minor Black Hole id
+  bhOrbitRadius: number; // orbital radius around parent minor Black Hole
+  bhOrbitAngle: number;  // initial orbital angle around parent minor Black Hole
+  bhOrbitSpeed: number;  // angular velocity (rad/s) around parent minor Black Hole
 }
 
 export interface BlackHoleBlueprint {
@@ -160,6 +164,10 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
       coronaColor: sc.corona,
       arm: -1,
       planetIds: [],
+      parentBhId: -1,
+      bhOrbitRadius: 0,
+      bhOrbitAngle: 0,
+      bhOrbitSpeed: 0,
     };
     systems.push(sys);
 
@@ -230,6 +238,10 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
         coronaColor: sc.corona,
         arm,
         planetIds: [],
+        parentBhId: -1,
+        bhOrbitRadius: 0,
+        bhOrbitAngle: 0,
+        bhOrbitSpeed: 0,
       };
       systems.push(sys);
 
@@ -275,6 +287,88 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
     }
   }
 
+  // 2c. Bind closest non-core Star System to each minor Black Hole as a hierarchical satellite system,
+  //     and guarantee safe radial clearance for all other systems so NO planet or sun ever clips a Black Hole!
+  const getMaxPlanetOrbit = (sys: StarSystemBlueprint): number => {
+    let maxR = sys.sunRadius;
+    for (const pid of sys.planetIds) {
+      const bp = planets[pid];
+      if (bp) maxR = Math.max(maxR, bp.orbitRadius + bp.radius);
+    }
+    return maxR;
+  };
+
+  const syncSystemPlanets = (sys: StarSystemBlueprint): void => {
+    for (const pid of sys.planetIds) {
+      const bp = planets[pid];
+      if (!bp) continue;
+      bp.x = Math.round(sys.x + Math.cos(bp.orbitAngle0) * bp.orbitRadius);
+      bp.y = sys.y;
+      bp.z = Math.round(sys.z + Math.sin(bp.orbitAngle0) * bp.orbitRadius);
+    }
+  };
+
+  const minorBhs = blackHoles.filter((bh) => !bh.isSupermassive);
+  for (const bh of minorBhs) {
+    let bestSys: StarSystemBlueprint | null = null;
+    let bestDist = Infinity;
+    for (const sys of systems) {
+      if (sys.arm < 0 || sys.parentBhId >= 0) continue;
+      const d = Math.hypot(sys.x - bh.x, sys.z - bh.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSys = sys;
+      }
+    }
+    if (bestSys) {
+      const maxPlanetOrbit = getMaxPlanetOrbit(bestSys);
+      bestSys.parentBhId = bh.id;
+      bestSys.bhOrbitRadius = bh.dangerRadius + maxPlanetOrbit + 18;
+      bestSys.bhOrbitAngle = Math.atan2(bestSys.z - bh.z, bestSys.x - bh.x);
+      bestSys.bhOrbitSpeed = 0.036 + r() * 0.014;
+      bestSys.x = Math.round(bh.x + Math.cos(bestSys.bhOrbitAngle) * bestSys.bhOrbitRadius);
+      bestSys.y = bh.y + (r() - 0.5) * 6;
+      bestSys.z = Math.round(bh.z + Math.sin(bestSys.bhOrbitAngle) * bestSys.bhOrbitRadius);
+      syncSystemPlanets(bestSys);
+    }
+  }
+
+  // Ensure all non-satellite systems have guaranteed radial clearance from every minor Black Hole's orbital ring
+  for (const sys of systems) {
+    if (sys.parentBhId > 0) continue;
+    const maxPlanetOrbit = getMaxPlanetOrbit(sys);
+    const ang = Math.atan2(sys.z, sys.x);
+    let rSys = Math.hypot(sys.x, sys.z);
+    let moved = false;
+
+    for (let pass = 0; pass < 3; pass++) {
+      let adjusted = false;
+      for (const bh of minorBhs) {
+        const rBh = Math.hypot(bh.x, bh.z);
+        const minClear = bh.dangerRadius + maxPlanetOrbit + 14;
+        if (Math.abs(rSys - rBh) < minClear) {
+          const inward = rBh - minClear;
+          const outward = rBh + minClear;
+          // Prefer whichever direction is closer, unless inward would crowd the Core Relic ring (~156)
+          if (rSys < rBh && inward >= 158) {
+            rSys = inward;
+          } else {
+            rSys = outward;
+          }
+          adjusted = true;
+          moved = true;
+        }
+      }
+      if (!adjusted) break;
+    }
+
+    if (moved) {
+      sys.x = Math.round(Math.cos(ang) * rSys);
+      sys.z = Math.round(Math.sin(ang) * rSys);
+      syncSystemPlanets(sys);
+    }
+  }
+
   // 3. Hyperlanes between planets inside the same star system + nearest inter-system gateways
   for (const sys of systems) {
     for (let i = 0; i < sys.planetIds.length - 1; i++) {
@@ -306,16 +400,30 @@ export function buildGalaxy(galaxySeed = 2026): PlanetBlueprint[] {
 }
 
 const _sysPos = { x: 0, y: 0, z: 0 };
+const _bhPos = { x: 0, y: 0, z: 0 };
 
 /**
- * Live galactic orbital position of a Star System (Sun) around the Supermassive Core Black Hole (0, 0, 0)
- * using realistic Keplerian differential angular velocity (ω ∝ 1 / r^1.15).
+ * Live galactic orbital position of a Star System (Sun):
+ * - If bound to a minor Black Hole (`parentBhId > 0` and `blackHoles` supplied), orbits that moving minor Black Hole hierarchically.
+ * - Otherwise orbits the Supermassive Core Black Hole (0, 0, 0) with Keplerian differential angular velocity (ω ∝ 1 / r^1.15).
  */
 export function getSystemOrbitPos(
   sys: StarSystemBlueprint,
   tSec: number,
   out: { x: number; y: number; z: number },
+  blackHoles?: BlackHoleBlueprint[],
 ): void {
+  if (sys.parentBhId > 0 && blackHoles) {
+    const bh = blackHoles.find((b) => b.id === sys.parentBhId);
+    if (bh) {
+      getBlackHoleOrbitPos(bh, tSec, _bhPos);
+      const ang = sys.bhOrbitAngle + tSec * sys.bhOrbitSpeed;
+      out.x = _bhPos.x + Math.cos(ang) * sys.bhOrbitRadius;
+      out.y = sys.y;
+      out.z = _bhPos.z + Math.sin(ang) * sys.bhOrbitRadius;
+      return;
+    }
+  }
   const r = Math.hypot(sys.x, sys.z);
   if (r < 1e-3) {
     out.x = sys.x;
@@ -362,8 +470,9 @@ export function getPlanetOrbitPos(
   sys: StarSystemBlueprint,
   tSec: number,
   out: { x: number; y: number; z: number },
+  blackHoles?: BlackHoleBlueprint[],
 ): void {
-  getSystemOrbitPos(sys, tSec, _sysPos);
+  getSystemOrbitPos(sys, tSec, _sysPos, blackHoles);
   const ang = bp.orbitAngle0 + tSec * bp.orbitSpeed;
   out.x = _sysPos.x + Math.cos(ang) * bp.orbitRadius;
   out.z = _sysPos.z + Math.sin(ang) * bp.orbitRadius;
