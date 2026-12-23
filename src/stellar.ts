@@ -72,7 +72,8 @@ const DEFAULT_HORIZON =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_HORIZON_URL) ||
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
-  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) || '';
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
+  'CBJL6CVL6PDY6EKN36FB323XS3JHPD2C4NIMRNH7VOIEQE2WHWEGROXE';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
