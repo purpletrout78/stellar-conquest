@@ -65,6 +65,11 @@ export class GalaxyView {
 
   surfacePlanetId = -1;
   surfaceYaw = 0;
+  // First-person spherical planet explorer state
+  walkNormal = new T.Vector3(0, 0.92, 0.39).normalize();
+  walkYaw = 0;
+  walkPitch = 0.08;
+  private surfaceBattleTimer = 0;
 
   shake = 0;
   calm = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -481,12 +486,47 @@ export class GalaxyView {
     const p = sim.planets[planetId];
     if (!p) return;
     this.surfacePlanetId = planetId;
+    // Land near the upper hemisphere colony dome with a dramatic horizon view
+    this.walkNormal.set(0.18, 0.96, 0.22).normalize();
+    this.walkYaw = 0.4;
+    this.walkPitch = 0.06;
     const pal = BIOMES[p.def.biome].palette;
     const mat = this.surfaceSky.material as T.ShaderMaterial;
     mat.uniforms.uTop.value.setHex(pal.skyTop);
     mat.uniforms.uHorizon.value.setHex(pal.skyHorizon);
     this.surfaceSky.visible = true;
     this.planetVisuals[planetId].surfaceProps.visible = true;
+  }
+
+  /** Rotate free-look camera in any 360° direction while standing on a planet surface. */
+  lookSurface(dx: number, dy: number): void {
+    this.walkYaw -= dx * 0.006;
+    this.walkPitch = T.MathUtils.clamp(this.walkPitch - dy * 0.0055, -1.15, 1.32);
+  }
+
+  /** Walk smoothly around the curved 3D planet globe using tangent great-circle movement. */
+  walkOnSurface(fwd: number, right: number, dt: number): void {
+    if (this.surfacePlanetId < 0 || (fwd === 0 && right === 0)) return;
+    const len = Math.hypot(fwd, right) || 1;
+    const nf = fwd / len;
+    const nr = right / len;
+
+    // Build local orthonormal tangent basis at `walkNormal`
+    const ref = Math.abs(this.walkNormal.y) > 0.92 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
+    const east = new T.Vector3().crossVectors(ref, this.walkNormal).normalize();
+    const north = new T.Vector3().crossVectors(this.walkNormal, east).normalize();
+
+    const heading = new T.Vector3()
+      .addScaledVector(north, Math.cos(this.walkYaw))
+      .addScaledVector(east, Math.sin(this.walkYaw))
+      .normalize();
+    const strafe = new T.Vector3().crossVectors(heading, this.walkNormal).normalize();
+
+    const moveSpeed = 0.72 * dt; // radians per second around the globe
+    this.walkNormal
+      .addScaledVector(heading, nf * moveSpeed)
+      .addScaledVector(strafe, nr * moveSpeed)
+      .normalize();
   }
 
   exitSurfaceView(): void {
@@ -508,7 +548,7 @@ export class GalaxyView {
 
   panCamera(dxScreen: number, dyScreen: number): void {
     if (this.surfacePlanetId >= 0) {
-      this.surfaceYaw -= dxScreen * 0.004;
+      this.lookSurface(dxScreen, dyScreen);
       return;
     }
     const scale = this.camDist * 0.00145;
@@ -522,7 +562,7 @@ export class GalaxyView {
 
   orbitCamera(dx: number, dy: number): void {
     if (this.surfacePlanetId >= 0) {
-      this.surfaceYaw -= dx * 0.005;
+      this.lookSurface(dx, dy);
       return;
     }
     this.goalYaw -= dx * 0.006;
@@ -857,21 +897,61 @@ export class GalaxyView {
       const p = sim.planets[this.surfacePlanetId];
       const live = this.planetLivePos[this.surfacePlanetId];
       const r = p.def.radius;
-      const yaw = this.surfaceYaw + this.time * 0.04;
-      const eye = v1.set(live.x + Math.sin(yaw) * r * 0.92, live.y + r * 1.24, live.z + Math.cos(yaw) * r * 0.92);
-      // Look across the curved planet horizon straight toward its parent Sun!
-      const sys = sim.systems[p.def.systemId];
-      const look = v2.set(
-        (live.x * 2 + sys.x) / 3,
-        live.y + r * 0.96,
-        (live.z * 2 + sys.z) / 3,
-      );
-      this.cam.position.lerp(eye, 1 - Math.exp(-dt * 5.5));
+
+      // Stand directly on the curved planet surface at `walkNormal` with full 360° free look!
+      const ref = Math.abs(this.walkNormal.y) > 0.92 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
+      const east = new T.Vector3().crossVectors(ref, this.walkNormal).normalize();
+      const north = new T.Vector3().crossVectors(this.walkNormal, east).normalize();
+      const heading = new T.Vector3()
+        .addScaledVector(north, Math.cos(this.walkYaw))
+        .addScaledVector(east, Math.sin(this.walkYaw))
+        .normalize();
+
+      const lookDir = new T.Vector3()
+        .addScaledVector(heading, Math.cos(this.walkPitch))
+        .addScaledVector(this.walkNormal, Math.sin(this.walkPitch))
+        .normalize();
+
+      const eyeHeight = r * 1.24;
+      const eye = v1.copy(live).addScaledVector(this.walkNormal, eyeHeight);
+      const look = v2.copy(eye).addScaledVector(lookDir, 25);
+
+      this.cam.up.copy(this.walkNormal);
+      this.cam.position.lerp(eye, 1 - Math.exp(-dt * 9));
       this.cam.lookAt(look);
       this.surfaceSky.position.copy(this.cam.position);
       const sm = this.surfaceSky.material as T.ShaderMaterial;
-      sm.uniforms.uAlpha.value = Math.min(0.6, sm.uniforms.uAlpha.value + dt * 1.1);
+      sm.uniforms.uAlpha.value = Math.min(0.62, sm.uniforms.uAlpha.value + dt * 1.2);
+
+      // Live orbital battle VFX visible right from the planet's surface!
+      const underAttack =
+        p.contestedLedger >= sim.ledger - 2 ||
+        sim.fleets.some(
+          (f) => f.toPlanet === p.id && f.owner !== p.owner && f.mission === 0 && sim.fleetProgress(f) > 0.55,
+        );
+      if (underAttack) {
+        this.surfaceBattleTimer -= dt;
+        if (this.surfaceBattleTimer <= 0) {
+          this.surfaceBattleTimer = 0.22 + Math.random() * 0.28;
+          const strikeDir = new T.Vector3()
+            .copy(this.walkNormal)
+            .addScaledVector(heading, 0.55 + (Math.random() - 0.5) * 0.55)
+            .addScaledVector(east, (Math.random() - 0.5) * 0.65)
+            .normalize();
+          const impact = live.clone().addScaledVector(strikeDir, r * 1.04);
+          const skyOrigin = live.clone().addScaledVector(strikeDir, r * 4.5).addScaledVector(heading, 8);
+          this.spawnBeam(skyOrigin, impact, Math.random() > 0.4 ? 0xfb7185 : 0x38bdf8, 0.34);
+          this.spawnBurst(impact.x, impact.y, impact.z, 12, 0xffa94d, 9, 0.45);
+          this.spawnRing(impact.x, impact.y, impact.z, 2.2, 0xfb7185, 0.5);
+          if (!this.calm) this.shake = Math.min(0.45, this.shake + 0.14);
+        }
+        if (this.shake > 0.005 && !this.calm) {
+          this.cam.position.addScaledVector(this.walkNormal, (Math.random() - 0.5) * this.shake * 0.22);
+          this.shake *= Math.exp(-dt * 8);
+        }
+      }
     } else {
+      this.cam.up.set(0, 1, 0);
       const k = 1 - Math.exp(-dt * 11);
       this.camTarget.lerp(this.camGoal, k);
       this.camYaw += (this.goalYaw - this.camYaw) * k;

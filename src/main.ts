@@ -89,21 +89,22 @@ function pushFeed(text: string, url?: string, linkText?: string): void {
   }
 }
 
-let toastTimer = 0;
+let toastUntilMs = 0;
 function toast(msg: string, sec = 2.8): void {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('on');
-  toastTimer = sec;
+  toastUntilMs = performance.now() + sec * 1000;
 }
 
-let bannerTimer = 0;
-function banner(title: string, sub = '', sec = 3.8): void {
+let bannerUntilMs = 0;
+let lastCaptureBannerKey = '';
+function banner(title: string, sub = '', sec = 3.2): void {
   const b = $('#banner');
   b.children[0].textContent = title;
   b.children[1].textContent = sub;
   b.classList.add('on');
-  bannerTimer = sec;
+  bannerUntilMs = performance.now() + sec * 1000;
 }
 
 function myAddr(): string {
@@ -455,12 +456,16 @@ function handleEvent(ev: SimEvent): void {
       const atkName = FACTIONS[ev.attackerFaction].short;
       if (ev.captured) {
         pushFeed(`${atkName} captured ${pname} (${ev.survivors})`);
-        if (ev.attackerFaction === playerFaction) {
-          snd.fx('capture');
-          banner(`${pname} Captured`, `Settled on Ledger #${ev.ledger}`, 3.0);
-        } else if (ev.defenderFaction === playerFaction) {
-          snd.fx('battle');
-          banner(`${pname} Lost!`, `${FACTIONS[ev.attackerFaction].name} overran our world`, 3.2);
+        const key = `${ev.planetId}:${ev.ledger}:${ev.attackerFaction}`;
+        if (key !== lastCaptureBannerKey) {
+          lastCaptureBannerKey = key;
+          if (ev.attackerFaction === playerFaction) {
+            snd.fx('capture');
+            banner(`${pname} Captured`, `Settled on Ledger #${ev.ledger}`, 2.8);
+          } else if (ev.defenderFaction === playerFaction) {
+            snd.fx('battle');
+            banner(`${pname} Lost!`, `${FACTIONS[ev.attackerFaction].name} overran our world`, 3.0);
+          }
         }
       } else {
         pushFeed(`${pname} repelled ${atkName}`);
@@ -743,9 +748,17 @@ function updateDock(): void {
   pOwner.textContent = p.faction === 0 ? 'Unclaimed Frontier' : FACTIONS[p.faction].name;
   pOwner.style.color = FACTIONS[p.faction].color;
 
-  $('#p-ships').textContent = `${p.ships} / ${sim.planetCap(p)} ships`;
+  const defStatus =
+    p.ships <= 0
+      ? '0 troops · UNDEFENDED'
+      : isMine
+        ? `🛡 ${p.ships} / ${sim.planetCap(p)} friendly`
+        : p.faction === 0
+          ? `⚔ ${p.ships} neutral guards`
+          : `⚔ ${p.ships} enemy defenders`;
+  $('#p-ships').textContent = defStatus;
   $('#p-rates').textContent = `+${rates.alloy}A +${rates.crystal}C +${rates.flux}F /L`;
-  $('#p-def').textContent = `DEF ${100 + p.shield * 28 + b.defenseBonus}%`;
+  $('#p-def').textContent = `ARMOR ${100 + p.shield * 28 + b.defenseBonus}%`;
 
   $('#btn-surface').textContent = view.surfacePlanetId === p.id ? 'Exit Surface' : 'Surface View';
 
@@ -831,8 +844,13 @@ function updateHudFrame(): void {
   if (view.surfacePlanetId >= 0) {
     const sp = sim.planets[view.surfacePlanetId];
     sBar.hidden = false;
+    const fighting =
+      sp.contestedLedger >= sim.ledger - 2 ||
+      sim.fleets.some((f) => f.toPlanet === sp.id && f.owner !== sp.owner && f.mission === 0);
     $('#surf-name').textContent = sp.def.name;
-    $('#surf-meta').textContent = `${BIOMES[sp.def.biome].name} · ${'★'.repeat(sp.def.richness)} Resource World`;
+    $('#surf-meta').textContent = fighting
+      ? '⚔ BATTLE IN PROGRESS · Drag to look 360° · W A S D to walk'
+      : 'Drag to look 360° · W A S D to walk around globe';
   } else {
     sBar.hidden = true;
   }
@@ -889,8 +907,16 @@ function updateHudFrame(): void {
     }
 
     const pill = tag.children[1] as HTMLElement;
-    pill.style.setProperty('--c', FACTIONS[p.faction].color);
-    pill.children[0].textContent = String(p.ships);
+    const isMine = p.owner === myAddr();
+    pill.style.setProperty('--c', p.ships <= 0 ? '#4ade80' : FACTIONS[p.faction].color);
+    pill.children[0].textContent =
+      p.ships <= 0
+        ? '0 OPEN'
+        : isMine
+          ? `🛡 ${p.ships}`
+          : p.faction === 0
+            ? `⛨ ${p.ships}`
+            : `⚔ ${p.ships}`;
     const rates = sim.planetRates(p);
     // Resource yield visible right on every planet BEFORE clicking!
     pill.children[1].innerHTML =
@@ -1119,24 +1145,41 @@ function frame(now: number): void {
   // In persistent galaxy mode, the universe NEVER stops even when menu is open!
   if (mode === 'play' && (gameKind === 'persistent' || (!paused && !signing))) {
     if (!paused && !signing) {
-      const panSpd = 460 * dt;
-      if (keys.has('KeyW') || keys.has('ArrowUp')) view.panCamera(0, panSpd);
-      if (keys.has('KeyS') || keys.has('ArrowDown')) view.panCamera(0, -panSpd);
-      if (keys.has('KeyA') || keys.has('ArrowLeft')) view.panCamera(panSpd, 0);
-      if (keys.has('KeyD') || keys.has('ArrowRight')) view.panCamera(-panSpd, 0);
-      if (keys.has('KeyQ')) view.orbitCamera(-210 * dt, 0);
-      if (keys.has('KeyE')) view.orbitCamera(210 * dt, 0);
+      if (view.surfacePlanetId >= 0) {
+        let wf = 0;
+        let wr = 0;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) wf += 1;
+        if (keys.has('KeyS') || keys.has('ArrowDown')) wf -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) wr += 1;
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) wr -= 1;
+        view.walkOnSurface(wf, wr, dt);
+      } else {
+        const panSpd = 460 * dt;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) view.panCamera(0, panSpd);
+        if (keys.has('KeyS') || keys.has('ArrowDown')) view.panCamera(0, -panSpd);
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) view.panCamera(panSpd, 0);
+        if (keys.has('KeyD') || keys.has('ArrowRight')) view.panCamera(-panSpd, 0);
+        if (keys.has('KeyQ')) view.orbitCamera(-210 * dt, 0);
+        if (keys.has('KeyE')) view.orbitCamera(210 * dt, 0);
+      }
     }
 
     const autoLedger = !stellar.status.rpcConnected;
     if (sim.stepWallClock(dt, autoLedger, gameKind === 'practice')) drainSimEvents();
   }
 
+  // Wall-clock banner/toast expiry at frame top so notifications can never stick
+  if (toastUntilMs > 0 && now >= toastUntilMs) {
+    toastUntilMs = 0;
+    $('#toast').classList.remove('on');
+  }
+  if (bannerUntilMs > 0 && now >= bannerUntilMs) {
+    bannerUntilMs = 0;
+    $('#banner').classList.remove('on');
+  }
+
   view.update(sim, dt, mode, selected, hovered);
   if (mode === 'play') updateHudFrame();
-
-  if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('#toast').classList.remove('on');
-  if (bannerTimer > 0 && (bannerTimer -= dt) <= 0) $('#banner').classList.remove('on');
 }
 
 (window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
