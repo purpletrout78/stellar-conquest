@@ -41,6 +41,9 @@ pub enum DataKey {
     Commander(Address),
     CommanderList,
     TotalBattles,
+    AstralBalance(Address),
+    AstralTotalSupply,
+    NextShardId,
 }
 
 #[contracttype]
@@ -48,9 +51,11 @@ pub enum DataKey {
 pub struct Commander {
     pub owner: Address,
     pub faction: u32,
+    pub shard_id: u64, // Protocol 30 (Bell / CAP-0084) muxed W-address player shard ID
     pub alloy: i128,
     pub crystal: i128,
     pub flux: i128,
+    pub astral_claimable: i128,
     pub joined_ledger: u32,
     pub worlds_captured: u32,
     pub worlds_explored: u32,
@@ -272,6 +277,17 @@ impl StellarConquestContract {
 
         let cmd_key = DataKey::Commander(owner.clone());
         let is_new = !env.storage().persistent().has(&cmd_key);
+        let shard_id: u64 = if is_new {
+            let next_id: u64 = env.storage().instance().get(&DataKey::NextShardId).unwrap_or(1);
+            env.storage().instance().set(&DataKey::NextShardId, &(next_id + 1));
+            next_id
+        } else {
+            env.storage()
+                .persistent()
+                .get::<DataKey, Commander>(&cmd_key)
+                .map(|c| c.shard_id)
+                .unwrap_or(1)
+        };
         let cmd = env
             .storage()
             .persistent()
@@ -279,9 +295,11 @@ impl StellarConquestContract {
             .unwrap_or(Commander {
                 owner: owner.clone(),
                 faction: safe_faction,
+                shard_id,
                 alloy: 140,
                 crystal: 110,
                 flux: 35,
+                astral_claimable: 40, // Welcome grant for joining the galaxy
                 joined_ledger: now,
                 worlds_captured: 1,
                 worlds_explored: 1,
@@ -718,6 +736,104 @@ impl StellarConquestContract {
 
     pub fn get_commander(env: Env, owner: Address) -> Option<Commander> {
         env.storage().persistent().get(&DataKey::Commander(owner))
+    }
+
+    // ---- Feature #3: SEP-41 $ASTRAL Galactic Token (minted on conquest/exploration) ----
+
+    pub fn astral_balance(env: Env, owner: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AstralBalance(owner))
+            .unwrap_or(0)
+    }
+
+    pub fn astral_total_supply(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::AstralTotalSupply)
+            .unwrap_or(0)
+    }
+
+    pub fn claim_astral_reward(env: Env, owner: Address) -> Result<i128, ConquestError> {
+        owner.require_auth();
+        let cmd_key = DataKey::Commander(owner.clone());
+        let mut cmd: Commander = env
+            .storage()
+            .persistent()
+            .get(&cmd_key)
+            .ok_or(ConquestError::CommanderNotRegistered)?;
+        let amount = cmd.astral_claimable;
+        if amount <= 0 {
+            return Ok(Self::astral_balance(env, owner));
+        }
+        cmd.astral_claimable = 0;
+        env.storage().persistent().set(&cmd_key, &cmd);
+
+        let bal_key = DataKey::AstralBalance(owner.clone());
+        let new_bal: i128 = env.storage().persistent().get(&bal_key).unwrap_or(0) + amount;
+        let supply: i128 = env.storage().instance().get(&DataKey::AstralTotalSupply).unwrap_or(0) + amount;
+        env.storage().persistent().set(&bal_key, &new_bal);
+        env.storage().instance().set(&DataKey::AstralTotalSupply, &supply);
+        env.events().publish((symbol_short!("astral"), owner), (amount, new_bal));
+        Ok(new_bal)
+    }
+
+    pub fn spend_astral_boost(
+        env: Env,
+        owner: Address,
+        planet_id: u32,
+    ) -> Result<PlanetState, ConquestError> {
+        owner.require_auth();
+        let cost: i128 = 25;
+        let bal_key = DataKey::AstralBalance(owner.clone());
+        let bal: i128 = env.storage().persistent().get(&bal_key).unwrap_or(0);
+        if bal < cost {
+            return Err(ConquestError::InsufficientResources);
+        }
+
+        let mut planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        let idx = planets
+            .iter()
+            .position(|p| p.id == planet_id)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+        let mut planet = planets.get(idx).unwrap();
+        if planet.owner != Some(owner.clone()) {
+            return Err(ConquestError::NotPlanetOwner);
+        }
+
+        env.storage().persistent().set(&bal_key, &(bal - cost));
+        planet.ships += 15;
+        planets.set(idx, planet.clone());
+        env.storage().persistent().set(&DataKey::Planets, &planets);
+        env.events().publish((symbol_short!("boost"), owner), (planet_id, 15u32));
+        Ok(planet)
+    }
+
+    pub fn astral_transfer(
+        env: Env,
+        from: Address,
+        to: Address,
+        amount: i128,
+    ) -> Result<(), ConquestError> {
+        from.require_auth();
+        if amount <= 0 {
+            return Err(ConquestError::InsufficientResources);
+        }
+        let from_key = DataKey::AstralBalance(from.clone());
+        let from_bal: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
+        if from_bal < amount {
+            return Err(ConquestError::InsufficientResources);
+        }
+        let to_key = DataKey::AstralBalance(to.clone());
+        let to_bal: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
+        env.storage().persistent().set(&from_key, &(from_bal - amount));
+        env.storage().persistent().set(&to_key, &(to_bal + amount));
+        env.events().publish((symbol_short!("xfer"), from, to), amount);
+        Ok(())
     }
 
     fn crank_arrivals(env: &Env) -> Result<u32, ConquestError> {

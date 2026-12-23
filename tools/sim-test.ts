@@ -72,3 +72,17 @@ assert.equal(hash.length, 64, 'Expected 32-byte SHA-256 hex digest');
 assert.equal(await verifyFleetCommitment(19, salt, hash), true, 'Valid reveal must verify');
 assert.equal(await verifyFleetCommitment(20, salt, hash), false, 'Tampered ship count must fail reveal');
 console.log('PASS stealth SHA-256 commit-reveal verified');
+
+// 4. Verify SEP-41 $ASTRAL token economy & CAP-0084 W-address player shard IDs
+{
+  const sim = new Sim(2026, 6_394_500, 1);
+  const homeId = sim.homeworldForFaction(1);
+  const alice = sim.joinCommander('GALICE', 'Alice', 1, false, homeId)!;
+  assert.equal(alice.shardId, 1, 'Expected sequential CAP-0084 shard ID');
+  assert.equal(alice.astral, 40, 'Expected 40 $ASTRAL welcome grant');
+  assert.equal(sim.spendAstralBoost('GALICE', homeId), null);
+  assert.equal(alice.astral, 15);
+  assert.equal(sim.planets[homeId].ships, 45); // 30 + 15 Vanguard drop
+  assert.ok(sim.spendAstralBoost('GALICE', homeId) !== null, 'Insufficient $ASTRAL should fail');
+  console.log('PASS SEP-41 $ASTRAL token & CAP-0084 shard verified');
+}

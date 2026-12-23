@@ -62,6 +62,8 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 .res-pill.alloy i { background: var(--alloy); }
 .res-pill.crystal i { background: var(--crystal); transform: rotate(45deg) scale(0.86); }
 .res-pill.flux i { background: var(--flux); border-radius: 50%; }
+.res-pill.astral i { background: linear-gradient(135deg, #f472b6, #a78bfa); border-radius: 50%; box-shadow: 0 0 8px #c084fc; }
+.res-pill.astral b { color: #f5d0fe; }
 .res-pill b { font: 700 15px 'Unbounded Variable', sans-serif; font-variant-numeric: tabular-nums; }
 .res-pill small { color: var(--dim); font-size: 10.5px; }
 
@@ -320,6 +322,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 .mini-btn.violet-outline.armed { background: #a855f7; color: #fff; }
 .p-alert.stealth { background: rgba(107, 33, 168, 0.94); border: 1px solid #d8b4fe; }
 .mini-btn.gold-outline { border-color: var(--gold); color: var(--gold); margin-left: auto; }
+.mini-btn.astral-outline { border-color: #f472b6; color: #f5d0fe; }
 .target-btn {
   all: unset;
   cursor: pointer;

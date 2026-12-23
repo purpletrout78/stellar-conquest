@@ -496,6 +496,38 @@ export class StellarBridge {
     });
   }
 
+  async confirmAndSpendAstralBoost(planetId: number, planetName: string): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Burn 25 $ASTRAL → +15 Ships',
+      operation: 'spend_astral_boost',
+      memo: `SC:BOOST:P${planetId}`,
+      dataKey: `sc_bst_${this.txSeq}`,
+      dataVal: `25ASTRAL>P${planetId}@L${this.latestLedger}`,
+      details: [
+        `Token: SEP-41 $ASTRAL Galactic Currency`,
+        `Burn: 25 $ASTRAL`,
+        `Drop Target: ${planetName} (+15 Elite Vanguard ships)`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [new Address(this.ownerAddress).toScVal(), nativeToScVal(planetId, { type: 'u32' })]
+        : [],
+    });
+  }
+
+  async confirmAndClaimAstral(): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Claim $ASTRAL Rewards',
+      operation: 'claim_astral_reward',
+      memo: `SC:CLAIM:L${this.latestLedger}`,
+      dataKey: 'sc_claim_astral',
+      dataVal: `L${this.latestLedger}`,
+      details: [
+        `Mints earned SEP-41 $ASTRAL directly to your commander W-address shard`,
+      ],
+      contractArgs: this.ownerAddress ? [new Address(this.ownerAddress).toScVal()] : [],
+    });
+  }
+
   async confirmAndCrankArrivals(): Promise<ActionResult> {
     return this.executeAction({
       title: 'Settle Arrived Fleets',

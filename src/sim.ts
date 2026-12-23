@@ -26,9 +26,11 @@ export interface CommanderState {
   address: string;
   name: string;
   faction: FactionId;
+  shardId: number; // Protocol 30 (Bell / CAP-0084) muxed W-address shard ID
   alloy: number;
   crystal: number;
   flux: number;
+  astral: number; // SEP-41 $ASTRAL galactic currency
   isBot: boolean;
   joinedLedger: number;
   planetsCaptured: number;
@@ -238,9 +240,11 @@ export class Sim {
       address,
       name: name || FACTIONS[faction].short,
       faction,
+      shardId: this.commanders.size + 1,
       alloy: 140 + diffBonus * 5,
       crystal: 110 + diffBonus * 4,
       flux: 35,
+      astral: 40, // Welcome SEP-41 $ASTRAL grant
       isBot,
       joinedLedger: this.ledger,
       planetsCaptured: 1,
@@ -361,6 +365,7 @@ export class Sim {
     cmd.alloy += bonusA;
     cmd.crystal += bonusC;
     cmd.flux += bonusF;
+    cmd.astral += 5;
     this.events.push({
       type: 'harvest',
       planetId,
@@ -534,6 +539,7 @@ export class Sim {
           cmd.alloy += bonusA;
           cmd.crystal += bonusC;
           cmd.flux += bonusF;
+          cmd.astral += firstTime ? 10 * rich : 2;
           if (firstTime) cmd.planetsExplored += 1;
         }
         // Return scout ships to friendly origin or target
@@ -583,6 +589,7 @@ export class Sim {
           const atkCmd = this.commanders.get(f.owner);
           if (atkCmd) {
             atkCmd.flux += 12 + target.def.richness * 3;
+            atkCmd.astral += target.def.orbitRing === 0 ? 50 : 15;
             atkCmd.planetsCaptured += 1;
           }
 
@@ -613,6 +620,18 @@ export class Sim {
       }
     }
     return arriving.length;
+  }
+
+  /** Feature #3: Burn 25 SEP-41 $ASTRAL tokens to drop +15 Relic Vanguard ships immediately. */
+  spendAstralBoost(owner: string, planetId: number): string | null {
+    const cmd = this.commanders.get(owner);
+    const p = this.planets[planetId];
+    if (!cmd || !p || p.owner !== owner) return 'Select a planet under your command';
+    if (cmd.astral < 25) return 'Need 25 $ASTRAL (capture worlds or harvest to earn)';
+    cmd.astral -= 25;
+    p.ships += 15;
+    this.events.push({ type: 'reinforce', planetId, faction: p.faction, ships: 15, total: p.ships });
+    return null;
   }
 
   private checkVictory(): void {

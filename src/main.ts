@@ -340,6 +340,31 @@ async function issueHarvest(planetId: number): Promise<void> {
   }
 }
 
+async function issueAstralBoost(planetId: number): Promise<void> {
+  if (signing) return;
+  const p = sim.planets[planetId];
+  const cmd = sim.commanders.get(myAddr());
+  if (!p || !cmd || p.owner !== myAddr()) return;
+  if (cmd.astral < 25) {
+    snd.fx('no');
+    toast('Need 25 $ASTRAL (capture worlds or harvest to earn more!)');
+    return;
+  }
+  const res = await stellar.confirmAndSpendAstralBoost(planetId, p.def.name);
+  if (!res.ok) {
+    toast(res.rejected ? 'Astral Drop cancelled.' : res.error || 'Boost TX failed');
+    return;
+  }
+  const err = sim.spendAstralBoost(myAddr(), planetId);
+  if (err) toast(err);
+  else {
+    drainSimEvents();
+    pushFeed(`Burned 25 $ASTRAL → +15 ships at ${p.def.name}`);
+    toast(`+15 Elite Vanguard ships deployed to ${p.def.name}!`);
+    updateDock();
+  }
+}
+
 async function issueCrankArrivals(): Promise<void> {
   if (signing) return;
   const res = await stellar.confirmAndCrankArrivals();
@@ -543,10 +568,13 @@ function showWalletModal(back: () => void): void {
   const card = el('div', 'card');
   card.append(el('h2', '', 'Stellar Blockchain & Wallet'));
 
+  const cmd = sim.commanders.get(myAddr());
+  const shardLabel = cmd ? `W-Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : 'W-Shard unassigned';
   const box = el('div', 'status-box');
   box.innerHTML =
-    `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live (L#${st.latestLedger.toLocaleString()}, ~${st.avgLedgerSec.toFixed(1)}s/block)` : 'Offline / Local Emulator'}<br>` +
+    `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live · P${st.protocolVersion} Bell (L#${st.latestLedger.toLocaleString()})` : 'Offline / Local Emulator'}<br>` +
     `<b>Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)}</a> (${st.xlmBalance} XLM)` : 'Not connected'}<br>` +
+    `<b>CAP-0084:</b> ${shardLabel}<br>` +
     `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)}</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
 
   const wBtns = el('div', 'btns');
@@ -739,6 +767,7 @@ function updateHudFrame(): void {
     $('#r-alloy').textContent = String(Math.floor(cmd.alloy));
     $('#r-crystal').textContent = String(Math.floor(cmd.crystal));
     $('#r-flux').textContent = String(Math.floor(cmd.flux));
+    $('#r-astral').textContent = String(Math.floor(cmd.astral));
     $('#ri-alloy').textContent = `+${inc.alloy}/L`;
     $('#ri-crystal').textContent = `+${inc.crystal}/L`;
     $('#ri-flux').textContent = `+${inc.flux}/L`;
@@ -1035,6 +1064,7 @@ $('#btn-target').onclick = () => { targetMode = targetMode === 'attack' ? 'none'
 $('#btn-scout').onclick = () => { targetMode = targetMode === 'scout' ? 'none' : 'scout'; updateDock(); };
 $('#btn-stealth').onclick = () => { targetMode = targetMode === 'stealth' ? 'none' : 'stealth'; updateDock(); };
 $('#btn-harvest').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueHarvest(pid); };
+$('#btn-astral-boost').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueAstralBoost(pid); };
 $('#btn-surface').onclick = () => {
   const pid = [...selected][0];
   if (pid === undefined) return;
