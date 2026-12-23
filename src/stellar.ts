@@ -66,6 +66,100 @@ export interface StellarStatus {
   rpcConnected: boolean;
 }
 
+export interface ChainEventRecord {
+  id: string;
+  ledger: number;
+  txHash: string;
+  topic: string;
+  owner: string;
+  summary: string;
+  url: string;
+}
+
+function formatContractEventSummary(topic: string, owner: string, val: unknown): string {
+  const who = owner ? shortAddr(owner) : 'Galaxy';
+  const arr = Array.isArray(val) ? val : null;
+  const obj = val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+  const num = typeof val === 'number' || typeof val === 'bigint' ? Number(val) : null;
+
+  const pickNum = (...keys: string[]): number | null => {
+    if (obj) {
+      for (const k of keys) {
+        if (obj[k] !== undefined && obj[k] !== null) return Number(obj[k]);
+      }
+    }
+    return null;
+  };
+
+  switch (topic) {
+    case 'join': {
+      const pid = pickNum('planet_id', 'planet', 'home_id', 'home') ?? (arr && arr.length > 1 ? Number(arr[1]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} joined galaxy (P#${pid})` : `${who} joined galaxy`;
+    }
+    case 'dispatch': {
+      const to = pickNum('to_planet', 'to', 'target') ?? (arr && arr.length >= 2 ? Number(arr[1]) : null);
+      const ships = pickNum('ships', 'amount', 'count') ?? (arr && arr.length >= 3 ? Number(arr[2]) : num);
+      if (ships !== null && to !== null) return `${who} launched ${ships} ships → P#${to}`;
+      if (to !== null) return `${who} launched fleet → P#${to}`;
+      return `${who} launched fleet`;
+    }
+    case 'stealth': {
+      const to = pickNum('to_planet', 'to', 'target') ?? (arr && arr.length >= 2 ? Number(arr[1]) : num);
+      return to !== null && !Number.isNaN(to)
+        ? `${who} launched cloaked fleet → P#${to}`
+        : `${who} launched cloaked fleet`;
+    }
+    case 'upgrade': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} upgraded P#${pid}` : `${who} upgraded world`;
+    }
+    case 'boost': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid)
+        ? `${who} burned 25 $ASTRAL (+15 ships at P#${pid})`
+        : `${who} burned 25 $ASTRAL (+15 ships)`;
+    }
+    case 'capture': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} captured P#${pid}` : `${who} captured a world`;
+    }
+    case 'battle': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} fought battle at P#${pid}` : `${who} fought battle`;
+    }
+    case 'doctrine':
+      return `${who} armed AI Admiral`;
+    case 'nn_act':
+      return `${who} On-Chain Neural AI executed action`;
+    case 'ai_move': {
+      const to = pickNum('to_planet', 'to', 'target') ?? (arr && arr.length >= 2 ? Number(arr[1]) : num);
+      return to !== null && !Number.isNaN(to) ? `${who} AI Admiral moved fleet → P#${to}` : `${who} AI Admiral moved fleet`;
+    }
+    case 'ai_drop': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} AI Admiral dropped ships at P#${pid}` : `${who} AI Admiral dropped ships`;
+    }
+    case 'ai_shld': {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} AI Admiral raised shields at P#${pid}` : `${who} AI Admiral raised shields`;
+    }
+    case 'harvest':
+      return `${who} harvested resources`;
+    case 'nomad': {
+      const pid = pickNum('planet_id', 'planet', 'to') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} moved Mothership → P#${pid}` : `${who} moved Mothership`;
+    }
+    case 'reveal': {
+      const pid = pickNum('planet_id', 'planet', 'to') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      return pid !== null && !Number.isNaN(pid) ? `${who} revealed stealth at P#${pid}` : `${who} revealed stealth fleet`;
+    }
+    default: {
+      const pid = pickNum('planet_id', 'planet', 'id') ?? num;
+      return pid !== null && !Number.isNaN(pid) ? `${who} ${topic} (P#${pid})` : `${who} ${topic}`;
+    }
+  }
+}
+
 const DEFAULT_RPC =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_RPC_URL) ||
   'https://soroban-testnet.stellar.org';
@@ -499,6 +593,68 @@ export class StellarBridge {
     } catch {
       // ignore transient RPC read error
     }
+  }
+
+  /** Fetch recent Soroban contract events from Stellar Testnet RPC, newest first. */
+  async fetchRecentContractEvents(lookbackLedgers = 4000): Promise<ChainEventRecord[]> {
+    if (this.practiceLocalOnly || !this.contractId || !this.rpcConnected || this.latestLedger <= 0) {
+      return [];
+    }
+
+    const queryEvents = async (lookback: number) =>
+      this.rpcServer.getEvents({
+        startLedger: Math.max(1, this.latestLedger - lookback),
+        filters: [{ type: 'contract', contractIds: [this.contractId] }],
+        limit: 25,
+      });
+
+    let res: rpc.Api.GetEventsResponse;
+    try {
+      res = await queryEvents(lookbackLedgers);
+    } catch {
+      if (lookbackLedgers <= 500) return [];
+      try {
+        res = await queryEvents(500);
+      } catch {
+        return [];
+      }
+    }
+
+    const records: ChainEventRecord[] = [];
+    for (const ev of res.events || []) {
+      let topic = 'event';
+      let owner = '';
+      let val: unknown = null;
+      try {
+        if (ev.topic && ev.topic.length > 0) {
+          const rawTopic = scValToNative(ev.topic[0]);
+          if (rawTopic !== undefined && rawTopic !== null) topic = String(rawTopic);
+        }
+        if (ev.topic && ev.topic.length > 1) {
+          const rawOwner = scValToNative(ev.topic[1]);
+          if (typeof rawOwner === 'string' && (rawOwner.startsWith('G') || rawOwner.startsWith('C'))) {
+            owner = rawOwner;
+          }
+        }
+        if (ev.value) {
+          val = scValToNative(ev.value);
+        }
+      } catch {
+        // fallback to default topic/owner/val
+      }
+
+      records.push({
+        id: ev.id,
+        ledger: ev.ledger,
+        txHash: ev.txHash,
+        topic,
+        owner,
+        summary: formatContractEventSummary(topic, owner, val),
+        url: explorerTxUrl(ev.txHash),
+      });
+    }
+
+    return records.reverse();
   }
 
   /** Lightweight read-only simulation of get_commander(owner) to check on-chain faction enrollment. */

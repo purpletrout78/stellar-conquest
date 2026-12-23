@@ -104,7 +104,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   border-top: 2px solid rgba(56, 189, 248, 0.55);
   border-radius: 10px;
   padding: 6px 8px;
-  max-width: 245px;
+  max-width: 268px;
   max-height: 210px;
   overflow-y: auto;
   pointer-events: auto;
@@ -277,6 +277,13 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   font-variant-numeric: tabular-nums;
 }
 .world-ships { color: var(--mint); font-weight: 600; }
+.world-mothership { font-size: 10.5px; line-height: 1; }
+.my-worlds-empty {
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 4px 2px;
+}
 .world-threat {
   color: var(--rose);
   font-weight: 700;

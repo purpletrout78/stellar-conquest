@@ -651,6 +651,26 @@ function myHomePlanetId(): number {
 
 let lastMyWorldsSig = '';
 const collapsedSystems = new Set<number>();
+const collapsedSpectateEmpires = new Set<string>();
+const seenSpectatorEventIds = new Set<string>();
+let spectatorEventsBusy = false;
+
+async function loadSpectatorEvents(): Promise<void> {
+  if (mode !== 'spectate' || spectatorEventsBusy || !stellar.status.contractId) return;
+  spectatorEventsBusy = true;
+  try {
+    const events = await stellar.fetchRecentContractEvents();
+    if (mode !== 'spectate') return;
+    const fresh = events.filter((ev) => !seenSpectatorEventIds.has(ev.id));
+    for (let i = fresh.length - 1; i >= 0; i--) {
+      const ev = fresh[i];
+      seenSpectatorEventIds.add(ev.id);
+      pushFeed(ev.summary, ev.url, `L#${ev.ledger} ↗`);
+    }
+  } finally {
+    spectatorEventsBusy = false;
+  }
+}
 
 let hideLabels = false;
 let hideHudUi = false;
@@ -751,14 +771,146 @@ function focusStarSystem(systemId: number, fallbackPlanets: PlanetSim[]): void {
   snd.fx('select');
 }
 
-/** Update the compact My Worlds navigator panel grouped by Star System when its signature changes. */
+/** Update the compact My Worlds / Live Empires navigator panel when its signature changes. */
 function updateMyWorldsPanel(): void {
   const panel = $('#my-worlds');
-  if (mode !== 'play') {
+  if (mode !== 'play' && mode !== 'spectate') {
     panel.hidden = true;
     lastMyWorldsSig = '';
     return;
   }
+
+  const prevBtn = $('#btn-prev-world');
+  const nextBtn = $('#btn-next-world');
+  prevBtn.hidden = mode === 'spectate';
+  nextBtn.hidden = mode === 'spectate';
+
+  if (mode === 'spectate') {
+    panel.hidden = false;
+    const byOwner = new Map<string, PlanetSim[]>();
+    for (const p of sim.planets) {
+      if (!p.owner) continue;
+      const group = byOwner.get(p.owner);
+      if (group) group.push(p);
+      else byOwner.set(p.owner, [p]);
+    }
+
+    const empires = [...byOwner.entries()]
+      .map(([owner, planets]) => {
+        const sortedPlanets = [...planets].sort((a, b) => b.ships - a.ships || a.id - b.id);
+        const totalShips = sortedPlanets.reduce((sum, p) => sum + p.ships, 0);
+        const hasMothership = sim.motherships.some((m) => m.alive && m.owner === owner);
+        return { owner, planets: sortedPlanets, totalShips, hasMothership };
+      })
+      .sort((a, b) => b.planets.length - a.planets.length || b.totalShips - a.totalShips);
+
+    const curSel = [...selected][0] ?? -1;
+    const threatened = new Set<number>();
+    for (const f of sim.fleets) {
+      if (f.mission === 0 && (!f.isStealth || f.revealed)) {
+        const target = sim.planets[f.toPlanet];
+        if (target && target.owner !== f.owner) threatened.add(f.toPlanet);
+      }
+    }
+
+    const collapsedKey = [...collapsedSpectateEmpires].sort().join(',');
+    const sig = `spectate||${collapsedKey}||${curSel}||${empires
+      .map(
+        (e) =>
+          `${e.owner}:${e.hasMothership ? 1 : 0}:${e.planets
+            .map((p) => `${p.id}:${p.ships}:${threatened.has(p.id) ? 1 : 0}`)
+            .join(',')}`,
+      )
+      .join('|')}`;
+    if (sig === lastMyWorldsSig) return;
+    lastMyWorldsSig = sig;
+
+    $('#my-worlds-title').textContent = `LIVE EMPIRES (${empires.length})`;
+    const list = $('#my-worlds-list');
+
+    if (empires.length === 0) {
+      list.replaceChildren(el('div', 'my-worlds-empty', 'No active empires yet — join to claim the first world!'));
+      return;
+    }
+
+    const groups: HTMLElement[] = [];
+    for (const emp of empires) {
+      const { owner, planets, totalShips, hasMothership } = emp;
+      const faction = planets[0].faction;
+      const fac = FACTIONS[faction];
+      const isCollapsed = collapsedSpectateEmpires.has(owner);
+      const hasThreat = planets.some((p) => threatened.has(p.id));
+
+      const groupEl = el('div', 'sys-group');
+      const headEl = el('div', 'sys-head');
+
+      const toggleBtn = el('button', 'sys-toggle', isCollapsed ? '▸' : '▾') as HTMLButtonElement;
+      toggleBtn.type = 'button';
+      toggleBtn.title = isCollapsed ? 'Expand empire' : 'Collapse empire';
+      toggleBtn.onclick = () => {
+        if (collapsedSpectateEmpires.has(owner)) collapsedSpectateEmpires.delete(owner);
+        else collapsedSpectateEmpires.add(owner);
+        snd.fx('ui');
+        updateMyWorldsPanel();
+      };
+
+      const focusBtn = el('button', 'sys-focus-btn') as HTMLButtonElement;
+      focusBtn.type = 'button';
+      focusBtn.title = `Focus ${fac.short} [${shortAddr(owner)}]`;
+
+      const titleWrap = el('span', 'sys-title-wrap');
+      const dot = el('span', 'sys-dot');
+      dot.style.background = fac.color;
+      dot.style.boxShadow = `0 0 6px ${fac.color}`;
+      const empName = el('span', 'sys-name', `${fac.short} [${shortAddr(owner)}] (${planets.length})`);
+      titleWrap.append(dot, empName);
+
+      const empMeta = el('span', 'sys-meta');
+      if (hasMothership) {
+        const ms = el('span', 'world-mothership', '🚀');
+        ms.title = 'Active Mothership';
+        empMeta.append(ms);
+      }
+      if (hasThreat) {
+        const threat = el('span', 'world-threat', '⚔');
+        threat.title = 'Empire world under attack!';
+        empMeta.append(threat);
+      }
+      empMeta.append(el('span', 'world-ships', `🛡 ${totalShips}`));
+
+      focusBtn.append(titleWrap, empMeta);
+      focusBtn.onclick = () => selectAndFocusPlanet(planets[0].id, 165);
+
+      headEl.append(toggleBtn, focusBtn);
+      groupEl.append(headEl);
+
+      if (!isCollapsed) {
+        const planetsWrap = el('div', 'sys-planets');
+        for (const p of planets) {
+          const btn = el('button', p.id === curSel ? 'world-pill active' : 'world-pill') as HTMLButtonElement;
+          btn.type = 'button';
+          const name = el('span', 'world-name', p.def.name);
+          const meta = el('span', 'world-meta');
+          if (threatened.has(p.id)) {
+            const threat = el('span', 'world-threat', '⚔');
+            threat.title = 'Enemy fleet incoming!';
+            meta.append(threat);
+          }
+          meta.append(el('span', 'world-ships', `🛡 ${p.ships}`));
+          btn.append(name, meta);
+          btn.onclick = () => selectAndFocusPlanet(p.id, 135);
+          planetsWrap.append(btn);
+        }
+        groupEl.append(planetsWrap);
+      }
+
+      groups.push(groupEl);
+    }
+
+    list.replaceChildren(...groups);
+    return;
+  }
+
   const owned = getMyOwnedPlanets();
   if (owned.length === 0) {
     panel.hidden = true;
@@ -777,7 +929,7 @@ function updateMyWorldsPanel(): void {
 
   const curSel = [...selected][0] ?? -1;
   const collapsedKey = [...collapsedSystems].sort((a, b) => a - b).join(',');
-  const sig = `${collapsedKey}||${owned
+  const sig = `play||${collapsedKey}||${owned
     .map((p) => `${p.id}:${p.ships}:${p.id === curSel ? 1 : 0}:${threatened.has(p.id) ? 1 : 0}`)
     .join('|')}`;
   if (sig === lastMyWorldsSig) return;
@@ -1016,9 +1168,12 @@ function enterSpectatorMode(): void {
   paused = false;
   targetMode = 'none';
   selected.clear();
+  seenSpectatorEventIds.clear();
+  feedItems.length = 0;
   closeMenu();
   hud.hidden = false;
-  $('#tl').hidden = true;
+  $('#tl').hidden = false;
+  $('#res').hidden = true;
   $('#tr').hidden = false;
   $('#top-actions').hidden = true;
   $('#admiral-box').hidden = true;
@@ -1030,6 +1185,8 @@ function enterSpectatorMode(): void {
   const claimed = sim.planets.filter((p) => p.faction !== 0).length;
   pushFeed(`Spectating live galaxy (L#${sim.ledger.toLocaleString()} · ${claimed}/${sim.planets.length} worlds claimed)`);
   if (stellar.status.contractId) void stellar.fetchContractGalaxy();
+  void loadSpectatorEvents();
+  updateMyWorldsPanel();
   updateDock();
 }
 
@@ -1090,6 +1247,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   feedItems.length = 0;
 
   $('#tl').hidden = false;
+  $('#res').hidden = false;
   $('#tr').hidden = false;
   $('#top-actions').hidden = false;
   $('#feed').hidden = false;
@@ -2980,6 +3138,10 @@ if (stellar.cloudKeeperAddress) {
     void triggerCloudKeeperPing();
   }, 45_000);
 }
+
+setInterval(() => {
+  if (mode === 'spectate') void loadSpectatorEvents();
+}, 15_000);
 
 (window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
 
