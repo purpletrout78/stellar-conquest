@@ -11,12 +11,12 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 | Item | Value |
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| **Contract ID** | `CDSHKWIN4ESQ4I2VEK2Z23NIC3FTKKV46HZ5QHEVWJKC3CYFKPCPZHA3` |
-| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CDSHKWIN4ESQ4I2VEK2Z23NIC3FTKKV46HZ5QHEVWJKC3CYFKPCPZHA3 |
+| **Contract ID** | `CBGB5NRE4QFTQCVJLDT3SMJFUZTKPU66O3DJMV25QRRA2SRXVPRNVWDM` |
+| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CBGB5NRE4QFTQCVJLDT3SMJFUZTKPU66O3DJMV25QRRA2SRXVPRNVWDM |
 | **Deployer Address** | `GBCJN7HMJDDAUABNSOVJDRKDK7MYR5XZM7EKI7JJG66THGHZTYRVB2RO` |
-| **WASM Upload TX** | [`94bc6d1d…dc89`](https://stellar.expert/explorer/testnet/tx/94bc6d1d76c7af3e576bf79da443548f4ef24e108e0db9a19fb4f632619bdc89) |
-| **Deploy TX** | [`80377c16…2b29`](https://stellar.expert/explorer/testnet/tx/80377c16784f4e15e888345357c139ba2d0b13f99fdfcc90a2ae2935291f2b29) |
-| **Galaxy Init TX (42 Worlds)** | [`62921454…c8dd`](https://stellar.expert/explorer/testnet/tx/62921454621946990100286b72a71599cb47cd1403d47ade90a6c1409d79c8dd) |
+| **WASM Upload TX** | [`ff418cac…96bd`](https://stellar.expert/explorer/testnet/tx/ff418cacb1e47ac9bdc13759c5578ebebd9c049d6cc49340e5cb317a13d496bd) |
+| **Deploy TX** | [`4f34367c…6fdc`](https://stellar.expert/explorer/testnet/tx/4f34367ccaa569b6d8e3398e145cecc09f8e5f3a8908bf9901ad933064ce6fdc) |
+| **Galaxy Init TX (42 Worlds, L#6397698)** | [`ad5286c6…0db3`](https://stellar.expert/explorer/testnet/tx/ad5286c66153bb09f7c2371cc61517e01591445699777cd560770bc327ba0db3) |
 
 ---
 
@@ -28,8 +28,9 @@ Every feature below is genuinely implemented in [`contracts/stellar-conquest/src
 2. **Idempotent Multi-Player Galaxy Joining (`join_galaxy`)** — Supports up to 42 concurrent commanders (one per unclaimed world). If a faction's default homeworld is already claimed, the contract automatically assigns an unclaimed outer planet. Calling `join_galaxy` again from an existing commander returns cleanly without granting extra free planets.
 3. **Escrowed SHA-256 Commit–Reveal Stealth Fleets (`commit_stealth_fleet` / `reveal_stealth_fleet`)** — Players hide fleet strength from rivals in transit by committing `sha256(ships_u32_le || salt_32_bytes)` on-chain while **escrowing `escrow_ships` from their origin planet up front**. On arrival, clicking **`◈ Reveal`** proves the commitment on-chain (`1 <= ships <= escrow_ships`), launches the revealed assault, and refunds unused decoy ships (`escrow_ships - ships`) to the origin planet. *(Note: This uses standard SHA-256 commit–reveal, not ZK-SNARKs.)*
 4. **In-Contract `$ASTRAL` Game Currency (`astral_balance` / `claim_astral_reward` / `spend_astral_boost`)** — New commanders start with `40 $ASTRAL` directly in their contract balance and earn additional claimable `$ASTRAL` from capturing planets and holding Core Relics. Players can claim rewards via the HUD **`Claim`** button and burn `25 $ASTRAL` for an instant +15 Vanguard ship drop. *(Note: `$ASTRAL` is an internal Soroban game balance ledger with `astral_balance` / `astral_transfer`, not a full SEP-41 wallet asset interface.)*
-5. **On-Chain AI Admiral Doctrine (`set_admiral_doctrine` / `execute_doctrine_order`)** — Commanders sign once to store a policy-capped offline defense doctrine on Soroban (tactical posture, garrison scramble %, Alloy & `$ASTRAL` spending caps, expiry ledger, and delegated agent wallet). While offline, an autonomous agent (`pnpm agent`) can read the galaxy state and execute defensive orders strictly within the contract-enforced caps.
-6. **Varial Wallet (`@stellar/varial-sdk` v7) + Instant Testnet Key** — Every on-chain gameplay action opens an explicit confirmation popup before signing and broadcasting to Stellar Testnet.
+5. **On-Chain AI Admiral Doctrine (`set_admiral_doctrine` / `execute_doctrine_order`)** — Commanders sign once to store a policy-capped offline defense doctrine on Soroban (tactical posture, garrison scramble %, Alloy & `$ASTRAL` spending caps, expiry ledger, and delegated agent wallet). While offline, an autonomous agent (`pnpm agent -- --watch` for continuous monitoring) can read the galaxy state and execute defensive orders strictly within the contract-enforced caps.
+6. **Soroban Persistent Storage & Contract-Enforced Authorization** — Galaxy, commander, fleet, and doctrine entries use Soroban persistent storage with automatic TTL extension on writes, and every `execute_doctrine_order` call enforces `delegate_agent.require_auth()`, expiry ledger, posture rules, and spending caps directly inside the contract.
+7. **Varial Wallet (`@stellar/varial-sdk` v7) + Instant Testnet Key** — Every on-chain gameplay action opens an explicit confirmation popup before signing and broadcasting to Stellar Testnet.
 
 ### What Is Client-Side vs On-Chain
 - **On-Chain (Soroban Testnet)**: Planet ownership, garrison counts, upgrades, fleet launches & arrivals, SHA-256 stealth commit–reveal with ship escrow, battle settlement (`resolve_arrivals` + lazy settlement in `get_galaxy`), `$ASTRAL` balances, commander resource ledgers, and AI Admiral Doctrine caps.
@@ -66,6 +67,9 @@ Open the local URL printed by Vite (typically `http://localhost:5173`):
 ```bash
 # Inspect doctrine and defend any threatened world on-chain:
 OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent
+
+# Or run continuously in watch mode (polls ledgers & executes signed orders):
+OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent -- --watch
 
 # Or test a safe policy-capped Aegis Shield upgrade on-chain:
 OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent -- --demo

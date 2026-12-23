@@ -739,10 +739,11 @@ export class PlanetSurfaceScene {
   cam = new T.PerspectiveCamera(56, 1, 0.3, 1400);
 
   planetId = -1;
-  walkNormal = new T.Vector3(0.24, 0.9, 0.36).normalize();
-  walkYaw = 0.25;
-  walkPitch = -0.3;
-  aerialAlt = 1.38; // [1.22 .. 1.95] * SURFACE_R — always well above mountains & trees
+  walkNormal = new T.Vector3(0.22, 0.91, 0.35).normalize();
+  moveFwd = new T.Vector3(0, 0, -1);
+  lookYaw = 0;
+  lookPitch = -0.22;
+  aerialAlt = 1.18; // [1.10 .. 1.85] * SURFACE_R — near-surface hover above terrain & props
 
   private sunDir = new T.Vector3(0.55, 0.45, -0.7).normalize();
   private dayFactor = 1;
@@ -804,6 +805,7 @@ export class PlanetSurfaceScene {
   private sparkList: SurfaceSpark[] = [];
 
   constructor() {
+    this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
     // Realistic spherical Day / Twilight / Night atmospheric + cosmic sky dome
     this.skyMat = new T.ShaderMaterial({
       side: T.BackSide,
@@ -966,12 +968,20 @@ export class PlanetSurfaceScene {
     this.clearWorld();
     this.planetId = bp.id;
     this.walkNormal.set(0.22, 0.91, 0.35).normalize();
-    this.walkYaw = 0.28;
-    this.walkPitch = -0.32;
-    this.aerialAlt = 1.38;
+    this.moveFwd.set(0, 0, -1);
+    this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
+    this.lookYaw = 0;
+    this.lookPitch = -0.22;
+    this.aerialAlt = 1.18;
     this.walkVelF = 0;
     this.walkVelR = 0;
     this.shake = 0;
+    const startH = Math.max(
+      0,
+      samplePlanetTerrain(this.walkNormal.x, this.walkNormal.y, this.walkNormal.z, bp.seed, bp.biome),
+    );
+    const startR = Math.max(SURFACE_R * this.aerialAlt, SURFACE_R * (1 + startH * 0.72) + 4.8);
+    this.cam.position.copy(this.walkNormal).multiplyScalar(startR);
 
     // Orient sun direction toward the star system's Sun (with gentle elevation tilt so day & night hemispheres are clear!)
     const toSunX = sys.x - bp.x;
@@ -1399,8 +1409,8 @@ export class PlanetSurfaceScene {
   }
 
   look(dx: number, dy: number): void {
-    this.walkYaw -= dx * 0.0055;
-    this.walkPitch = T.MathUtils.clamp(this.walkPitch - dy * 0.005, -1.22, 1.18);
+    this.lookYaw -= dx * 0.0055;
+    this.lookPitch = T.MathUtils.clamp(this.lookPitch - dy * 0.005, -1.35, 1.35);
   }
 
   fly(fwd: number, right: number, dt: number): void {
@@ -1409,26 +1419,26 @@ export class PlanetSurfaceScene {
     this.walkVelR += (right - this.walkVelR) * damp;
     if (Math.abs(this.walkVelF) < 0.004 && Math.abs(this.walkVelR) < 0.004) return;
 
-    const ref = Math.abs(this.walkNormal.y) > 0.92 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
-    const east = new T.Vector3().crossVectors(ref, this.walkNormal).normalize();
-    const north = new T.Vector3().crossVectors(this.walkNormal, east).normalize();
-    const heading = new T.Vector3()
-      .addScaledVector(north, Math.cos(this.walkYaw))
-      .addScaledVector(east, Math.sin(this.walkYaw))
+    const oldNormal = v1.copy(this.walkNormal);
+    const moveRight = v2.crossVectors(this.moveFwd, this.walkNormal).normalize();
+    const spd = 0.56 * dt;
+    const newNormal = v3
+      .copy(this.walkNormal)
+      .addScaledVector(this.moveFwd, this.walkVelF * spd)
+      .addScaledVector(moveRight, this.walkVelR * spd)
       .normalize();
-    const strafe = new T.Vector3().crossVectors(heading, this.walkNormal).normalize();
 
-    const spd = 0.62 * dt;
-    this.walkNormal
-      .addScaledVector(heading, this.walkVelF * spd)
-      .addScaledVector(strafe, this.walkVelR * spd)
-      .normalize();
+    q4.setFromUnitVectors(oldNormal, newNormal);
+    this.walkNormal.copy(newNormal);
+    // Parallel-transport moveFwd along the sphere so movement never flips at the poles
+    this.moveFwd.applyQuaternion(q4);
+    this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
   }
 
   /** Adjust altitude; returns true when scrolling out past max altitude to exit back to galaxy. */
   zoom(delta: number): boolean {
-    if (delta > 0 && this.aerialAlt >= 1.9) return true;
-    this.aerialAlt = T.MathUtils.clamp(this.aerialAlt + Math.sign(delta) * 0.1, 1.24, 1.95);
+    if (delta > 0 && this.aerialAlt >= 1.82) return true;
+    this.aerialAlt = T.MathUtils.clamp(this.aerialAlt + Math.sign(delta) * 0.08, 1.10, 1.85);
     return false;
   }
 
@@ -1629,24 +1639,31 @@ export class PlanetSurfaceScene {
     this.orbitShuttles.instanceMatrix.needsUpdate = true;
     if (this.orbitShuttles.instanceColor) this.orbitShuttles.instanceColor.needsUpdate = true;
 
-    // Update smooth Aerial Hover-Scout Camera
-    const ref = Math.abs(this.walkNormal.y) > 0.92 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
-    const east = new T.Vector3().crossVectors(ref, this.walkNormal).normalize();
-    const north = new T.Vector3().crossVectors(this.walkNormal, east).normalize();
-    const heading = new T.Vector3()
-      .addScaledVector(north, Math.cos(this.walkYaw))
-      .addScaledVector(east, Math.sin(this.walkYaw))
+    // Update smooth Near-Surface Hover Camera with 100% decoupled 360° free-look
+    const moveRight = v3.crossVectors(this.moveFwd, this.walkNormal).normalize();
+    const lookHoriz = v4
+      .copy(this.moveFwd)
+      .multiplyScalar(Math.cos(this.lookYaw))
+      .addScaledVector(moveRight, Math.sin(this.lookYaw))
       .normalize();
-    const lookDir = new T.Vector3()
-      .addScaledVector(heading, Math.cos(this.walkPitch))
-      .addScaledVector(this.walkNormal, Math.sin(this.walkPitch))
+    const lookDir = v1
+      .copy(lookHoriz)
+      .multiplyScalar(Math.cos(this.lookPitch))
+      .addScaledVector(this.walkNormal, Math.sin(this.lookPitch))
       .normalize();
 
-    const eye = v1.copy(this.walkNormal).multiplyScalar(SURFACE_R * this.aerialAlt);
-    const look = v2.copy(eye).addScaledVector(lookDir, 45);
+    const terrainH = Math.max(
+      0,
+      samplePlanetTerrain(this.walkNormal.x, this.walkNormal.y, this.walkNormal.z, ps.def.seed, ps.def.biome),
+    );
+    const terrainR = SURFACE_R * (1 + terrainH * 0.72);
+    const targetR = Math.max(SURFACE_R * this.aerialAlt, terrainR + 4.8);
+
+    const eye = v2.copy(this.walkNormal).multiplyScalar(targetR);
+    this.cam.position.lerp(eye, 1 - Math.exp(-dt * 10));
+    const lookTarget = v2.copy(this.cam.position).addScaledVector(lookDir, 45);
     this.cam.up.copy(this.walkNormal);
-    this.cam.position.lerp(eye, 1 - Math.exp(-dt * 9));
-    this.cam.lookAt(look);
+    this.cam.lookAt(lookTarget);
     this.scene.getObjectByName('surface-sky')?.position.copy(this.cam.position);
 
     // Live Orbital Battle VFX overhead & on the terrain whenever planet is contested or under revealed attack!
@@ -1667,11 +1684,11 @@ export class PlanetSurfaceScene {
         this.battleTimer = 0.2 + Math.random() * 0.25;
         const strikeDir = new T.Vector3()
           .copy(this.walkNormal)
-          .addScaledVector(heading, 0.45 + (Math.random() - 0.5) * 0.5)
-          .addScaledVector(east, (Math.random() - 0.5) * 0.6)
+          .addScaledVector(lookHoriz, 0.45 + (Math.random() - 0.5) * 0.5)
+          .addScaledVector(moveRight, (Math.random() - 0.5) * 0.6)
           .normalize();
         const impact = strikeDir.clone().multiplyScalar(SURFACE_R * 1.02);
-        const skyOrigin = strikeDir.clone().multiplyScalar(SURFACE_R * 2.6).addScaledVector(heading, 24);
+        const skyOrigin = strikeDir.clone().multiplyScalar(SURFACE_R * 2.6).addScaledVector(lookHoriz, 24);
         if (this.beamList.length < 90) {
           this.beamList.push({
             a: skyOrigin,

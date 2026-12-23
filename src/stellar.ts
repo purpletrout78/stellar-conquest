@@ -73,7 +73,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CDSHKWIN4ESQ4I2VEK2Z23NIC3FTKKV46HZ5QHEVWJKC3CYFKPCPZHA3';
+  'CBGB5NRE4QFTQCVJLDT3SMJFUZTKPU66O3DJMV25QRRA2SRXVPRNVWDM';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -414,6 +414,94 @@ export class StellarBridge {
       }
     } catch {
       // ignore transient RPC read error
+    }
+  }
+
+  /** Lightweight read-only simulation of get_commander(owner) to check on-chain faction enrollment. */
+  async fetchCommanderInfo(ownerAddr?: string): Promise<{
+    joined: boolean;
+    faction: FactionId;
+    alloy: number;
+    crystal: number;
+    flux: number;
+    shardId: number;
+  } | null> {
+    const addr = ownerAddr || this.ownerAddress;
+    if (!addr || !this.contractId || !this.rpcConnected) return null;
+    try {
+      const sourceAccount = await this.rpcServer.getAccount(addr).catch(() => null);
+      if (!sourceAccount) return null;
+      const contract = new Contract(this.contractId);
+      const tx = new TransactionBuilder(sourceAccount, {
+        fee: BASE_FEE,
+        networkPassphrase: this.passphrase,
+      })
+        .addOperation(contract.call('get_commander', new Address(addr).toScVal()))
+        .setTimeout(30)
+        .build();
+
+      const simRes = await this.rpcServer.simulateTransaction(tx);
+      if (!rpc.Api.isSimulationSuccess(simRes)) return null;
+      const cmdNative = simRes.result?.retval ? scValToNative(simRes.result.retval) : null;
+      if (!cmdNative) {
+        return { joined: false, faction: 0 as FactionId, alloy: 0, crystal: 0, flux: 0, shardId: 0 };
+      }
+      return {
+        joined: true,
+        faction: Number(cmdNative.faction || 0) as FactionId,
+        alloy: Number(cmdNative.alloy || 0),
+        crystal: Number(cmdNative.crystal || 0),
+        flux: Number(cmdNative.flux || 0),
+        shardId: Number(cmdNative.shard_id || 1),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lightweight read-only simulation of get_admiral_doctrine(owner) for real on-chain spending sync. */
+  async fetchAdmiralDoctrine(ownerAddr?: string): Promise<{
+    active: boolean;
+    posture: number;
+    autoDefendRatio: number;
+    maxAlloySpend: number;
+    maxAstralSpend: number;
+    alloySpent: number;
+    astralSpent: number;
+    delegateAgent: string;
+    expiresLedger: number;
+  } | null> {
+    const addr = ownerAddr || this.ownerAddress;
+    if (!addr || !this.contractId || !this.rpcConnected) return null;
+    try {
+      const sourceAccount = await this.rpcServer.getAccount(addr).catch(() => null);
+      if (!sourceAccount) return null;
+      const contract = new Contract(this.contractId);
+      const tx = new TransactionBuilder(sourceAccount, {
+        fee: BASE_FEE,
+        networkPassphrase: this.passphrase,
+      })
+        .addOperation(contract.call('get_admiral_doctrine', new Address(addr).toScVal()))
+        .setTimeout(30)
+        .build();
+
+      const simRes = await this.rpcServer.simulateTransaction(tx);
+      if (!rpc.Api.isSimulationSuccess(simRes)) return null;
+      const docNative = simRes.result?.retval ? scValToNative(simRes.result.retval) : null;
+      if (!docNative) return null;
+      return {
+        active: Boolean(docNative.active),
+        posture: Number(docNative.posture || 0),
+        autoDefendRatio: Number(docNative.auto_defend_ratio || 50),
+        maxAlloySpend: Number(docNative.max_alloy_spend || 0),
+        maxAstralSpend: Number(docNative.max_astral_spend || 0),
+        alloySpent: Number(docNative.alloy_spent || 0),
+        astralSpent: Number(docNative.astral_spent || 0),
+        delegateAgent: String(docNative.delegate_agent || ''),
+        expiresLedger: Number(docNative.expires_ledger || 0),
+      };
+    } catch {
+      return null;
     }
   }
 

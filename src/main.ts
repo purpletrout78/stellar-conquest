@@ -50,11 +50,67 @@ let gameKind: 'persistent' | 'practice' = 'persistent';
 let paused = false;
 let signing = false;
 let playerFaction: FactionId = 1;
+let enrolledFaction: FactionId | 0 = 0;
+let enrolledOwner = '';
+let enrolledContractId = '';
 let difficulty = 1;
 let dispatchRatio = 0.5;
 let targetMode: 'none' | 'attack' | 'scout' | 'stealth' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
+
+function playerTag(owner: string | null | undefined, faction: FactionId): string {
+  if (faction === 0) return 'Unclaimed Frontier';
+  const facShort = FACTIONS[faction]?.short || 'Empire';
+  if (!owner) return facShort;
+  if (owner === myAddr()) return `You (${facShort})`;
+  if (owner.startsWith('G') && owner.length > 10) return `${facShort} [${shortAddr(owner)}]`;
+  const cmdName = sim.commanders.get(owner)?.name;
+  return cmdName ? `${facShort} [${cmdName}]` : `${facShort} [${owner}]`;
+}
+
+async function syncEnrolledCommander(): Promise<void> {
+  const st = stellar.status;
+  if (!st.ownerAddress || !st.contractId || !st.rpcConnected) {
+    if (st.ownerAddress !== enrolledOwner || st.contractId !== enrolledContractId) {
+      enrolledFaction = 0;
+      enrolledOwner = st.ownerAddress;
+      enrolledContractId = st.contractId;
+    }
+    return;
+  }
+  enrolledOwner = st.ownerAddress;
+  enrolledContractId = st.contractId;
+  const info = await stellar.fetchCommanderInfo(st.ownerAddress);
+  if (!info) return;
+  const prevEnrolled = enrolledFaction;
+  if (info.joined && info.faction >= 1 && info.faction <= 4) {
+    enrolledFaction = info.faction;
+    playerFaction = info.faction;
+  } else {
+    enrolledFaction = 0;
+  }
+  if (prevEnrolled !== enrolledFaction && mode === 'title' && menu.classList.contains('on') && !menu.classList.contains('mid')) {
+    showTitleMenu();
+  }
+}
+
+async function syncOnChainDoctrine(): Promise<void> {
+  if (gameKind !== 'persistent' || !stellar.status.contractId || !stellar.status.ownerAddress) return;
+  const onChain = await stellar.fetchAdmiralDoctrine(stellar.status.ownerAddress);
+  if (!onChain) return;
+  doctrine.active = onChain.active;
+  doctrine.posture = onChain.posture;
+  doctrine.autoDefendRatio = onChain.autoDefendRatio;
+  doctrine.maxAlloySpend = onChain.maxAlloySpend;
+  doctrine.maxAstralSpend = onChain.maxAstralSpend;
+  doctrine.alloySpent = onChain.alloySpent;
+  doctrine.astralSpent = onChain.astralSpent;
+  doctrine.delegateAgent = onChain.delegateAgent;
+  $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
+  $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
+  updateAdmiralHud();
+}
 
 // On-Chain AI Admiral Doctrine state (stored in Soroban via set_admiral_doctrine)
 const POSTURE_NAMES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
@@ -68,7 +124,7 @@ const doctrine = {
   astralSpent: 0,
   delegateAgent: '',
   ttlLedgers: 1000,
-  lastAction: 'Standby — arm AI Admiral for live in-tab autopilot (run pnpm agent only when browser is closed).',
+  lastAction: 'Standby — arm AI Admiral (Persistent: authorizes pnpm agent -- --watch · Practice: local autopilot).',
   lastIdleKey: '',
   lastLedger: 0,
   log: [] as string[],
@@ -105,6 +161,16 @@ function updateAdmiralHud(): void {
 
 function runAdmiralKeeperTick(): void {
   if (!doctrine.active || mode !== 'play') return;
+  if (gameKind === 'persistent') {
+    const postureName = POSTURE_NAMES[doctrine.posture] || 'Defensive';
+    const msg = `On-Chain Doctrine ARMED (${postureName}) · Waiting for delegated CLI agent (pnpm agent -- --watch) to execute signed Soroban orders`;
+    if (doctrine.lastAction !== msg) {
+      recordAdmiralActivity(msg, false, 'persistent-armed');
+    } else {
+      updateAdmiralHud();
+    }
+    return;
+  }
   const owner = myAddr();
   const cmd = sim.commanders.get(owner);
   if (!cmd) return;
@@ -518,6 +584,9 @@ stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
     sim.rebaseLedger(seq);
   }
   updateLedgerHud();
+  if (stellar.status.rpcConnected && stellar.status.ownerAddress && (stellar.status.ownerAddress !== enrolledOwner || stellar.status.contractId !== enrolledContractId)) {
+    void syncEnrolledCommander();
+  }
   if (mode === 'title' && menu.classList.contains('on') && !menu.classList.contains('mid')) {
     refreshTitleStatus();
   }
@@ -525,6 +594,9 @@ stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
 
 stellar.onStatus = () => {
   updateLedgerHud();
+  if (stellar.status.rpcConnected && stellar.status.ownerAddress && (stellar.status.ownerAddress !== enrolledOwner || stellar.status.contractId !== enrolledContractId)) {
+    void syncEnrolledCommander();
+  }
   if (mode === 'title' && menu.classList.contains('on') && !menu.classList.contains('mid')) {
     refreshTitleStatus();
   }
@@ -555,6 +627,9 @@ stellar.onChainSnapshot = (snap) => {
       }
     }
     if (mode === 'play' || mode === 'spectate') {
+      if (mode === 'play' && gameKind === 'persistent' && doctrine.active && snap.ledger % 4 === 0) {
+        void syncOnChainDoctrine();
+      }
       drainSimEvents();
       updateDock();
     } else {
@@ -635,18 +710,40 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   gameKind = kind;
   stellar.practiceLocalOnly = kind === 'practice';
   const startL = stellar.status.latestLedger || 6_394_500;
-  const candidateSim = new Sim(2026, startL, difficulty);
-  const homeId = candidateSim.homeworldForFaction(playerFaction);
-  const homeName = candidateSim.planets[homeId].def.name;
-
-  // Require explicit wallet confirmation to claim your homeworld & enter the galaxy!
-  const res = await stellar.confirmAndJoinGalaxy(playerFaction, homeId, homeName);
-  if (!res.ok) {
-    toast(res.rejected ? 'Join cancelled in wallet.' : res.error || 'Could not confirm join TX', 3);
-    return;
+  const addr = myAddr();
+  if (kind === 'persistent' && enrolledFaction !== 0) {
+    playerFaction = enrolledFaction;
   }
 
-  sim = candidateSim;
+  const candidateSim = new Sim(2026, startL, difficulty);
+  let homeId = candidateSim.homeworldForFaction(playerFaction);
+  let homeName = candidateSim.planets[homeId].def.name;
+
+  let alreadyJoinedWithPlanets = false;
+  let joinTxHash: string | undefined;
+
+  if (kind === 'persistent' && enrolledFaction !== 0 && stellar.status.contractId) {
+    sim = candidateSim;
+    await stellar.fetchContractGalaxy();
+    const ownedOnChain = sim.planets.filter((p) => p.owner === addr);
+    if (ownedOnChain.length > 0) {
+      alreadyJoinedWithPlanets = true;
+      homeId = ownedOnChain[0].id;
+      homeName = ownedOnChain[0].def.name;
+    }
+  }
+
+  if (!alreadyJoinedWithPlanets) {
+    // Require explicit wallet confirmation to claim your homeworld & enter the galaxy!
+    const res = await stellar.confirmAndJoinGalaxy(playerFaction, homeId, homeName);
+    if (!res.ok) {
+      toast(res.rejected ? 'Join cancelled in wallet.' : res.error || 'Could not confirm join TX', 3);
+      return;
+    }
+    joinTxHash = res.txHash;
+    sim = candidateSim;
+  }
+
   snd.playing = true;
   paused = false;
   mode = 'play';
@@ -663,24 +760,44 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   $('#hint').textContent =
     'Left-click planet · Drag or Right-click to dispatch · Scroll in closely (or Double-click) to land on Surface View · Every action confirms in Wallet';
 
-  const addr = myAddr();
   const cmdName =
     stellar.status.walletKind !== 'none'
       ? `${FACTIONS[playerFaction].short} (${shortAddr(addr)})`
       : FACTIONS[playerFaction].name;
 
-  sim.joinCommander(addr, cmdName, playerFaction, false, homeId);
+  if (alreadyJoinedWithPlanets) {
+    if (!sim.commanders.has(addr)) {
+      sim.commanders.set(addr, {
+        address: addr,
+        name: cmdName,
+        faction: playerFaction,
+        shardId: 1,
+        alloy: 0,
+        crystal: 0,
+        flux: 0,
+        astral: 0,
+        isBot: false,
+        joinedLedger: sim.ledger,
+        planetsCaptured: sim.planets.filter((p) => p.owner === addr).length,
+        planetsExplored: 0,
+        shipsLaunched: 0,
+      });
+    }
+  } else {
+    sim.joinCommander(addr, cmdName, playerFaction, false, homeId);
+  }
   if (kind === 'practice') {
     sim.populateBots(4);
   }
   sim.events.length = 0;
 
-  // In persistent mode, immediately sync live galaxy state from Soroban so auto-assigned homeworld is focused
+  // In persistent mode, immediately sync live galaxy state from Soroban so auto-assigned homeworld & commander are focused
   let focusId = homeId;
   if (kind === 'persistent' && stellar.status.contractId) {
     await stellar.fetchContractGalaxy();
     const ownedOnChain = sim.planets.find((p) => p.owner === addr);
     if (ownedOnChain) focusId = ownedOnChain.id;
+    void syncOnChainDoctrine();
   }
   const actualHomeName = sim.planets[focusId]?.def.name || homeName;
 
@@ -693,9 +810,9 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   updateDock();
   pushFeed(
     kind === 'persistent'
-      ? `Joined Persistent Galaxy at ${actualHomeName} (L#${sim.ledger})`
+      ? `${alreadyJoinedWithPlanets ? 'Resumed' : 'Joined'} Persistent Galaxy at ${actualHomeName} (L#${sim.ledger})`
       : `Practice vs AI Bots at ${actualHomeName} (L#${sim.ledger})`,
-    res.txHash ? `https://stellar.expert/explorer/testnet/tx/${res.txHash}` : undefined,
+    joinTxHash ? `https://stellar.expert/explorer/testnet/tx/${joinTxHash}` : undefined,
   );
   banner(
     kind === 'persistent' ? 'Persistent Galaxy Live' : 'Practice Sector (AI Bots)',
@@ -970,15 +1087,15 @@ function handleEvent(ev: SimEvent): void {
       snd.fx('ledger');
       break;
     case 'dispatch': {
-      const fac = FACTIONS[ev.fleet.faction]?.short || 'Empire';
+      const who = playerTag(ev.fleet.owner, ev.fleet.faction);
       const fromName = sim.planets[ev.fleet.fromPlanet]?.def.name || `P#${ev.fleet.fromPlanet}`;
       const toName = sim.planets[ev.fleet.toPlanet]?.def.name || `P#${ev.fleet.toPlanet}`;
       if (ev.fleet.isStealth && !ev.fleet.revealed) {
-        pushFeed(`◈ ${fac} launched cloaked fleet: ${fromName} → ${toName}`);
+        pushFeed(`◈ ${who} launched cloaked fleet: ${fromName} → ${toName}`);
       } else if (ev.fleet.mission === 1) {
-        pushFeed(`◎ ${fac} sent scouts (${ev.fleet.ships}) → ${toName}`);
+        pushFeed(`◎ ${who} sent scouts (${ev.fleet.ships}) → ${toName}`);
       } else {
-        pushFeed(`⚔ ${fac} launched ${ev.fleet.ships} ships: ${fromName} → ${toName}`);
+        pushFeed(`⚔ ${who} launched ${ev.fleet.ships} ships: ${fromName} → ${toName}`);
       }
       if (mode === 'spectate' || ev.fleet.faction === playerFaction) snd.fx('launch');
       break;
@@ -990,18 +1107,18 @@ function handleEvent(ev: SimEvent): void {
         pushFeed(`◈ Stealth fleet arrived at ${pname} — click ◈ Reveal!`);
         banner(`Stealth Fleet Arrived at ${pname}`, 'Click "◈ Reveal" (top-right) to strike!', 4.6);
         toast(`Stealth Fleet Arrived at ${pname} — Click ◈ Reveal to Strike!`, 4.2);
-      } else if (mode === 'spectate') {
-        const fac = FACTIONS[ev.faction]?.short || 'Empire';
-        pushFeed(`◈ ${fac} cloaked fleet entered orbit at ${pname}`);
+      } else {
+        const who = playerTag(ev.owner, ev.faction);
+        pushFeed(`◈ ${who} cloaked fleet entered orbit at ${pname}`);
       }
       break;
     }
     case 'upgrade': {
-      const fac = FACTIONS[ev.faction]?.short || 'Empire';
+      const who = playerTag(ev.owner, ev.faction);
       const pname = sim.planets[ev.planetId]?.def.name || `P#${ev.planetId}`;
       const actName = ACTIONS[ev.kind]?.name || 'Structure';
       const tierStr = ev.kind <= 2 ? ` T${ev.level}` : '';
-      pushFeed(`⚙ ${fac} upgraded ${actName}${tierStr} on ${pname}`);
+      pushFeed(`⚙ ${who} upgraded ${actName}${tierStr} on ${pname}`);
       if (mode === 'spectate' || ev.faction === playerFaction) snd.fx('upgrade');
       break;
     }
@@ -1013,7 +1130,8 @@ function handleEvent(ev: SimEvent): void {
       break;
     case 'explore': {
       const pname = sim.planets[ev.planetId].def.name;
-      pushFeed(`${FACTIONS[ev.faction].short} surveyed ${pname}`);
+      const who = playerTag(ev.owner, ev.faction);
+      pushFeed(`${who} surveyed ${pname}`);
       if (mode === 'play' && ev.faction === playerFaction) {
         snd.fx('upgrade');
         banner(
@@ -1026,7 +1144,8 @@ function handleEvent(ev: SimEvent): void {
     }
     case 'stealth_reveal': {
       const pname = sim.planets[ev.planetId].def.name;
-      pushFeed(`◈ Stealth revealed at ${pname}: ${ev.ships} ships!`);
+      const who = playerTag(ev.owner, ev.faction);
+      pushFeed(`◈ ${who} revealed stealth at ${pname}: ${ev.ships} ships!`);
       if (mode === 'spectate' || ev.faction === playerFaction) snd.fx('launch');
       break;
     }
@@ -1044,9 +1163,10 @@ function handleEvent(ev: SimEvent): void {
     }
     case 'battle': {
       const pname = sim.planets[ev.planetId].def.name;
-      const atkName = FACTIONS[ev.attackerFaction].short;
+      const atkWho = playerTag(ev.attackerOwner, ev.attackerFaction);
+      const defWho = ev.defenderFaction !== 0 ? playerTag(ev.defenderOwner, ev.defenderFaction) : pname;
       if (ev.captured) {
-        pushFeed(`${atkName} captured ${pname} (${ev.survivors})`);
+        pushFeed(`${atkWho} captured ${pname} (${ev.survivors} left)`);
         const key = `${ev.planetId}:${ev.ledger}:${ev.attackerFaction}`;
         if (key !== lastCaptureBannerKey) {
           lastCaptureBannerKey = key;
@@ -1061,7 +1181,7 @@ function handleEvent(ev: SimEvent): void {
           }
         }
       } else {
-        pushFeed(`${pname} repelled ${atkName} (${ev.survivors} left)`);
+        pushFeed(`${defWho} repelled ${atkWho} at ${pname} (${ev.survivors} left)`);
         if (mode === 'play' && ev.defenderFaction === playerFaction) {
           snd.fx('repel');
         } else if (mode === 'play' && ev.attackerFaction === playerFaction) {
@@ -1147,7 +1267,10 @@ function showTitleMenu(): void {
     vBtn.textContent = 'Connecting…';
     const res = await stellar.connectVarial();
     if (res.error) toast(res.error, 4);
-    else toast(`Connected Varial: ${shortAddr(res.address!)}`);
+    else {
+      toast(`Connected Varial: ${shortAddr(res.address!)}`);
+      await syncEnrolledCommander();
+    }
     showTitleMenu();
   };
   const sBtn = el('button', 'btn small', st.walletKind === 'session' ? 'Refresh Testnet Key' : 'Use Instant Testnet Key');
@@ -1156,6 +1279,7 @@ function showTitleMenu(): void {
     const res = await stellar.ensureTestnetSession(true);
     if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
     else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
+    await syncEnrolledCommander();
     showTitleMenu();
   };
   const cBtn = el('button', 'btn small', 'Contract & TX Log');
@@ -1163,21 +1287,29 @@ function showTitleMenu(): void {
   wpActs.append(vBtn, sBtn, cBtn);
   wp.append(wpTop, wpSub, wpActs);
 
-  const facLabel = el('span', 'field-label', 'Choose Empire Faction');
+  const isFactionLocked = enrolledFaction !== 0;
+  if (isFactionLocked) playerFaction = enrolledFaction as FactionId;
+
+  const facLabel = el('span', 'field-label', isFactionLocked ? 'Enrolled Empire Faction (Locked On-Chain)' : 'Choose Empire Faction');
   const facSeg = el('div', 'seg');
   FACTIONS.slice(1).forEach((f) => {
-    const b = el('button', f.id === playerFaction ? 'on' : '', f.short);
-    b.onclick = () => {
-      snd.start();
-      snd.fx('ui');
-      playerFaction = f.id;
-      [...facSeg.children].forEach((c, idx) => c.classList.toggle('on', idx + 1 === playerFaction));
-    };
+    const b = el('button', f.id === playerFaction ? 'on' : '', f.short) as HTMLButtonElement;
+    if (isFactionLocked) {
+      b.disabled = true;
+    } else {
+      b.onclick = () => {
+        snd.start();
+        snd.fx('ui');
+        playerFaction = f.id;
+        [...facSeg.children].forEach((c, idx) => c.classList.toggle('on', idx + 1 === playerFaction));
+      };
+    }
     facSeg.append(b);
   });
 
-  const joinLabel =
-    st.walletKind === 'varial'
+  const joinLabel = isFactionLocked
+    ? `Resume Persistent Galaxy (${FACTIONS[enrolledFaction as FactionId].short})`
+    : st.walletKind === 'varial'
       ? 'Enter Persistent Galaxy (Varial)'
       : st.walletKind === 'session'
         ? 'Enter Persistent Galaxy (Testnet Key)'
@@ -1197,12 +1329,22 @@ function showTitleMenu(): void {
   const btns = el('div', 'btns');
   btns.append(playBtn, specBtn, practiceBtn, helpBtn);
 
+  const lockedNotice = isFactionLocked
+    ? el(
+        'div',
+        'wp-sub',
+        `Enrolled on-chain as ${FACTIONS[enrolledFaction as FactionId].name} — faction is locked for this wallet`,
+      )
+    : null;
+  if (lockedNotice) lockedNotice.style.marginTop = '-4px';
+
   card.append(
     h1,
     el('p', '', 'One single persistent galaxy on the Stellar blockchain that never stops — even while you are offline. Spectate live battles or connect your wallet to command an empire.'),
     wp,
     facLabel,
     facSeg,
+    ...(lockedNotice ? [lockedNotice] : []),
     btns,
   );
   openMenu(false, card);
@@ -1348,20 +1490,25 @@ function showWalletModal(back: () => void): void {
 }
 
 function showAdmiralModal(back: () => void): void {
+  if (gameKind === 'persistent' && stellar.status.contractId) {
+    void syncOnChainDoctrine();
+  }
   const card = el('div', 'card');
   card.append(
     el('h2', '', 'On-Chain AI Admiral Doctrine'),
     el(
       'p',
       '',
-      'Store a wallet-signed tactical policy on Soroban. Runs live automatically while the browser tab is open. Run `pnpm agent` only if you want autonomous defense while your browser is closed.',
+      gameKind === 'persistent'
+        ? 'In Persistent Mode, your signed on-chain doctrine authorizes `pnpm agent -- --watch` to submit real Stellar Testnet transactions (`execute_doctrine_order`) within your Alloy and $ASTRAL caps. No local in-browser mutations are made.'
+        : 'In Practice Mode, the local autopilot runs in-browser against AI bots using your selected posture and spending caps.',
     ),
   );
 
   const stat = el('div', 'status-box');
   stat.innerHTML =
     `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
-    `<b>Execution:</b> Live in-browser autopilot active while tab is open · Optional CLI daemon: <code>pnpm agent</code><br>` +
+    `<b>Execution:</b> ${gameKind === 'persistent' ? 'Delegated Soroban CLI Agent (<code>pnpm agent -- --watch</code>)' : 'Local Practice Autopilot (in-browser)'}<br>` +
     `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
     `<b>Current Activity:</b> ${doctrine.lastAction}`;
 
@@ -1548,7 +1695,7 @@ function updateDock(): void {
   pBiome.style.color = b.palette.css;
   $('#p-rich').textContent = '★'.repeat(p.def.richness);
   const pOwner = $('#p-owner');
-  pOwner.textContent = p.faction === 0 ? 'Unclaimed Frontier' : FACTIONS[p.faction].name;
+  pOwner.textContent = playerTag(p.owner, p.faction);
   pOwner.style.color = FACTIONS[p.faction].color;
 
   const defStatus =
@@ -1792,14 +1939,19 @@ function updateHudFrame(): void {
       node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
       const isStealth = Boolean(f.isStealth && !f.revealed);
       const isMine = f.owner === myAddr();
+      const fleetWho = isMine
+        ? 'You'
+        : f.owner.startsWith('G') && f.owner.length > 10
+          ? `${FACTIONS[f.faction].short} ${shortAddr(f.owner)}`
+          : FACTIONS[f.faction].short;
       node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
       node.textContent = isStealth
         ? isMine
-          ? `◈ [${f.ships}] · ${remLabel}`
-          : `◈ ??? · ${remLabel}`
+          ? `${fleetWho} · ◈ [${f.ships}] · ${remLabel}`
+          : `${fleetWho} · ◈ ??? · ${remLabel}`
         : f.mission === 1
-          ? `◎ ${f.ships} · ${remLabel}`
-          : `⚔ ${f.ships} · ${remLabel}`;
+          ? `${fleetWho} · ◎ ${f.ships} · ${remLabel}`
+          : `${fleetWho} · ⚔ ${f.ships} · ${remLabel}`;
     }
   }
 
@@ -1829,7 +1981,7 @@ function updateHudFrame(): void {
     routeTip.hidden = false;
     routeTip.style.left = `${Math.min(innerWidth - 265, ptr.x + 18)}px`;
     routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
-    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name}<br>ETA: <b>${eta} Ledgers</b> (${Math.round(eta * sim.ledgerSeconds * 1000)}ms) · ${verdict}`;
+    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name} (${playerTag(dst.owner, dst.faction)})<br>ETA: <b>${eta} Ledgers</b> (${Math.round(eta * sim.ledgerSeconds * 1000)}ms) · ${verdict}`;
   } else {
     view.setPreviewRoute(-1, -1, 0);
     routeTip.hidden = true;

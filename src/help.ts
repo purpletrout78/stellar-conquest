@@ -70,8 +70,8 @@ const CONTROLS: ControlSpec[] = [
   },
   {
     keys: ['Space'],
-    label: 'Stealth Mode',
-    icon: `<path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z" fill="rgba(167,139,250,0.2)" stroke="#c084fc" stroke-width="1.6"/><text x="12" y="15" text-anchor="middle" font-size="8" font-weight="700" fill="#e9d5ff">?</text>`,
+    label: 'Homeworld',
+    icon: `<path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z" fill="rgba(56,189,248,0.2)" stroke="#38bdf8" stroke-width="1.6"/><circle cx="12" cy="11.5" r="2.5" fill="#ffd166"/>`,
   },
   {
     keys: ['1–6'],

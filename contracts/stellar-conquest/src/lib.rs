@@ -200,6 +200,58 @@ fn settle_planet(planet: &mut PlanetState, commander: &mut Option<Commander>, no
     }
 }
 
+/// Derives a planet's galactic orbit ring (`0` = Core Relic, `1` = Inner Arm, `2` = Outer Frontier)
+/// directly from its coordinates and biome without altering on-chain ABI structs.
+fn planet_orbit_ring(planet: &PlanetState) -> u32 {
+    if planet.biome == 4 {
+        return 0;
+    }
+    let dx = planet.x as i64;
+    let dz = planet.z as i64;
+    let dist = isqrt(dx * dx + dz * dz);
+    if dist <= 165 {
+        0
+    } else if dist <= 275 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Renews Soroban TTL on contract instance metadata and all global persistent galaxy vectors/ledgers.
+fn bump_global_ttl(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+    for key in [
+        DataKey::Planets,
+        DataKey::Fleets,
+        DataKey::CommanderList,
+        DataKey::AstralTotalSupply,
+    ] {
+        if env.storage().persistent().has(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        }
+    }
+}
+
+/// Renews Soroban TTL on a commander's persistent state, $ASTRAL balance, and AI Admiral doctrine.
+fn bump_player_ttl(env: &Env, owner: &Address) {
+    for key in [
+        DataKey::Commander(owner.clone()),
+        DataKey::AstralBalance(owner.clone()),
+        DataKey::Doctrine(owner.clone()),
+    ] {
+        if env.storage().persistent().has(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        }
+    }
+}
+
 #[contract]
 pub struct StellarConquestContract;
 
@@ -249,12 +301,8 @@ impl StellarConquestContract {
         env.storage()
             .persistent()
             .set(&DataKey::CommanderList, &Vec::<Address>::new(&env));
-        env.storage()
-            .persistent()
-            .extend_ttl(&DataKey::Planets, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
-        env.storage()
-            .persistent()
-            .extend_ttl(&DataKey::Fleets, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &admin);
 
         env.events().publish((symbol_short!("init"), admin), (seed, planets.len(), now));
         Ok(planets.len())
@@ -275,6 +323,8 @@ impl StellarConquestContract {
 
         let cmd_key = DataKey::Commander(owner.clone());
         if let Some(existing) = env.storage().persistent().get::<DataKey, Commander>(&cmd_key) {
+            bump_global_ttl(&env);
+            bump_player_ttl(&env, &owner);
             return Ok(existing);
         }
 
@@ -348,12 +398,8 @@ impl StellarConquestContract {
 
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &cmd);
-        env.storage()
-            .persistent()
-            .extend_ttl(&cmd_key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
-        env.storage()
-            .persistent()
-            .extend_ttl(&bal_key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
 
         env.events()
             .publish((symbol_short!("join"), owner), (home_id, safe_faction, now));
@@ -398,6 +444,8 @@ impl StellarConquestContract {
         planets.set(idx, planet);
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &updated_cmd);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
         env.events()
             .publish((symbol_short!("harvest"), owner), (planet_id, now));
         Ok(updated_cmd)
@@ -497,6 +545,8 @@ impl StellarConquestContract {
         planets.set(idx, planet.clone());
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&cmd_key, &updated_cmd);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
 
         env.events()
             .publish((symbol_short!("upgrade"), owner), (planet_id, kind, now));
@@ -605,6 +655,8 @@ impl StellarConquestContract {
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage().persistent().set(&DataKey::Fleets, &fleets);
         env.storage().persistent().set(&cmd_key, &updated_cmd);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
 
         env.events().publish(
             (symbol_short!("dispatch"), owner),
@@ -701,6 +753,8 @@ impl StellarConquestContract {
         env.storage().persistent().set(&DataKey::Fleets, &fleets);
         planets.set(from_idx, origin);
         env.storage().persistent().set(&DataKey::Planets, &planets);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
 
         env.events().publish(
             (symbol_short!("stealth"), owner),
@@ -770,12 +824,16 @@ impl StellarConquestContract {
         fleets.set(pos, fleet);
         env.storage().persistent().set(&DataKey::Fleets, &fleets);
         Self::crank_arrivals(&env)?;
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
         Ok(true)
     }
 
     /// Permissionless crank: settles every arrived fleet across the galaxy on-chain.
     pub fn resolve_arrivals(env: Env) -> Result<u32, ConquestError> {
-        Self::crank_arrivals(&env)
+        let resolved = Self::crank_arrivals(&env)?;
+        bump_global_ttl(&env);
+        Ok(resolved)
     }
 
     /// Full authoritative galaxy state projected live to `env.ledger().sequence()`.
@@ -846,6 +904,8 @@ impl StellarConquestContract {
             .ok_or(ConquestError::CommanderNotRegistered)?;
         let amount = cmd.astral_claimable;
         if amount <= 0 {
+            bump_global_ttl(&env);
+            bump_player_ttl(&env, &owner);
             return Ok(Self::astral_balance(env, owner));
         }
         cmd.astral_claimable = 0;
@@ -856,6 +916,8 @@ impl StellarConquestContract {
         let supply: i128 = env.storage().instance().get(&DataKey::AstralTotalSupply).unwrap_or(0) + amount;
         env.storage().persistent().set(&bal_key, &new_bal);
         env.storage().instance().set(&DataKey::AstralTotalSupply, &supply);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
         env.events().publish((symbol_short!("astral"), owner), (amount, new_bal));
         Ok(new_bal)
     }
@@ -891,6 +953,8 @@ impl StellarConquestContract {
         planet.ships += 15;
         planets.set(idx, planet.clone());
         env.storage().persistent().set(&DataKey::Planets, &planets);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
         env.events().publish((symbol_short!("boost"), owner), (planet_id, 15u32));
         Ok(planet)
     }
@@ -914,6 +978,9 @@ impl StellarConquestContract {
         let to_bal: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
         env.storage().persistent().set(&from_key, &(from_bal - amount));
         env.storage().persistent().set(&to_key, &(to_bal + amount));
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &from);
+        bump_player_ttl(&env, &to);
         env.events().publish((symbol_short!("xfer"), from, to), amount);
         Ok(())
     }
@@ -948,9 +1015,8 @@ impl StellarConquestContract {
         };
         let key = DataKey::Doctrine(owner.clone());
         env.storage().persistent().set(&key, &doctrine);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
         env.events().publish(
             (symbol_short!("doctrine"), owner),
             (delegate_agent, active, doctrine.posture, doctrine.expires_ledger),
@@ -1000,9 +1066,9 @@ impl StellarConquestContract {
             .get(&DataKey::Planets)
             .ok_or(ConquestError::NotInitialized)?;
 
-        match action_kind {
+        let res = match action_kind {
             0 => {
-                // Automated fleet scramble capped by `auto_defend_ratio`
+                // Automated fleet dispatch capped by `auto_defend_ratio` and strictly gated by `doc.posture`
                 if from_planet == to_planet {
                     return Err(ConquestError::SameOriginAndTarget);
                 }
@@ -1019,12 +1085,48 @@ impl StellarConquestContract {
                 if origin.owner != Some(owner.clone()) {
                     return Err(ConquestError::NotPlanetOwner);
                 }
+
+                // Contract-enforced posture & destination authorization:
+                let is_owned_target = target.owner == Some(owner.clone());
+                match doc.posture {
+                    0 => {
+                        // Defensive: may ONLY reinforce worlds already owned by `owner`
+                        if !is_owned_target {
+                            return Err(ConquestError::Unauthorized);
+                        }
+                    }
+                    1 => {
+                        // Expansionist: may reinforce owned worlds OR colonize unclaimed neutral worlds
+                        if !is_owned_target && target.owner.is_some() {
+                            return Err(ConquestError::Unauthorized);
+                        }
+                    }
+                    2 => {
+                        // Relic Hunter: may reinforce owned worlds OR strike Core/Inner Relic worlds (orbit_ring <= 1)
+                        if !is_owned_target && planet_orbit_ring(&target) > 1 {
+                            return Err(ConquestError::Unauthorized);
+                        }
+                    }
+                    3 => {
+                        // Stealth Raider: may dispatch to any non-self target within `auto_defend_ratio`
+                    }
+                    _ => return Err(ConquestError::Unauthorized),
+                }
+
+                let cmd_key = DataKey::Commander(owner.clone());
+                let mut opt_cmd = env.storage().persistent().get::<DataKey, Commander>(&cmd_key);
+                settle_planet(&mut origin, &mut opt_cmd, now);
+
                 let max_send = ((origin.ships.saturating_sub(1)) * doc.auto_defend_ratio) / 100;
                 let send = ships.min(max_send);
                 if send == 0 {
                     return Err(ConquestError::InsufficientGarrison);
                 }
                 origin.ships -= send;
+                if let Some(mut c) = opt_cmd {
+                    c.ships_launched += send;
+                    env.storage().persistent().set(&cmd_key, &c);
+                }
                 planets.set(f_idx, origin.clone());
 
                 let dx = (target.x - origin.x) as i64;
@@ -1060,7 +1162,8 @@ impl StellarConquestContract {
                 fleets.push_back(fleet);
                 env.storage().persistent().set(&DataKey::Planets, &planets);
                 env.storage().persistent().set(&DataKey::Fleets, &fleets);
-                env.events().publish((symbol_short!("ai_move"), owner), (from_planet, to_planet, send));
+                env.events()
+                    .publish((symbol_short!("ai_move"), owner.clone()), (from_planet, to_planet, send));
                 Ok(send)
             }
             1 => {
@@ -1088,7 +1191,8 @@ impl StellarConquestContract {
                 planet.ships += 15;
                 planets.set(idx, planet);
                 env.storage().persistent().set(&DataKey::Planets, &planets);
-                env.events().publish((symbol_short!("ai_drop"), owner), (from_planet, 15u32));
+                env.events()
+                    .publish((symbol_short!("ai_drop"), owner.clone()), (from_planet, 15u32));
                 Ok(15)
             }
             2 => {
@@ -1109,11 +1213,14 @@ impl StellarConquestContract {
                     return Err(ConquestError::DoctrineCapExceeded);
                 }
                 let cmd_key = DataKey::Commander(owner.clone());
-                let mut cmd: Commander = env
+                let cmd: Commander = env
                     .storage()
                     .persistent()
                     .get(&cmd_key)
                     .ok_or(ConquestError::CommanderNotRegistered)?;
+                let mut opt_cmd = Some(cmd);
+                settle_planet(&mut planet, &mut opt_cmd, now);
+                let mut cmd = opt_cmd.unwrap();
                 if cmd.alloy < cost_a {
                     return Err(ConquestError::InsufficientResources);
                 }
@@ -1124,11 +1231,16 @@ impl StellarConquestContract {
                 env.storage().persistent().set(&cmd_key, &cmd);
                 env.storage().persistent().set(&doc_key, &doc);
                 env.storage().persistent().set(&DataKey::Planets, &planets);
-                env.events().publish((symbol_short!("ai_shld"), owner), (from_planet, planet.shield));
+                env.events()
+                    .publish((symbol_short!("ai_shld"), owner.clone()), (from_planet, planet.shield));
                 Ok(planet.shield)
             }
             _ => Err(ConquestError::InvalidUpgrade),
-        }
+        }?;
+
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        Ok(res)
     }
 
     fn crank_arrivals(env: &Env) -> Result<u32, ConquestError> {
@@ -1257,6 +1369,7 @@ impl StellarConquestContract {
             env.storage().persistent().set(&DataKey::Planets, &planets);
             env.storage().persistent().set(&DataKey::Fleets, &remaining);
             env.storage().instance().set(&DataKey::TotalBattles, &battles);
+            bump_global_ttl(env);
         }
         Ok(resolved)
     }

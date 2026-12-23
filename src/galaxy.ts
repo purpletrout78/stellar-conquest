@@ -84,7 +84,7 @@ const ROMAN = ['I', 'II', 'III', 'IV'];
  * Generates a realistic 4-arm barred spiral galaxy:
  * - 1 Supermassive Black Hole at the galactic core (0, 0, 0) + 3 Rogue Stellar Black Holes
  * - 16 Star Systems with glowing Suns distributed along 4 sweeping spiral arms
- * - 40 compact planets orbiting their parent Suns in real Keplerian motion (2–3 per Sun!)
+ * - 42 compact planets orbiting their parent Suns in real Keplerian motion (2–3 per Sun!)
  */
 export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
   const r = rng(galaxySeed ^ 0x5f3759df);

@@ -30,7 +30,7 @@ export interface CommanderState {
   alloy: number;
   crystal: number;
   flux: number;
-  astral: number; // SEP-41 $ASTRAL galactic currency
+  astral: number; // Internal in-contract $ASTRAL game currency
   isBot: boolean;
   joinedLedger: number;
   planetsCaptured: number;
@@ -79,13 +79,15 @@ export type SimEvent =
   | { type: 'ledger'; ledger: number }
   | { type: 'dispatch'; fleet: FleetSim }
   | { type: 'stealth_ready'; fleetId: number; planetId: number; owner: string; faction: FactionId }
-  | { type: 'stealth_reveal'; fleetId: number; planetId: number; faction: FactionId; ships: number }
+  | { type: 'stealth_reveal'; fleetId: number; planetId: number; owner?: string; faction: FactionId; ships: number }
   | { type: 'reinforce'; planetId: number; faction: FactionId; ships: number; total: number }
-  | { type: 'explore'; planetId: number; faction: FactionId; firstTime: boolean; bonusA: number; bonusC: number; bonusF: number }
+  | { type: 'explore'; planetId: number; owner?: string; faction: FactionId; firstTime: boolean; bonusA: number; bonusC: number; bonusF: number }
   | { type: 'blackhole'; blackHoleName: string; faction: FactionId; lost: number; survived: number; bhId: number }
   | {
       type: 'battle';
       planetId: number;
+      attackerOwner?: string;
+      defenderOwner?: string | null;
       attackerFaction: FactionId;
       defenderFaction: FactionId;
       captured: boolean;
@@ -93,7 +95,7 @@ export type SimEvent =
       survivors: number;
       ledger: number;
     }
-  | { type: 'upgrade'; planetId: number; faction: FactionId; kind: UpgradeKind; level: number }
+  | { type: 'upgrade'; planetId: number; owner?: string; faction: FactionId; kind: UpgradeKind; level: number }
   | { type: 'harvest'; planetId: number; faction: FactionId; alloy: number; crystal: number; flux: number }
   | { type: 'win'; faction: FactionId; reason: 'supremacy' | 'relics'; ledger: number };
 
@@ -247,7 +249,7 @@ export class Sim {
       alloy: 140 + diffBonus * 5,
       crystal: 110 + diffBonus * 4,
       flux: 35,
-      astral: 40, // Welcome SEP-41 $ASTRAL grant
+      astral: 40, // Welcome in-contract $ASTRAL grant
       isBot,
       joinedLedger: this.ledger,
       planetsCaptured: 1,
@@ -421,7 +423,7 @@ export class Sim {
       newLvl = p.ships;
     }
 
-    this.events.push({ type: 'upgrade', planetId: p.id, faction: p.faction, kind, level: newLvl });
+    this.events.push({ type: 'upgrade', planetId: p.id, owner, faction: p.faction, kind, level: newLvl });
     return null;
   }
 
@@ -533,6 +535,7 @@ export class Sim {
           type: 'stealth_reveal',
           fleetId: f.id,
           planetId: f.toPlanet,
+          owner: f.owner,
           faction: f.faction,
           ships: f.ships,
         });
@@ -579,6 +582,7 @@ export class Sim {
         this.events.push({
           type: 'explore',
           planetId: target.id,
+          owner: f.owner,
           faction: f.faction,
           firstTime,
           bonusA,
@@ -608,6 +612,7 @@ export class Sim {
 
         if (f.ships > effDef) {
           const survivors = Math.max(1, Math.floor(((f.ships - effDef) * 100) / shieldPct));
+          const prevOwner = target.owner;
           target.owner = f.owner;
           target.faction = f.faction;
           target.ships = survivors;
@@ -624,6 +629,8 @@ export class Sim {
           this.events.push({
             type: 'battle',
             planetId: target.id,
+            attackerOwner: f.owner,
+            defenderOwner: prevOwner,
             attackerFaction: f.faction,
             defenderFaction: prevFaction,
             captured: true,
@@ -637,6 +644,8 @@ export class Sim {
           this.events.push({
             type: 'battle',
             planetId: target.id,
+            attackerOwner: f.owner,
+            defenderOwner: target.owner,
             attackerFaction: f.faction,
             defenderFaction: prevFaction,
             captured: false,
@@ -650,7 +659,7 @@ export class Sim {
     return arriving.length;
   }
 
-  /** Feature #3: Burn 25 SEP-41 $ASTRAL tokens to drop +15 Relic Vanguard ships immediately. */
+  /** Burn 25 in-contract $ASTRAL to drop +15 Relic Vanguard ships immediately. */
   spendAstralBoost(owner: string, planetId: number): string | null {
     const cmd = this.commanders.get(owner);
     const p = this.planets[planetId];
@@ -832,6 +841,7 @@ export class Sim {
             type: 'stealth_reveal',
             fleetId: resolvedHostile.id,
             planetId: id,
+            owner: newOwner,
             faction: newFaction,
             ships: resolvedHostile.ships,
           });
@@ -840,6 +850,8 @@ export class Sim {
         this.events.push({
           type: 'battle',
           planetId: id,
+          attackerOwner: newOwner,
+          defenderOwner: prev.owner,
           attackerFaction: newFaction,
           defenderFaction: prev.faction,
           captured: true,
@@ -865,6 +877,7 @@ export class Sim {
               type: 'stealth_reveal',
               fleetId: repelledHostile.id,
               planetId: id,
+              owner: repelledHostile.owner,
               faction: repelledHostile.faction,
               ships: repelledHostile.ships,
             });
@@ -873,6 +886,8 @@ export class Sim {
           this.events.push({
             type: 'battle',
             planetId: id,
+            attackerOwner: repelledHostile.owner,
+            defenderOwner: newOwner,
             attackerFaction: repelledHostile.faction,
             defenderFaction: newFaction,
             captured: false,
@@ -886,16 +901,16 @@ export class Sim {
       // 3. Planetary structure upgrade completed on-chain
       if (prev.owner !== null && newOwner === prev.owner && newFaction !== 0) {
         if (p.extractor > prev.extractor) {
-          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 0, level: p.extractor });
+          this.events.push({ type: 'upgrade', planetId: id, owner: newOwner, faction: newFaction, kind: 0, level: p.extractor });
         }
         if (p.shipyard > prev.shipyard) {
-          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 1, level: p.shipyard });
+          this.events.push({ type: 'upgrade', planetId: id, owner: newOwner, faction: newFaction, kind: 1, level: p.shipyard });
         }
         if (p.shield > prev.shield) {
-          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 2, level: p.shield });
+          this.events.push({ type: 'upgrade', planetId: id, owner: newOwner, faction: newFaction, kind: 2, level: p.shield });
         }
         if (p.warpGate > prev.warpGate) {
-          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 3, level: p.warpGate });
+          this.events.push({ type: 'upgrade', planetId: id, owner: newOwner, faction: newFaction, kind: 3, level: p.warpGate });
         }
       }
 
@@ -913,6 +928,7 @@ export class Sim {
           this.events.push({
             type: 'explore',
             planetId: id,
+            owner: scout?.owner || p.exploredBy,
             faction: explorerFac,
             firstTime: true,
             bonusA: 22 * rich,
