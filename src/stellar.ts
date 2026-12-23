@@ -73,7 +73,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CBGB5NRE4QFTQCVJLDT3SMJFUZTKPU66O3DJMV25QRRA2SRXVPRNVWDM';
+  'CDMNQBZ6QN22TRG3A5G7MCZMJ2V3TNFMAJYL64WTWXVI6XEBU2X26MHE';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -137,6 +137,7 @@ export class StellarBridge {
     totalBattles: number;
     planets: any[];
     fleets: any[];
+    motherships?: any[];
     commander?: { alloy: number; crystal: number; flux: number; astral: number; shardId: number };
   }) => void = () => {};
 
@@ -408,6 +409,7 @@ export class StellarBridge {
             totalBattles: Number(val.total_battles || 0),
             planets: val.planets,
             fleets: val.fleets || [],
+            motherships: val.motherships || [],
             commander,
           });
         }
@@ -746,6 +748,65 @@ export class StellarBridge {
         `Permissionless Soroban crank settling every fleet with arrive_ledger ≤ L#${this.latestLedger.toLocaleString()}`,
       ],
       contractArgs: [],
+    });
+  }
+
+  async confirmAndRejoinNomad(): Promise<ActionResult> {
+    return this.executeAction({
+      title: 'Warp In Nomad Mothership',
+      operation: 'rejoin_as_nomad',
+      memo: `SC:NOMAD:JOIN`,
+      dataKey: `sc_nomad_join`,
+      dataVal: `L${this.latestLedger}`,
+      details: [
+        `Re-enter the galaxy from deep space with a 35-ship Nomad Mothership`,
+        `Requires 0 owned planets · Spawns at outer rim`,
+      ],
+      contractArgs: this.ownerAddress ? [new Address(this.ownerAddress).toScVal()] : [],
+    });
+  }
+
+  async confirmAndMoveMothership(x: number, z: number): Promise<ActionResult> {
+    const xi = Math.round(x);
+    const zi = Math.round(z);
+    return this.executeAction({
+      title: 'Relocate Nomad Mothership',
+      operation: 'move_mothership',
+      memo: `SC:NOMAD:MOVE:${xi}:${zi}`,
+      dataKey: `sc_nomad_move`,
+      dataVal: `${xi},${zi}`,
+      details: [
+        `Reposition Nomad Mothership to rim coordinates (${xi}, ${zi})`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(xi, { type: 'i32' }),
+            nativeToScVal(zi, { type: 'i32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndMothershipInvade(toPlanet: number, toName: string, ships: number): Promise<ActionResult> {
+    const shipCount = Math.max(1, Math.floor(ships));
+    return this.executeAction({
+      title: `Mothership Invasion → ${toName}`,
+      operation: 'mothership_invade',
+      memo: `SC:NOMAD:INV:${toPlanet}:${shipCount}`,
+      dataKey: `sc_nomad_inv`,
+      dataVal: `P${toPlanet}:${shipCount}`,
+      details: [
+        `Launch ${shipCount} invasion ships from Nomad Mothership`,
+        `Target: ${toName} (#${toPlanet})`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(toPlanet, { type: 'u32' }),
+            nativeToScVal(shipCount, { type: 'u32' }),
+          ]
+        : [],
     });
   }
 

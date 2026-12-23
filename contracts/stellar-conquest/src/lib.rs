@@ -31,6 +31,9 @@ pub enum ConquestError {
     DoctrineInactive = 17,
     DoctrineExpired = 18,
     DoctrineCapExceeded = 19,
+    NomadCooldown = 20,
+    HasPlanets = 21,
+    NoMothership = 22,
 }
 
 #[contracttype]
@@ -41,6 +44,7 @@ pub enum DataKey {
     NextFleetId,
     Planets,
     Fleets,
+    Motherships,
     Commander(Address),
     CommanderList,
     TotalBattles,
@@ -48,6 +52,18 @@ pub enum DataKey {
     AstralTotalSupply,
     NextShardId,
     Doctrine(Address),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Mothership {
+    pub owner: Address,
+    pub faction: u32,
+    pub x: i32,
+    pub z: i32,
+    pub ships: u32,
+    pub last_spawn_ledger: u32,
+    pub alive: bool,
 }
 
 #[contracttype]
@@ -62,6 +78,7 @@ pub struct AdmiralDoctrine {
     pub max_astral_spend: i128,
     pub alloy_spent: i128,
     pub astral_spent: i128,
+    pub ships_dispatched: u32,
     pub expires_ledger: u32,
 }
 
@@ -143,6 +160,7 @@ pub struct GalaxySnapshot {
     pub total_battles: u32,
     pub planets: Vec<PlanetState>,
     pub fleets: Vec<Fleet>,
+    pub motherships: Vec<Mothership>,
 }
 
 fn isqrt(n: i64) -> i64 {
@@ -226,6 +244,7 @@ fn bump_global_ttl(env: &Env) {
     for key in [
         DataKey::Planets,
         DataKey::Fleets,
+        DataKey::Motherships,
         DataKey::CommanderList,
         DataKey::AstralTotalSupply,
     ] {
@@ -298,6 +317,9 @@ impl StellarConquestContract {
         env.storage()
             .persistent()
             .set(&DataKey::Fleets, &Vec::<Fleet>::new(&env));
+        env.storage()
+            .persistent()
+            .set(&DataKey::Motherships, &Vec::<Mothership>::new(&env));
         env.storage()
             .persistent()
             .set(&DataKey::CommanderList, &Vec::<Address>::new(&env));
@@ -404,6 +426,349 @@ impl StellarConquestContract {
         env.events()
             .publish((symbol_short!("join"), owner), (home_id, safe_faction, now));
         Ok(cmd)
+    }
+
+    /// Re-enter or join an overflow galaxy as an orbital Nomad Mothership when controlling 0 planets.
+    pub fn rejoin_as_nomad(env: Env, owner: Address) -> Result<Mothership, ConquestError> {
+        owner.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        if planets.iter().any(|p| p.owner == Some(owner.clone())) {
+            return Err(ConquestError::HasPlanets);
+        }
+
+        let now = env.ledger().sequence();
+        let cmd_key = DataKey::Commander(owner.clone());
+        let cmd = if let Some(existing) = env.storage().persistent().get::<DataKey, Commander>(&cmd_key) {
+            existing
+        } else {
+            let shard_id: u64 = env.storage().instance().get(&DataKey::NextShardId).unwrap_or(1);
+            env.storage().instance().set(&DataKey::NextShardId, &(shard_id + 1));
+
+            let new_cmd = Commander {
+                owner: owner.clone(),
+                faction: 1,
+                shard_id,
+                alloy: 140,
+                crystal: 110,
+                flux: 35,
+                astral_claimable: 0,
+                joined_ledger: now,
+                worlds_captured: 0,
+                worlds_explored: 0,
+                ships_launched: 0,
+            };
+
+            let bal_key = DataKey::AstralBalance(owner.clone());
+            let new_bal: i128 = env.storage().persistent().get(&bal_key).unwrap_or(0) + 40;
+            let supply: i128 = env
+                .storage()
+                .instance()
+                .get(&DataKey::AstralTotalSupply)
+                .unwrap_or(0)
+                + 40;
+            env.storage().persistent().set(&bal_key, &new_bal);
+            env.storage().instance().set(&DataKey::AstralTotalSupply, &supply);
+
+            let mut list: Vec<Address> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::CommanderList)
+                .unwrap_or(Vec::new(&env));
+            list.push_back(owner.clone());
+            env.storage().persistent().set(&DataKey::CommanderList, &list);
+            env.storage().persistent().set(&cmd_key, &new_cmd);
+            new_cmd
+        };
+
+        let mut motherships: Vec<Mothership> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Motherships)
+            .unwrap_or(Vec::new(&env));
+
+        let existing_idx = motherships
+            .iter()
+            .position(|m| m.owner == owner)
+            .map(|i| i as u32);
+
+        if let Some(idx) = existing_idx {
+            let prev = motherships.get(idx).unwrap();
+            if prev.alive {
+                bump_global_ttl(&env);
+                bump_player_ttl(&env, &owner);
+                return Ok(prev);
+            }
+            if now < prev.last_spawn_ledger.saturating_add(12) {
+                return Err(ConquestError::NomadCooldown);
+            }
+        }
+
+        let angle_idx = ((now as u64 + cmd.shard_id) % 8) as u32;
+        let (rx, rz) = match angle_idx {
+            0 => (380, 0),
+            1 => (270, 270),
+            2 => (0, 380),
+            3 => (-270, 270),
+            4 => (-380, 0),
+            5 => (-270, -270),
+            6 => (0, -380),
+            _ => (270, -270),
+        };
+
+        let ms = Mothership {
+            owner: owner.clone(),
+            faction: cmd.faction,
+            x: rx,
+            z: rz,
+            ships: 35,
+            last_spawn_ledger: now,
+            alive: true,
+        };
+
+        if let Some(idx) = existing_idx {
+            motherships.set(idx, ms.clone());
+        } else {
+            motherships.push_back(ms.clone());
+        }
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Motherships, &motherships);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        env.events()
+            .publish((symbol_short!("nomad"), owner), (ms.x, ms.z, ms.ships, now));
+        Ok(ms)
+    }
+
+    /// Reposition an active Nomad Mothership anywhere within the galactic rim (-420..=420).
+    pub fn move_mothership(
+        env: Env,
+        owner: Address,
+        target_x: i32,
+        target_z: i32,
+    ) -> Result<Mothership, ConquestError> {
+        owner.require_auth();
+        let mut motherships: Vec<Mothership> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Motherships)
+            .unwrap_or(Vec::new(&env));
+        let idx = motherships
+            .iter()
+            .position(|m| m.owner == owner && m.alive)
+            .ok_or(ConquestError::NoMothership)? as u32;
+        let mut ms = motherships.get(idx).unwrap();
+        ms.x = target_x.clamp(-420, 420);
+        ms.z = target_z.clamp(-420, 420);
+        motherships.set(idx, ms.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::Motherships, &motherships);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        Ok(ms)
+    }
+
+    /// Launch an orbital invasion fleet from an active Nomad Mothership toward a target planet.
+    pub fn mothership_invade(
+        env: Env,
+        owner: Address,
+        to_planet: u32,
+        ships: u32,
+    ) -> Result<Fleet, ConquestError> {
+        owner.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        let to_idx = planets
+            .iter()
+            .position(|p| p.id == to_planet)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+        let target = planets.get(to_idx).unwrap();
+
+        let mut motherships: Vec<Mothership> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Motherships)
+            .unwrap_or(Vec::new(&env));
+        let ms_idx = motherships
+            .iter()
+            .position(|m| m.owner == owner && m.alive)
+            .ok_or(ConquestError::NoMothership)? as u32;
+        let mut ms = motherships.get(ms_idx).unwrap();
+
+        if ships < 1 || ships > ms.ships {
+            return Err(ConquestError::InsufficientGarrison);
+        }
+
+        ms.ships -= ships;
+        if ms.ships == 0 {
+            ms.alive = false;
+        }
+        motherships.set(ms_idx, ms.clone());
+
+        let cmd_key = DataKey::Commander(owner.clone());
+        if let Some(mut cmd) = env.storage().persistent().get::<DataKey, Commander>(&cmd_key) {
+            cmd.ships_launched += ships;
+            env.storage().persistent().set(&cmd_key, &cmd);
+        }
+
+        let dx = (target.x - ms.x) as i64;
+        let dz = (target.z - ms.z) as i64;
+        let dist = isqrt(dx * dx + dz * dz);
+        let speed_div: i64 = 95;
+        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+
+        let fleet_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextFleetId)
+            .unwrap_or(1);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextFleetId, &(fleet_id + 1));
+
+        let now = env.ledger().sequence();
+        let now_ms = env.ledger().timestamp() * 1000;
+        let travel_ms = (travel_ledgers as u64) * 4_200;
+
+        let fleet = Fleet {
+            id: fleet_id,
+            owner: owner.clone(),
+            faction: ms.faction,
+            from_planet: u32::MAX,
+            to_planet,
+            ships,
+            mission: 0,
+            start_ledger: now,
+            arrive_ledger: now + travel_ledgers,
+            start_ms: now_ms,
+            arrive_ms: now_ms + travel_ms,
+            is_stealth: false,
+            escrow_ships: 0,
+            commit_hash: None,
+        };
+
+        let mut fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        fleets.push_back(fleet.clone());
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Motherships, &motherships);
+        env.storage().persistent().set(&DataKey::Fleets, &fleets);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+
+        env.events().publish(
+            (symbol_short!("ms_inv"), owner),
+            (fleet_id, to_planet, ships, fleet.arrive_ledger),
+        );
+        Ok(fleet)
+    }
+
+    /// Attack a rival commander's active Nomad Mothership from a controlled planet.
+    /// Returns `Ok(true)` if the target Mothership was destroyed, `Ok(false)` if it survived.
+    pub fn attack_mothership(
+        env: Env,
+        owner: Address,
+        from_planet: u32,
+        target_owner: Address,
+        ships: u32,
+    ) -> Result<bool, ConquestError> {
+        owner.require_auth();
+        if target_owner == owner {
+            return Err(ConquestError::SameOriginAndTarget);
+        }
+        Self::crank_arrivals(&env)?;
+
+        let mut planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+        let from_idx = planets
+            .iter()
+            .position(|p| p.id == from_planet)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+        let mut origin = planets.get(from_idx).unwrap();
+        if origin.owner != Some(owner.clone()) {
+            return Err(ConquestError::NotPlanetOwner);
+        }
+
+        let now = env.ledger().sequence();
+        let cmd_key = DataKey::Commander(owner.clone());
+        let mut opt_cmd = env.storage().persistent().get::<DataKey, Commander>(&cmd_key);
+        settle_planet(&mut origin, &mut opt_cmd, now);
+        if ships < 1 || origin.ships <= ships {
+            return Err(ConquestError::InsufficientGarrison);
+        }
+
+        let mut motherships: Vec<Mothership> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Motherships)
+            .unwrap_or(Vec::new(&env));
+        let ms_idx = motherships
+            .iter()
+            .position(|m| m.owner == target_owner && m.alive)
+            .ok_or(ConquestError::NoMothership)? as u32;
+        let mut ms = motherships.get(ms_idx).unwrap();
+
+        origin.ships -= ships;
+        if let Some(mut c) = opt_cmd {
+            c.ships_launched += ships;
+            env.storage().persistent().set(&cmd_key, &c);
+        }
+
+        let destroyed = if ships >= ms.ships {
+            ms.ships = 0;
+            ms.alive = false;
+            true
+        } else {
+            ms.ships -= ships;
+            false
+        };
+
+        planets.set(from_idx, origin);
+        motherships.set(ms_idx, ms.clone());
+
+        let battles: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalBattles)
+            .unwrap_or(0)
+            + 1;
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalBattles, &battles);
+        env.storage().persistent().set(&DataKey::Planets, &planets);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Motherships, &motherships);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+        bump_player_ttl(&env, &target_owner);
+
+        env.events().publish(
+            (symbol_short!("ms_hit"), owner, target_owner),
+            (from_planet, ships, destroyed, ms.ships),
+        );
+        Ok(destroyed)
     }
 
     /// Harvest ledger-accrued resources and newly constructed ships from a controlled world.
@@ -860,6 +1225,11 @@ impl StellarConquestContract {
             .persistent()
             .get(&DataKey::Fleets)
             .unwrap_or(Vec::new(&env));
+        let motherships: Vec<Mothership> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Motherships)
+            .unwrap_or(Vec::new(&env));
         let seed: u64 = env.storage().instance().get(&DataKey::Seed).unwrap_or(0);
         let total_battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
@@ -871,6 +1241,7 @@ impl StellarConquestContract {
             total_battles,
             planets,
             fleets,
+            motherships,
         })
     }
 
@@ -1011,6 +1382,7 @@ impl StellarConquestContract {
             max_astral_spend: max_astral_spend.max(0),
             alloy_spent: 0,
             astral_spent: 0,
+            ships_dispatched: 0,
             expires_ledger: env.ledger().sequence() + capped_ttl,
         };
         let key = DataKey::Doctrine(owner.clone());
@@ -1117,11 +1489,20 @@ impl StellarConquestContract {
                 let mut opt_cmd = env.storage().persistent().get::<DataKey, Commander>(&cmd_key);
                 settle_planet(&mut origin, &mut opt_cmd, now);
 
-                let max_send = ((origin.ships.saturating_sub(1)) * doc.auto_defend_ratio) / 100;
+                let avail_above_floor = origin.ships.saturating_sub(10);
+                let max_send = ((origin.ships.saturating_sub(1) * doc.auto_defend_ratio) / 100)
+                    .min(avail_above_floor);
                 let send = ships.min(max_send);
                 if send == 0 {
                     return Err(ConquestError::InsufficientGarrison);
                 }
+                let epoch_ship_cap = doc.auto_defend_ratio * 2;
+                if doc.ships_dispatched.saturating_add(send) > epoch_ship_cap {
+                    return Err(ConquestError::DoctrineCapExceeded);
+                }
+                doc.ships_dispatched += send;
+                env.storage().persistent().set(&doc_key, &doc);
+
                 origin.ships -= send;
                 if let Some(mut c) = opt_cmd {
                     c.ships_launched += send;

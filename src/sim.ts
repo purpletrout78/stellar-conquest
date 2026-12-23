@@ -53,6 +53,16 @@ export interface PlanetSim {
   contestedLedger: number;
 }
 
+export interface MothershipSim {
+  owner: string;
+  faction: FactionId;
+  x: number;
+  z: number;
+  ships: number;
+  lastSpawnLedger: number;
+  alive: boolean;
+}
+
 export interface FleetSim {
   id: number;
   owner: string;
@@ -105,6 +115,7 @@ export class Sim {
   readonly blackHoles: BlackHoleBlueprint[];
   planets: PlanetSim[] = [];
   fleets: FleetSim[] = [];
+  motherships: MothershipSim[] = [];
   commanders = new Map<string, CommanderState>();
   events: SimEvent[] = [];
 
@@ -575,7 +586,7 @@ export class Sim {
         }
         // Return scout ships to friendly origin or target
         if (target.owner === f.owner) target.ships += f.ships;
-        else {
+        else if (f.fromPlanet >= 0 && f.fromPlanet < this.planets.length) {
           const orig = this.planets[f.fromPlanet];
           if (orig && orig.owner === f.owner) orig.ships += f.ships;
         }
@@ -791,6 +802,7 @@ export class Sim {
     totalBattles: number,
     planets: any[],
     fleets: any[],
+    motherships?: any[],
   ): void {
     const hadBaseline = this.hasChainBaseline;
     const prevPlanets = this.planets.map((p) => ({
@@ -958,6 +970,18 @@ export class Sim {
       return undefined;
     };
 
+    if (Array.isArray(motherships)) {
+      this.motherships = motherships.map((m) => ({
+        owner: String(m.owner || ''),
+        faction: ((Number(m.faction) as FactionId) || 1) as FactionId,
+        x: Number(m.x || 0),
+        z: Number(m.z || 0),
+        ships: Number(m.ships || 0),
+        lastSpawnLedger: Number(m.last_spawn_ledger ?? m.lastSpawnLedger ?? 0),
+        alive: Boolean(m.alive),
+      }));
+    }
+
     const usedPrevIdx = new Set<number>();
     this.fleets = fleets.map((f) => {
       const id = Number(f.id);
@@ -985,11 +1009,18 @@ export class Sim {
       const prevMatch = matchIdx >= 0 ? prevFleets[matchIdx] : undefined;
       if (matchIdx >= 0) usedPrevIdx.add(matchIdx);
 
-      const origBp = this.blueprints[fromPlanet];
-      const dstBp = this.blueprints[toPlanet];
+      const origBp = fromPlanet >= 0 && fromPlanet < this.blueprints.length ? this.blueprints[fromPlanet] : undefined;
+      const dstBp = toPlanet >= 0 && toPlanet < this.blueprints.length ? this.blueprints[toPlanet] : undefined;
+      const msOrigin = !origBp ? this.motherships.find((m) => m.alive && m.owner === owner) : undefined;
       const hazard =
-        origBp && dstBp
-          ? checkBlackHoleHazard(origBp.x, origBp.z, dstBp.x, dstBp.z, this.blackHoles)
+        dstBp && (origBp || msOrigin)
+          ? checkBlackHoleHazard(
+              origBp ? origBp.x : msOrigin!.x,
+              origBp ? origBp.z : msOrigin!.z,
+              dstBp.x,
+              dstBp.z,
+              this.blackHoles,
+            )
           : { hit: null, lossFraction: 0 };
 
       const mapped: FleetSim = {

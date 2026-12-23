@@ -112,3 +112,181 @@ fn test_spiral_galaxy_explore_and_conquer() {
     client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &100, &25, &500);
     assert!(client.execute_doctrine_order(&agent, &alice, &0, &1, &3, &4) >= 1);
 }
+
+#[test]
+fn test_nomad_mothership_lifecycle_and_combat() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 20_000);
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let nomad = Address::generate(&env);
+    let rival_nomad = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 1,
+            x: 160,
+            z: 0,
+            biome: 0,
+            neutral_ships: 10,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 2,
+            x: 320,
+            z: 60,
+            biome: 0,
+            neutral_ships: 6,
+            richness: 2,
+        },
+    ];
+    client.init_galaxy(&admin, &42u64, &inits);
+
+    // Alice claims planet 1 -> rejoin_as_nomad MUST fail while owning >= 1 planet!
+    client.join_galaxy(&alice, &2, &1);
+    assert_eq!(
+        client.try_rejoin_as_nomad(&alice),
+        Err(Ok(ConquestError::HasPlanets))
+    );
+
+    // Unregistered commander with 0 planets joins via rejoin_as_nomad -> gets 40 $ASTRAL + 35-ship Mothership
+    let ms = client.rejoin_as_nomad(&nomad);
+    assert!(ms.alive);
+    assert_eq!(ms.ships, 35);
+    assert_eq!(client.astral_balance(&nomad), 40);
+    // Idempotent while alive
+    assert_eq!(client.rejoin_as_nomad(&nomad), ms);
+    assert_eq!(client.get_galaxy().motherships.len(), 1);
+
+    // Move Mothership (with rim clamping)
+    let moved = client.move_mothership(&nomad, &300, &500);
+    assert_eq!(moved.x, 300);
+    assert_eq!(moved.z, 420);
+
+    // Invade neutral planet 2 from Mothership
+    let fleet = client.mothership_invade(&nomad, &2, &20);
+    assert_eq!(fleet.from_planet, u32::MAX);
+    assert_eq!(fleet.ships, 20);
+    assert_eq!(
+        client.get_galaxy().motherships.get(0).unwrap().ships,
+        15
+    );
+
+    // Advance ledgers so Mothership invasion fleet captures neutral planet 2!
+    env.ledger().with_mut(|li| li.sequence_number = fleet.arrive_ledger + 1);
+    let snap = client.get_galaxy();
+    assert_eq!(snap.planets.get(1).unwrap().owner, Some(nomad.clone()));
+    // Nomad now owns a planet -> rejoin_as_nomad must fail!
+    assert_eq!(
+        client.try_rejoin_as_nomad(&nomad),
+        Err(Ok(ConquestError::HasPlanets))
+    );
+
+    // Rival spawns a Nomad Mothership; Alice accrues ships and destroys Rival's Mothership!
+    let rival_ms = client.rejoin_as_nomad(&rival_nomad);
+    assert!(rival_ms.alive);
+    assert_eq!(rival_ms.ships, 35);
+
+    env.ledger().with_mut(|li| li.sequence_number += 30);
+    // Partial strike (20 < 35) -> survives (`Ok(false)`) with 15 ships left
+    assert!(!client.attack_mothership(&alice, &1, &rival_nomad, &20));
+    // Finishing strike (15 >= 15) -> destroyed (`Ok(true)`)!
+    assert!(client.attack_mothership(&alice, &1, &rival_nomad, &15));
+
+    let post_hit = client
+        .get_galaxy()
+        .motherships
+        .iter()
+        .find(|m| m.owner == rival_nomad)
+        .unwrap();
+    assert!(!post_hit.alive);
+    assert_eq!(post_hit.ships, 0);
+
+    // Cooldown enforced if < 12 ledgers since last_spawn_ledger, then succeeds once cooldown expires
+    let fresh_nomad = Address::generate(&env);
+    client.rejoin_as_nomad(&fresh_nomad);
+    assert!(client.attack_mothership(&alice, &1, &fresh_nomad, &35));
+    assert_eq!(
+        client.try_rejoin_as_nomad(&fresh_nomad),
+        Err(Ok(ConquestError::NomadCooldown))
+    );
+    env.ledger().with_mut(|li| li.sequence_number += 12);
+    let respawned = client.rejoin_as_nomad(&fresh_nomad);
+    assert!(respawned.alive);
+    assert_eq!(respawned.ships, 35);
+}
+
+#[test]
+fn test_ai_admiral_garrison_floor_and_cumulative_ship_cap() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 30_000);
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let agent = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 1,
+            x: 160,
+            z: 0,
+            biome: 0,
+            neutral_ships: 10,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 2,
+            x: 260,
+            z: 40,
+            biome: 0,
+            neutral_ships: 80,
+            richness: 2,
+        },
+    ];
+    client.init_galaxy(&admin, &99u64, &inits);
+    client.join_galaxy(&alice, &1, &1); // Starts with 30 ships on planet 1
+
+    // 1. 10-ship garrison floor test (Expansionist posture = 1, ratio = 75% -> cap = 150)
+    client.set_admiral_doctrine(&alice, &agent, &true, &1, &75, &100, &25, &500);
+    // Requesting 25 ships from a 30-ship planet can send at most 20 (leaving exact 10-ship floor)
+    let first_sent = client.execute_doctrine_order(&agent, &alice, &0, &1, &2, &25);
+    assert_eq!(first_sent, 20);
+    assert_eq!(client.get_galaxy().planets.get(0).unwrap().ships, 10);
+
+    // Immediate second dispatch at 10 ships MUST fail and leave all 10 defenders intact!
+    assert_eq!(
+        client.try_execute_doctrine_order(&agent, &alice, &0, &1, &2, &5),
+        Err(Ok(ConquestError::InsufficientGarrison))
+    );
+    assert_eq!(client.get_galaxy().planets.get(0).unwrap().ships, 10);
+
+    // 2. Cumulative epoch ship cap test (ratio = 25% -> epoch_ship_cap = 50 ships total)
+    env.ledger().with_mut(|li| li.sequence_number += 80); // Accrue full 140+ garrison on planet 1
+    let doc = client.set_admiral_doctrine(&alice, &agent, &true, &1, &25, &100, &25, &500);
+    assert_eq!(doc.ships_dispatched, 0);
+
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &0, &1, &2, &20), 20);
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &0, &1, &2, &20), 20);
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &0, &1, &2, &10), 10);
+    assert_eq!(
+        client.get_admiral_doctrine(&alice).unwrap().ships_dispatched,
+        50
+    );
+
+    // Even 1 more ship exceeds cumulative epoch cap of 50 (25 * 2), despite >100 ships still on planet 1!
+    assert_eq!(
+        client.try_execute_doctrine_order(&agent, &alice, &0, &1, &2, &1),
+        Err(Ok(ConquestError::DoctrineCapExceeded))
+    );
+}

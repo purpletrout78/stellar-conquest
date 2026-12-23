@@ -408,6 +408,52 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 }
 #route-tip b { color: var(--gold); }
 
+/* Nomad Mothership Re-entry / Command Bar */
+#nomad-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: min(760px, 94vw);
+  background: linear-gradient(135deg, rgba(14, 24, 52, 0.94), rgba(24, 16, 48, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  border-radius: 14px;
+  padding: 9px 14px;
+  pointer-events: auto;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62), 0 0 20px rgba(56, 189, 248, 0.14);
+  z-index: 16;
+  transition: bottom 0.18s ease;
+}
+#nomad-bar[hidden] { display: none; }
+#nomad-bar.above-dock { bottom: 174px; }
+#nomad-bar.eliminated {
+  border-color: rgba(251, 113, 133, 0.65);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.68), 0 0 22px rgba(251, 113, 133, 0.2);
+}
+#nomad-status {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #e2e8f0;
+}
+#nomad-bar.eliminated #nomad-status { color: #fda4af; }
+#nomad-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+#nomad-actions .mini-btn.armed {
+  background: rgba(251, 113, 133, 0.25);
+  border-color: #fb7185;
+  color: #ffe4e6;
+}
+
 /* Bottom Planetary Command Dock */
 #dock {
   position: absolute;

@@ -55,7 +55,7 @@ let enrolledOwner = '';
 let enrolledContractId = '';
 let difficulty = 1;
 let dispatchRatio = 0.5;
-let targetMode: 'none' | 'attack' | 'scout' | 'stealth' = 'none';
+let targetMode: 'none' | 'attack' | 'scout' | 'stealth' | 'nomad-invade' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
 
@@ -711,7 +711,7 @@ stellar.onTxUpdate = (tx: TxRecord) => {
 stellar.onChainSnapshot = (snap) => {
   // Always keep the live galaxy up to date in title, spectator, AND persistent play!
   if (stellar.status.mode === 'contract' && (mode !== 'play' || gameKind === 'persistent')) {
-    sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets);
+    sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets, snap.motherships);
     if (snap.commander && mode === 'play') {
       const cmd = sim.commanders.get(myAddr());
       if (cmd) {
@@ -992,6 +992,102 @@ async function issueDispatch(fromIds: number[], toId: number, mission: FleetMiss
         : `Launched ${ships} ships → ${dst.def.name} · ETA ${eta}L (L#${arriveLedger})`,
     2.8,
   );
+}
+
+async function issueRejoinNomad(): Promise<void> {
+  if (signing) return;
+  const owner = myAddr();
+  const res = await stellar.confirmAndRejoinNomad();
+  if (!res.ok) {
+    snd.fx('no');
+    toast(res.rejected ? 'Mothership warp cancelled.' : res.error || 'Rejoin failed', 2.8);
+    return;
+  }
+  if (gameKind === 'practice' || stellar.practiceLocalOnly || stellar.status.mode !== 'contract') {
+    const existing = sim.motherships.find((m) => m.owner === owner);
+    if (existing) {
+      existing.alive = true;
+      existing.x = 360;
+      existing.z = 0;
+      existing.ships = 35;
+      existing.lastSpawnLedger = sim.ledger;
+    } else {
+      sim.motherships.push({
+        owner,
+        faction: playerFaction,
+        x: 360,
+        z: 0,
+        ships: 35,
+        lastSpawnLedger: sim.ledger,
+        alive: true,
+      });
+    }
+  }
+  snd.fx('launch');
+  view.focusPoint(360, 9, 0, 125);
+  toast('🚀 Nomad Mothership warped into the outer rim (35 ships)!', 3.0);
+}
+
+async function issueMoveMothership(x: number, z: number): Promise<void> {
+  if (signing) return;
+  const owner = myAddr();
+  const myMs = sim.motherships.find((m) => m.alive && m.owner === owner);
+  if (!myMs) return;
+  const res = await stellar.confirmAndMoveMothership(x, z);
+  if (!res.ok) {
+    snd.fx('no');
+    toast(res.rejected ? 'Relocation cancelled.' : res.error || 'Move Mothership failed', 2.8);
+    return;
+  }
+  myMs.x = Math.round(x);
+  myMs.z = Math.round(z);
+  snd.fx('launch');
+  view.focusPoint(myMs.x, 9, myMs.z, 125);
+  toast(`🚀 Nomad Mothership relocated to (${myMs.x}, ${myMs.z})`, 2.6);
+}
+
+async function issueMothershipInvade(toId: number): Promise<void> {
+  if (signing) return;
+  const owner = myAddr();
+  const myMs = sim.motherships.find((m) => m.alive && m.owner === owner);
+  const dst = sim.planets[toId];
+  if (!myMs || !dst || myMs.ships <= 0) return;
+
+  const ships = Math.max(1, Math.min(myMs.ships, Math.round(myMs.ships * dispatchRatio)));
+  const res = await stellar.confirmAndMothershipInvade(toId, dst.def.name, ships);
+  if (!res.ok) {
+    snd.fx('no');
+    toast(res.rejected ? 'Invasion cancelled — Mothership held fire.' : res.error || 'Mothership invasion failed', 2.8);
+    return;
+  }
+
+  myMs.ships = Math.max(0, myMs.ships - ships);
+  if (myMs.ships === 0 && (gameKind === 'practice' || stellar.practiceLocalOnly || stellar.status.mode !== 'contract')) {
+    myMs.alive = false;
+  }
+  const eta = calcTravelLedgers(myMs.x, myMs.z, dst.def.x, dst.def.z, false, false);
+  const arriveLedger = sim.ledger + eta;
+  const hazard = checkBlackHoleHazard(myMs.x, myMs.z, dst.def.x, dst.def.z, sim.blackHoles);
+  sim.fleets.push({
+    id: sim.nextFleetId++,
+    owner,
+    faction: myMs.faction,
+    fromPlanet: 0xffffffff,
+    toPlanet: toId,
+    ships,
+    mission: 0,
+    startLedger: sim.ledger,
+    arriveLedger,
+    startMs: sim.ledgerMs,
+    arriveMs: sim.ledgerMs + eta * sim.ledgerSeconds * 1000,
+    hazardBhId: hazard.hit ? hazard.hit.id : -1,
+    hazardLoss: hazard.lossFraction,
+    isStealth: false,
+    revealed: true,
+    txHash: res.txHash,
+  });
+  snd.fx('launch');
+  toast(`🚀 Mothership launched ${ships} invasion ships → ${dst.def.name} (ETA ${eta}L)`, 3.0);
 }
 
 async function issueUpgrade(planetId: number, kind: UpgradeKind): Promise<void> {
@@ -1848,7 +1944,87 @@ function ensurePlanetTags(): void {
   }
 }
 
+let lastNomadKey = '';
+
+function updateNomadBar(): void {
+  const bar = $('#nomad-bar');
+  const dockOpen = !$('#dock').hidden;
+  if (mode !== 'play' || view.surfacePlanetId >= 0) {
+    if (lastNomadKey !== 'hidden') {
+      bar.hidden = true;
+      lastNomadKey = 'hidden';
+    }
+    return;
+  }
+
+  const owner = myAddr();
+  const ownedCount = sim.planets.filter((p) => p.owner === owner).length;
+  const myMs = sim.motherships.find((m) => m.alive && m.owner === owner);
+
+  if (ownedCount === 0 && !myMs) {
+    const key = `eliminated:${dockOpen ? 1 : 0}`;
+    if (key !== lastNomadKey) {
+      lastNomadKey = key;
+      bar.hidden = false;
+      bar.classList.add('eliminated');
+      bar.classList.toggle('above-dock', dockOpen);
+      $('#nomad-status').textContent = '⚠ ALL WORLDS LOST — Re-enter from deep space!';
+      const btn = el('button', 'mini-btn cyan-outline', '🚀 Warp In Nomad Mothership (35 Ships)') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.onclick = () => void issueRejoinNomad();
+      $('#nomad-actions').replaceChildren(btn);
+    }
+    return;
+  }
+
+  if (myMs) {
+    const armed = targetMode === 'nomad-invade';
+    const key = `alive:${myMs.ships}:${armed ? 1 : 0}:${dockOpen ? 1 : 0}`;
+    if (key !== lastNomadKey) {
+      lastNomadKey = key;
+      bar.hidden = false;
+      bar.classList.remove('eliminated');
+      bar.classList.toggle('above-dock', dockOpen);
+      $('#nomad-status').textContent = `🚀 NOMAD MOTHERSHIP · ${myMs.ships} ships`;
+
+      const invBtn = el('button', `mini-btn${armed ? ' armed' : ''}`, armed ? 'Click Target Planet…' : 'Invade Planet') as HTMLButtonElement;
+      invBtn.type = 'button';
+      invBtn.onclick = () => {
+        targetMode = targetMode === 'nomad-invade' ? 'none' : 'nomad-invade';
+        updateNomadBar();
+        updateDock();
+      };
+
+      const moveBtn = el('button', 'mini-btn cyan-outline', 'Relocate Rim') as HTMLButtonElement;
+      moveBtn.type = 'button';
+      moveBtn.onclick = () => {
+        const cur = sim.motherships.find((m) => m.alive && m.owner === myAddr());
+        if (!cur) return;
+        const nx = cur.x === 0 && cur.z === 0 ? 360 : Math.round(-cur.z);
+        const nz = cur.x === 0 && cur.z === 0 ? 0 : Math.round(cur.x);
+        void issueMoveMothership(nx, nz);
+      };
+
+      const ctrBtn = el('button', 'mini-btn', 'Center') as HTMLButtonElement;
+      ctrBtn.type = 'button';
+      ctrBtn.onclick = () => {
+        const cur = sim.motherships.find((m) => m.alive && m.owner === myAddr());
+        if (cur) view.focusPoint(cur.x, 9, cur.z, 120);
+      };
+
+      $('#nomad-actions').replaceChildren(invBtn, moveBtn, ctrBtn);
+    }
+    return;
+  }
+
+  if (lastNomadKey !== 'hidden') {
+    bar.hidden = true;
+    lastNomadKey = 'hidden';
+  }
+}
+
 function updateHudFrame(): void {
+  updateNomadBar();
   const cmd = sim.commanders.get(myAddr());
   const inc = sim.empireIncome(myAddr());
   if (cmd) {
@@ -2053,7 +2229,7 @@ function updateHudFrame(): void {
   }
 
   // Live Trajectory Preview Arc
-  const previewSrc = ptr.dragOriginPlanet >= 0 ? ptr.dragOriginPlanet : targetMode !== 'none' && selected.size > 0 ? [...selected][0] : -1;
+  const previewSrc = ptr.dragOriginPlanet >= 0 ? ptr.dragOriginPlanet : targetMode !== 'none' && targetMode !== 'nomad-invade' && selected.size > 0 ? [...selected][0] : -1;
   const routeTip = $('#route-tip');
   if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc && view.surfacePlanetId < 0) {
     const src = sim.planets[previewSrc];
@@ -2137,6 +2313,13 @@ addEventListener('pointerup', (e) => {
     return;
   }
   if (btn === 0 && !wasMoved) {
+    if (mode === 'play' && targetMode === 'nomad-invade' && hit >= 0) {
+      targetMode = 'none';
+      void issueMothershipInvade(hit);
+      updateNomadBar();
+      updateDock();
+      return;
+    }
     if (mode === 'play' && targetMode !== 'none' && hit >= 0 && selected.size > 0) {
       const m: FleetMission = targetMode === 'scout' ? 1 : 0;
       const isStealth = targetMode === 'stealth';

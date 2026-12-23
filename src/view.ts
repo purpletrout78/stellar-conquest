@@ -36,6 +36,14 @@ interface BlackHoleVis {
   halo: T.Mesh;
 }
 
+interface MothershipVis {
+  group: T.Group;
+  hullMat: T.MeshStandardMaterial;
+  beaconRing: T.Mesh;
+  beaconMat: T.MeshBasicMaterial;
+  thrusterMat: T.MeshBasicMaterial;
+}
+
 interface CapturedStarOrbit {
   bhIdx: number;
   a: number;       // semi-major axis
@@ -96,6 +104,8 @@ export class GalaxyView {
 
   private fleetArcGroup = new T.Group();
   private fleetArcPool: T.Line[] = [];
+  private mothershipPool: MothershipVis[] = [];
+  private msOriginVec = new T.Vector3();
   private previewArc!: T.Line;
   private previewArcGeo!: T.BufferGeometry;
 
@@ -540,6 +550,70 @@ export class GalaxyView {
     );
     this.previewArc.visible = false;
     this.scene.add(this.previewArc);
+
+    for (let i = 0; i < 12; i++) {
+      const msVis = this.buildMothershipVis();
+      msVis.group.visible = false;
+      this.mothershipPool.push(msVis);
+      this.scene.add(msVis.group);
+    }
+  }
+
+  private buildMothershipVis(): MothershipVis {
+    const group = new T.Group();
+    const hullMat = new T.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0b1a2e,
+      emissiveIntensity: 0.55,
+      roughness: 0.28,
+      metalness: 0.68,
+      flatShading: true,
+    });
+    const thrusterMat = new T.MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false });
+    const beaconMat = new T.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    // Sleek capital cruiser fuselage pointing +Z
+    const prowGeo = new T.ConeGeometry(2.0, 11.5, 6);
+    prowGeo.rotateX(Math.PI / 2);
+    const prow = new T.Mesh(prowGeo, hullMat);
+    prow.position.z = 2.0;
+    group.add(prow);
+
+    const stern = new T.Mesh(new T.BoxGeometry(3.4, 1.45, 4.4), hullMat);
+    stern.position.z = -3.2;
+    group.add(stern);
+
+    const bridge = new T.Mesh(new T.BoxGeometry(0.9, 1.65, 3.4), hullMat);
+    bridge.position.set(0, 1.25, -1.6);
+    group.add(bridge);
+
+    // Twin engine nacelles + glowing thruster cores
+    const nacGeo = new T.CylinderGeometry(0.6, 0.8, 5.2, 8);
+    nacGeo.rotateX(Math.PI / 2);
+    const glowGeo = new T.ConeGeometry(0.62, 2.2, 8);
+    glowGeo.rotateX(-Math.PI / 2);
+    for (const side of [-1, 1]) {
+      const nac = new T.Mesh(nacGeo, hullMat);
+      nac.position.set(side * 2.85, 0.05, -3.1);
+      group.add(nac);
+
+      const glow = new T.Mesh(glowGeo, thrusterMat);
+      glow.position.set(side * 2.85, 0.05, -6.4);
+      group.add(glow);
+    }
+
+    // Faction-colored beacon ring
+    const beaconRing = new T.Mesh(new T.TorusGeometry(6.6, 0.24, 8, 36), beaconMat);
+    beaconRing.rotation.x = Math.PI / 2;
+    group.add(beaconRing);
+
+    return { group, hullMat, beaconRing, beaconMat, thrusterMat };
   }
 
   resize(): void {
@@ -587,6 +661,12 @@ export class GalaxyView {
     if (!pos || !sim.planets[planetId]) return;
     this.exitSurfaceView();
     this.camGoal.copy(pos);
+    this.goalDist = zoomDist;
+  }
+
+  focusPoint(x: number, y: number, z: number, zoomDist = 115): void {
+    this.exitSurfaceView();
+    this.camGoal.set(x, y, z);
     this.goalDist = zoomDist;
   }
 
@@ -643,9 +723,18 @@ export class GalaxyView {
     };
   }
 
-  curvePoint(fromId: number, toId: number, t: number, out: T.Vector3): T.Vector3 {
-    const a = this.planetLivePos[fromId];
-    const b = this.planetLivePos[toId];
+  private resolveFleetOrigin(sim: Sim, f: FleetSim): T.Vector3 | undefined {
+    if (f.fromPlanet >= 0 && f.fromPlanet < sim.planets.length && this.planetLivePos[f.fromPlanet]) {
+      return undefined;
+    }
+    const ms = sim.motherships.find((m) => m.alive && m.owner === f.owner);
+    this.msOriginVec.set(ms ? ms.x : 0, ms ? 9 : 15, ms ? ms.z : 360);
+    return this.msOriginVec;
+  }
+
+  curvePoint(fromId: number, toId: number, t: number, out: T.Vector3, fallbackFrom?: T.Vector3): T.Vector3 {
+    const a = (fromId >= 0 && fromId < this.planetLivePos.length ? this.planetLivePos[fromId] : undefined) ?? fallbackFrom;
+    const b = toId >= 0 && toId < this.planetLivePos.length ? this.planetLivePos[toId] : undefined;
     if (!a || !b) return out.set(0, 0, 0);
     const mx = (a.x + b.x) * 0.5;
     const mz = (a.z + b.z) * 0.5;
@@ -887,11 +976,45 @@ export class GalaxyView {
       vis.warpBeacon.visible = ps.warpGate > 0;
     }
 
+    // Nomad Motherships (up to 12 live ships)
+    const aliveMs = sim.motherships.filter((m) => m.alive);
+    const msFollowK = 1 - Math.exp(-dt * 4.5);
+    for (let i = 0; i < this.mothershipPool.length; i++) {
+      const vis = this.mothershipPool[i];
+      const ms = aliveMs[i];
+      if (!ms || this.surfacePlanetId >= 0) {
+        vis.group.visible = false;
+        continue;
+      }
+      const targetY = 9 + Math.sin(this.time * 1.5 + i * 0.85) * 1.2;
+      if (!vis.group.visible) {
+        vis.group.position.set(ms.x, targetY, ms.z);
+        vis.group.visible = true;
+      } else {
+        v1.set(ms.x, targetY, ms.z);
+        vis.group.position.lerp(v1, msFollowK);
+      }
+      const dx = ms.x - vis.group.position.x;
+      const dz = ms.z - vis.group.position.z;
+      if (dx * dx + dz * dz > 1.5) {
+        vis.group.lookAt(ms.x, targetY, ms.z);
+      } else {
+        vis.group.lookAt(0, targetY, 0);
+      }
+      const fHex = FACTIONS[ms.faction]?.hex ?? 0x38bdf8;
+      vis.hullMat.color.setHex(fHex);
+      vis.hullMat.emissive.setHex(fHex).multiplyScalar(0.28);
+      vis.beaconMat.color.setHex(fHex);
+      vis.thrusterMat.color.setHex(fHex).lerp(col.setHex(0xffffff), 0.45);
+      vis.beaconRing.rotation.z += dt * 0.85;
+    }
+
     // Active fleets following live orbiting endpoints
     let shipIdx = 0;
     let arcIdx = 0;
     for (const f of sim.fleets) {
       const t = sim.fleetProgress(f);
+      const fallbackOrigin = this.resolveFleetOrigin(sim, f);
       const isScout = f.mission === 1;
       const isStealth = Boolean(f.isStealth && !f.revealed);
       const isHazard = f.hazardBhId >= 0;
@@ -908,7 +1031,7 @@ export class GalaxyView {
         const pos = line.geometry.attributes.position as T.BufferAttribute;
         const segs = pos.count - 1;
         for (let s = 0; s <= segs; s++) {
-          this.curvePoint(f.fromPlanet, f.toPlanet, s / segs, v1);
+          this.curvePoint(f.fromPlanet, f.toPlanet, s / segs, v1, fallbackOrigin);
           pos.setXYZ(s, v1.x, v1.y, v1.z);
         }
         pos.needsUpdate = true;
@@ -916,8 +1039,8 @@ export class GalaxyView {
         line.visible = true;
       }
 
-      this.curvePoint(f.fromPlanet, f.toPlanet, t, v1);
-      this.curvePoint(f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2);
+      this.curvePoint(f.fromPlanet, f.toPlanet, t, v1, fallbackOrigin);
+      this.curvePoint(f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2, fallbackOrigin);
       v3.copy(v2).sub(v1);
       if (v3.lengthSq() < 1e-6) v3.set(0, 0, 1);
       else v3.normalize();
@@ -1033,7 +1156,7 @@ export class GalaxyView {
 
   fleetScreenPos(sim: Sim, f: FleetSim): { x: number; y: number; visible: boolean } {
     const t = sim.fleetProgress(f);
-    this.curvePoint(f.fromPlanet, f.toPlanet, t, v1);
+    this.curvePoint(f.fromPlanet, f.toPlanet, t, v1, this.resolveFleetOrigin(sim, f));
     return this.project(v1.x, v1.y + 2.4, v1.z);
   }
 }
