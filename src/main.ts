@@ -185,6 +185,7 @@ stellar.onTxUpdate = (tx: TxRecord) => {
 stellar.onChainSnapshot = (snap) => {
   if (mode === 'play' && stellar.status.mode === 'contract') {
     sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets);
+    drainSimEvents();
     updateDock();
   }
 };
@@ -950,7 +951,8 @@ function updateHudFrame(): void {
       const node = fWrap.children[i] as HTMLElement;
       const proj = view.fleetScreenPos(sim, f);
       if (!proj.visible) { node.style.display = 'none'; continue; }
-      const rem = Math.max(1, Math.ceil(f.arriveLedger - sim.smoothLedger));
+      const remNum = Math.ceil(f.arriveLedger - sim.smoothLedger);
+      const remLabel = remNum <= 0 ? 'NOW' : `${remNum}L`;
       node.style.display = 'block';
       node.className = 'f-tag';
       node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
@@ -959,11 +961,11 @@ function updateHudFrame(): void {
       node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
       node.textContent = isStealth
         ? isMine
-          ? `◈ [${f.ships}] · ${rem}L`
-          : `◈ ??? · ${rem}L`
+          ? `◈ [${f.ships}] · ${remLabel}`
+          : `◈ ??? · ${remLabel}`
         : f.mission === 1
-          ? `◎ ${f.ships} · ${rem}L`
-          : `⚔ ${f.ships} · ${rem}L`;
+          ? `◎ ${f.ships} · ${remLabel}`
+          : `⚔ ${f.ships} · ${remLabel}`;
     }
   }
 

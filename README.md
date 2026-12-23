@@ -11,12 +11,12 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 | Item | Value |
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| **Contract ID** | `CBJL6CVL6PDY6EKN36FB323XS3JHPD2C4NIMRNH7VOIEQE2WHWEGROXE` |
-| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CBJL6CVL6PDY6EKN36FB323XS3JHPD2C4NIMRNH7VOIEQE2WHWEGROXE |
+| **Contract ID** | `CA5YFNZAOE74KMLRBEEMSICM2DLKRZC2G2YCYCYLQTDHL4HQ2SV3LO3T` |
+| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CA5YFNZAOE74KMLRBEEMSICM2DLKRZC2G2YCYCYLQTDHL4HQ2SV3LO3T |
 | **Deployer Address** | `GBCJN7HMJDDAUABNSOVJDRKDK7MYR5XZM7EKI7JJG66THGHZTYRVB2RO` |
-| **WASM Upload TX** | [`4abff745…0546`](https://stellar.expert/explorer/testnet/tx/4abff74538fad3edca9fedb4bf11d1a63891019237f9292c898c1f77b74a0546) |
-| **Deploy TX** | [`2c1a242b…a982`](https://stellar.expert/explorer/testnet/tx/2c1a242b41410d91efcc98473891895e3cd318d52c9d42a0fb65d5492cd6a982) |
-| **Galaxy Init TX (42 Worlds, L#6394992)** | [`7ff98248…5262`](https://stellar.expert/explorer/testnet/tx/7ff98248021c3c1ad2572cc525527a5257f744cdfdd49c03b99eded1e3225262) |
+| **WASM Upload TX** | [`b0b2eb2b…df46`](https://stellar.expert/explorer/testnet/tx/b0b2eb2b3bf5018d4fbdaf630d5fa6147f6a8c0e97e333656d56f1e29101df46) |
+| **Deploy TX** | [`04c03bd9…ceba`](https://stellar.expert/explorer/testnet/tx/04c03bd971d3883d6effed799f57118a964a8ef6b5b658b4f007b9808f52ceba) |
+| **Galaxy Init TX (42 Worlds, L#6395274)** | [`0a3a9704…cc9b`](https://stellar.expert/explorer/testnet/tx/0a3a970431866a266bc77c51f67dbe1c562178e5374b4f572147f4aad840cc9b) |
 
 ---
 

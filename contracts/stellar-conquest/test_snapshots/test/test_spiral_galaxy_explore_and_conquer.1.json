@@ -277,7 +277,6 @@
         }
       ]
     ],
-    [],
     []
   ],
   "ledger": {
@@ -323,7 +322,7 @@
                       "symbol": "astral_claimable"
                     },
                     "val": {
-                      "i128": "40"
+                      "i128": "55"
                     }
                   },
                   {
@@ -1007,5 +1006,39 @@
       }
     ]
   },
-  "events": []
+  "events": [
+    {
+      "event": {
+        "ext": "v0",
+        "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+        "type": "contract",
+        "body": {
+          "v0": {
+            "topics": [
+              {
+                "symbol": "capture"
+              },
+              {
+                "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+              }
+            ],
+            "data": {
+              "vec": [
+                {
+                  "u32": 2
+                },
+                {
+                  "u32": 10
+                },
+                {
+                  "u32": 10004
+                }
+              ]
+            }
+          }
+        }
+      },
+      "failed_call": false
+    }
+  ]
 }

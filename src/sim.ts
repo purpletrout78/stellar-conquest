@@ -755,16 +755,22 @@ export class Sim {
     planets: any[],
     fleets: any[],
   ): void {
-    if (ledger !== this.ledger) {
+    const prevOwners = this.planets.map((p) => p.owner);
+    const prevFactions = this.planets.map((p) => p.faction);
+
+    if (ledger > this.ledger) {
       this.ledger = ledger;
       this.subLedger = 0;
     }
     this.totalBattles = totalBattles || this.totalBattles;
     for (const op of planets) {
-      const p = this.planets[Number(op.id)];
+      const id = Number(op.id);
+      const p = this.planets[id];
       if (!p) continue;
-      p.owner = op.owner || null;
-      p.faction = (Number(op.faction) as FactionId) || 0;
+      const newOwner = op.owner || null;
+      const newFaction = (Number(op.faction) as FactionId) || 0;
+      p.owner = newOwner;
+      p.faction = newFaction;
       p.ships = Number(op.ships);
       p.extractor = Number(op.extractor);
       p.shipyard = Number(op.shipyard);
@@ -772,6 +778,21 @@ export class Sim {
       p.warpGate = Number(op.warp_gate);
       p.exploredBy = op.explored_by || null;
       p.lastLedger = Number(op.last_ledger);
+
+      // Fire battle/capture VFX when a planet flips ownership on-chain!
+      if (newOwner && newOwner !== prevOwners[id] && prevOwners.some((o) => o !== null)) {
+        p.contestedLedger = this.ledger;
+        this.events.push({
+          type: 'battle',
+          planetId: id,
+          attackerFaction: newFaction,
+          defenderFaction: prevFactions[id],
+          captured: true,
+          attackers: p.ships,
+          survivors: p.ships,
+          ledger: this.ledger,
+        });
+      }
     }
     this.fleets = fleets.map((f) => ({
       id: Number(f.id),
@@ -791,5 +812,10 @@ export class Sim {
       commitHash: f.commit_hash ? String(f.commit_hash) : undefined,
       revealed: !f.is_stealth,
     }));
+
+    // Defensively resolve any overdue non-stealth fleets so nothing can ever hang at 1L
+    if (this.fleets.some((f) => !f.isStealth && f.arriveLedger <= this.ledger)) {
+      this.resolveArrivalsAt(this.ledger);
+    }
   }
 }

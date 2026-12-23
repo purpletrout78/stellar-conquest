@@ -48,24 +48,24 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   gap: 7px;
   pointer-events: auto;
 }
-#res { display: flex; gap: 6px; }
+#res { display: flex; gap: 5px; flex-wrap: wrap; max-width: 39vw; }
 .res-pill {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 6px 10px;
+  border-radius: 9px;
+  padding: 5px 8px;
 }
-.res-pill i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.res-pill i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 .res-pill.alloy i { background: var(--alloy); }
 .res-pill.crystal i { background: var(--crystal); transform: rotate(45deg) scale(0.86); }
 .res-pill.flux i { background: var(--flux); border-radius: 50%; }
 .res-pill.astral i { background: linear-gradient(135deg, #f472b6, #a78bfa); border-radius: 50%; box-shadow: 0 0 8px #c084fc; }
 .res-pill.astral b { color: #f5d0fe; }
-.res-pill b { font: 700 15px 'Unbounded Variable', sans-serif; font-variant-numeric: tabular-nums; }
-.res-pill small { color: var(--dim); font-size: 10.5px; }
+.res-pill b { font: 700 13.5px 'Unbounded Variable', sans-serif; font-variant-numeric: tabular-nums; }
+.res-pill small { color: var(--dim); font-size: 10px; }
 
 #ledger-pill {
   all: unset;
@@ -95,11 +95,11 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   left: 50%;
   top: 14px;
   transform: translateX(-50%);
-  width: min(370px, 32vw);
+  width: min(260px, 22vw);
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 8px 12px;
+  padding: 7px 11px;
 }
 #dom-bar { display: flex; height: 7px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.1); }
 #dom-bar span { height: 100%; transition: width 0.3s; }

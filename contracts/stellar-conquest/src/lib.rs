@@ -708,13 +708,25 @@ impl StellarConquestContract {
         Self::crank_arrivals(&env)
     }
 
-    /// Full authoritative galaxy state for real-time Three.js rendering.
+    /// Full authoritative galaxy state projected live to `env.ledger().sequence()`.
+    /// Calling `crank_arrivals` here ensures read-only RPC simulations (`get_galaxy`) immediately
+    /// reflect conquered planets, resolved battles, and accrued garrisons on the exact arrival ledger!
     pub fn get_galaxy(env: Env) -> Result<GalaxySnapshot, ConquestError> {
-        let planets: Vec<PlanetState> = env
+        Self::crank_arrivals(&env)?;
+        let now = env.ledger().sequence();
+        let mut planets: Vec<PlanetState> = env
             .storage()
             .persistent()
             .get(&DataKey::Planets)
             .ok_or(ConquestError::NotInitialized)?;
+        for i in 0..planets.len() {
+            let mut p = planets.get(i).unwrap();
+            if p.owner.is_some() && now > p.last_ledger {
+                let mut none_cmd: Option<Commander> = None;
+                settle_planet(&mut p, &mut none_cmd, now);
+                planets.set(i, p);
+            }
+        }
         let fleets: Vec<Fleet> = env
             .storage()
             .persistent()
@@ -724,7 +736,7 @@ impl StellarConquestContract {
         let total_battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
         Ok(GalaxySnapshot {
-            ledger: env.ledger().sequence(),
+            ledger: now,
             ledger_ms: env.ledger().timestamp() * 1000,
             protocol_version: env.ledger().protocol_version(),
             seed,
@@ -936,6 +948,7 @@ impl StellarConquestContract {
                             env.storage().persistent().get::<DataKey, Commander>(&atk_key)
                         {
                             atk_cmd.flux += 12 + (target.richness * 3) as i128;
+                            atk_cmd.astral_claimable += if target.biome == 4 { 50 } else { 15 };
                             atk_cmd.worlds_captured += 1;
                             env.storage().persistent().set(&atk_key, &atk_cmd);
                         }

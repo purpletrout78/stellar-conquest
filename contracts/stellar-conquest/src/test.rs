@@ -59,11 +59,11 @@ fn test_spiral_galaxy_explore_and_conquer() {
     assert_eq!(cmd.worlds_explored, 2);
     assert!(cmd.alloy > 140);
 
-    // Conquer planet 2 (mission=0)
+    // Conquer planet 2 (mission=0) and verify `get_galaxy()` resolves it lazily without needing an explicit crank!
     let atk = client.dispatch_fleet(&alice, &1, &2, &22, &0);
     env.ledger().with_mut(|li| li.sequence_number = atk.arrive_ledger);
-    assert_eq!(client.resolve_arrivals(), 1);
     let snap = client.get_galaxy();
+    assert_eq!(snap.fleets.len(), 0);
     assert_eq!(snap.planets.get(2).unwrap().owner, Some(alice));
     assert_eq!(snap.total_battles, 1);
 }
