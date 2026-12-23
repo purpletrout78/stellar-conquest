@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.local
+target/
+contracts/**/target/
+*.wasm
+!contracts/prebuilt/*.wasm
+media/shots/
+.DS_Store

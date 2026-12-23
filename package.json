@@ -1,0 +1,35 @@
+{
+  "name": "stellar-conquest",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Real-time ledger-synchronized 3D galaxy RTS on Stellar Soroban",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vite-node tools/sim-test.ts",
+    "e2e": "node tools/e2e.mjs",
+    "agent": "vite-node tools/stellar-agent.ts",
+    "testnet:verify": "vite-node tools/verify-testnet.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/rubik": "^5.3.1",
+    "@fontsource-variable/unbounded": "^5.3.1",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "@stellar/varial-sdk": "^7.0.0",
+    "peerjs": "^1.5.5",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/three": "^0.187.0",
+    "playwright": "^1.66.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "vite-node": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
