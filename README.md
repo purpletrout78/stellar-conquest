@@ -17,9 +17,9 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 | **WASM Upload TX** | [`f34fab74…5e58`](https://stellar.expert/explorer/testnet/tx/f34fab74147d240e2e7d0b3604995455b6beb38c457e4bbfeeb166814c975e58) |
 | **Deploy TX** | [`d5830e65…0419`](https://stellar.expert/explorer/testnet/tx/d5830e650174613cbe9374f4f108c0964f86edd48c37277218ab6e32e1570419) |
 | **Galaxy Init TX (42 Worlds, L#6407213)** | [`5acf30d1…aac9`](https://stellar.expert/explorer/testnet/tx/5acf30d1afbd1edccd07974c0012598d9c1d2a20f544b8186b35772c0029aac9) |
-| **Live AI Demo — `join_galaxy` TX** | [`3bcb3b1b…ffa3`](https://stellar.expert/explorer/testnet/tx/3bcb3b1b14e28508490664c5ec1647f5c10794cfa2e8c6d762382cfbfdb7ffa3) |
-| **Live AI Demo — `set_admiral_doctrine` TX** | [`60920aad…4f7e`](https://stellar.expert/explorer/testnet/tx/60920aad6ca993688f42c814c043fc66275b9ba37ea4fdcf2b9e343472264f7e) |
-| **Live AI Demo — Autonomous `execute_doctrine_order` TX (Expansionist: 17 ships P#10 → P#1)** | [`8c39bb9c…2353`](https://stellar.expert/explorer/testnet/tx/8c39bb9c25537ebd929f937dea6ed87683ca48edb878053f48c89c544a9b2353) |
+| **Live Neural AI Demo — `join_galaxy` TX (L#6408065)** | [`07f46fcb…2ece`](https://stellar.expert/explorer/testnet/tx/07f46fcbbcf5d53240dfe349b68aa788589a505d0e5116d87ce1457e03dd2ece) |
+| **Live Neural AI Demo — `set_admiral_doctrine` TX (L#6408066)** | [`180d6e42…3b42`](https://stellar.expert/explorer/testnet/tx/180d6e4212c599734a72cab3033e7c44b40dc906aedabca3cec143818e6c3b42) |
+| **Live Neural AI Demo — `execute_neural_admiral_turn` TX (L#6408067, 15 ships)** | [`379402f1…cafe`](https://stellar.expert/explorer/testnet/tx/379402f1ab8fa589dc968f87dc887d0bd423ba5f869720f89136bbde1e89cafe) |
 
 ---
 
@@ -56,19 +56,19 @@ pnpm dev
 ```
 
 Open the local URL printed by Vite (typically `http://localhost:5173`):
-1. Click **Stellar Wallet & Contract** to connect **Varial** (or click **Generate & Fund Instant Testnet Key** via Friendbot).
-2. Click **Enter Persistent Galaxy** to claim an unclaimed world on Stellar Testnet, or **Practice vs AI Bots** for an isolated local match.
+1. On the Main Menu Wallet Panel, click **Connect Varial Wallet** (or **Use Instant Testnet Key** for a Friendbot-funded Testnet keypair).
+2. Click **Enter Persistent Galaxy** to claim an unclaimed world on Stellar Testnet, **Spectate Live Galaxy** for read-only viewing, or **Practice vs AI Bots** for an isolated local match.
 
 ### Controls
 - **Left-click** planet: Select & inspect resources/yields.
 - **Drag planet → target** (or Right-click target / **Send Fleet**): Dispatch fleet with live **Ledger ETA** and **Black Hole Hazard** preview.
 - **Explore Planet**: Send fast scout fleet to survey unclaimed worlds for bonus resources & `$ASTRAL`.
 - **Stealth Ambush**: Commit a cloaked SHA-256 fleet with escrowed decoy ships, then click **`◈ Reveal`** on arrival.
-- **`Claim` / `$ASTRAL Drop`**: Claim earned `$ASTRAL` rewards or burn `25 $ASTRAL` for +15 Vanguard ships.
-- **AI Admiral**: Arm your on-chain offline defense doctrine with hard Alloy / `$ASTRAL` caps.
-- **Double-click planet / Surface View / Scroll all the way in**: Land on the planet's aerial surface vista looking up at its parent Sun (`WASD` to fly around, mouse drag to look around).
+- **`$ASTRAL` Pill / `$ASTRAL Drop`**: Click the top-left `$ASTRAL` pill (or **Menu → Claim `$ASTRAL`**) to claim earned rewards, or burn `25 $ASTRAL` for +15 Vanguard ships.
+- **AI Admiral**: Arm your On-Chain Soroban Neural Admiral (`Cloud 24/7`, `Browser Tab`, or `External CLI`) with hard posture, garrison floor, and spending caps.
+- **Double-click planet / Surface View / Scroll all the way in**: Land on the planet's aerial surface vista (`WASD` look-relative flight, mouse drag 360° look, live per-planet day/night sky & lensed Black Holes).
 - **`1`–`6`**: Upgrade **Extractor**, **Shipyard**, **Aegis Shield**, **Warp Gate**, **Fleet Surge (+12)**, or **Overdrive (+20)**.
-- **`WASD` / Left-drag**: Pan · **Right-drag / `Q E`**: Orbit · **Scroll**: Zoom · **`Space`**: Homeworld.
+- **`WASD` / Left-drag**: Pan · **Right-drag / `Q E`**: Orbit · **Scroll**: Zoom · **`Space`**: Homeworld · **`Tab`**: Cycle My Worlds · **`L`**: Toggle Labels · **`H`**: Hide HUD.
 
 ---
 
@@ -104,7 +104,7 @@ OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent -- --watch
 ## Verification & Tests
 
 ```bash
-# 1. Soroban Rust unit tests (idempotent join, auto-assigned worlds, stealth escrow anti-cheat, AI Admiral caps)
+# 1. Soroban Rust unit tests (4/4: idempotent join, stealth escrow, Nomad Mothership, On-Chain Integer Neural Network & caps)
 cd contracts && cargo test
 
 # 2. Frontend TypeScript check + production bundle
