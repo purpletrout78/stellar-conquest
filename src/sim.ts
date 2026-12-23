@@ -71,12 +71,14 @@ export interface FleetSim {
   commitHash?: string; // 64-char hex SHA-256 commitment
   saltHex?: string;    // kept client-side until reveal ledger
   revealed?: boolean;
+  readyNotified?: boolean; // prevents duplicate arrival notifications while awaiting on-chain reveal
   txHash?: string;
 }
 
 export type SimEvent =
   | { type: 'ledger'; ledger: number }
   | { type: 'dispatch'; fleet: FleetSim }
+  | { type: 'stealth_ready'; fleetId: number; planetId: number; owner: string; faction: FactionId }
   | { type: 'stealth_reveal'; fleetId: number; planetId: number; faction: FactionId; ships: number }
   | { type: 'reinforce'; planetId: number; faction: FactionId; ships: number; total: number }
   | { type: 'explore'; planetId: number; faction: FactionId; firstTime: boolean; bonusA: number; bonusC: number; bonusF: number }
@@ -119,6 +121,7 @@ export class Sim {
   relicHoldLedgers = 0;
 
   private rand: () => number;
+  private hasChainBaseline = false;
 
   constructor(
     public seed = 2026,
@@ -273,13 +276,18 @@ export class Sim {
     }
   }
 
-  stepWallClock(dtSeconds: number, autoAdvanceLedger: boolean, runBots = false): boolean {
+  stepWallClock(
+    dtSeconds: number,
+    autoAdvanceLedger: boolean,
+    runBots = false,
+    autoRevealStealth = true,
+  ): boolean {
     if (this.winner !== 0) return false;
     this.subLedger += dtSeconds / Math.max(0.5, this.ledgerSeconds);
     if (autoAdvanceLedger && this.subLedger >= 1) {
       const steps = Math.min(4, Math.floor(this.subLedger));
       this.subLedger -= steps;
-      this.advanceToLedger(this.ledger + steps, runBots);
+      this.advanceToLedger(this.ledger + steps, runBots, autoRevealStealth);
       return true;
     }
     if (!autoAdvanceLedger && this.subLedger > 0.98) {
@@ -288,7 +296,7 @@ export class Sim {
     return false;
   }
 
-  advanceToLedger(targetLedger: number, runBots = true): void {
+  advanceToLedger(targetLedger: number, runBots = true, autoRevealStealth = true): void {
     if (targetLedger <= this.ledger) return;
     if (targetLedger - this.ledger > 25) {
       this.rebaseLedger(targetLedger);
@@ -300,7 +308,7 @@ export class Sim {
       this.subLedger = 0;
 
       for (const p of this.planets) this.settlePlanet(p, this.ledger);
-      this.resolveArrivalsAt(this.ledger);
+      this.resolveArrivalsAt(this.ledger, autoRevealStealth);
       if (this.winner === 0) this.checkVictory();
       if (runBots && this.winner === 0) this.stepBots();
       this.events.push({ type: 'ledger', ledger: this.ledger });
@@ -484,12 +492,32 @@ export class Sim {
     return { fleet };
   }
 
-  resolveArrivalsAt(nowLedger = this.ledger): number {
+  resolveArrivalsAt(nowLedger = this.ledger, autoRevealStealth = true): number {
     const remaining: FleetSim[] = [];
     const arriving: FleetSim[] = [];
     for (const f of this.fleets) {
-      if (f.arriveLedger <= nowLedger) arriving.push(f);
-      else remaining.push(f);
+      if (f.arriveLedger <= nowLedger) {
+        const isBotFleet = Boolean(this.commanders.get(f.owner)?.isBot);
+        if (f.isStealth && !f.revealed && !autoRevealStealth && !isBotFleet) {
+          // In Persistent Soroban Contract mode, unrevealed stealth fleets wait in orbit
+          // for reveal_stealth_fleet instead of repeating fake local battle animations.
+          if (!f.readyNotified) {
+            f.readyNotified = true;
+            this.events.push({
+              type: 'stealth_ready',
+              fleetId: f.id,
+              planetId: f.toPlanet,
+              owner: f.owner,
+              faction: f.faction,
+            });
+          }
+          remaining.push(f);
+        } else {
+          arriving.push(f);
+        }
+      } else {
+        remaining.push(f);
+      }
     }
     this.fleets = remaining;
     arriving.sort((a, b) => a.arriveLedger - b.arriveLedger || a.id - b.id);
@@ -755,18 +783,31 @@ export class Sim {
     planets: any[],
     fleets: any[],
   ): void {
-    const prevOwners = this.planets.map((p) => p.owner);
-    const prevFactions = this.planets.map((p) => p.faction);
+    const hadBaseline = this.hasChainBaseline;
+    const prevPlanets = this.planets.map((p) => ({
+      owner: p.owner,
+      faction: p.faction,
+      ships: p.ships,
+      extractor: p.extractor,
+      shipyard: p.shipyard,
+      shield: p.shield,
+      warpGate: p.warpGate,
+      exploredBy: p.exploredBy,
+    }));
+    const prevFleets = this.fleets.slice();
+    const incomingFleetIds = new Set(fleets.map((f) => Number(f.id)));
 
     if (ledger > this.ledger) {
       this.ledger = ledger;
       this.subLedger = 0;
     }
     this.totalBattles = totalBattles || this.totalBattles;
+
     for (const op of planets) {
       const id = Number(op.id);
       const p = this.planets[id];
       if (!p) continue;
+      const prev = prevPlanets[id];
       const newOwner = op.owner || null;
       const newFaction = (Number(op.faction) as FactionId) || 0;
       p.owner = newOwner;
@@ -779,43 +820,209 @@ export class Sim {
       p.exploredBy = op.explored_by || null;
       p.lastLedger = Number(op.last_ledger);
 
-      // Fire battle/capture VFX when a planet flips ownership on-chain!
-      if (newOwner && newOwner !== prevOwners[id] && prevOwners.some((o) => o !== null)) {
+      if (!hadBaseline || !prev) continue;
+
+      // 1. Planet changed ownership on-chain (capture or new empire homeworld claim)
+      if (newOwner && newOwner !== prev.owner) {
+        const resolvedHostile = prevFleets.find(
+          (pf) => pf.toPlanet === id && pf.owner === newOwner && !incomingFleetIds.has(pf.id),
+        );
+        if (resolvedHostile?.isStealth) {
+          this.events.push({
+            type: 'stealth_reveal',
+            fleetId: resolvedHostile.id,
+            planetId: id,
+            faction: newFaction,
+            ships: resolvedHostile.ships,
+          });
+        }
         p.contestedLedger = this.ledger;
         this.events.push({
           type: 'battle',
           planetId: id,
           attackerFaction: newFaction,
-          defenderFaction: prevFactions[id],
+          defenderFaction: prev.faction,
           captured: true,
-          attackers: p.ships,
+          attackers: resolvedHostile ? resolvedHostile.ships : p.ships,
           survivors: p.ships,
           ledger: this.ledger,
         });
+        continue;
+      }
+
+      // 2. Hostile fleet arrived and was repelled on-chain
+      if (newOwner === prev.owner && p.ships < prev.ships) {
+        const repelledHostile = prevFleets.find(
+          (pf) =>
+            pf.toPlanet === id &&
+            pf.mission === 0 &&
+            pf.owner !== newOwner &&
+            !incomingFleetIds.has(pf.id),
+        );
+        if (repelledHostile) {
+          if (repelledHostile.isStealth) {
+            this.events.push({
+              type: 'stealth_reveal',
+              fleetId: repelledHostile.id,
+              planetId: id,
+              faction: repelledHostile.faction,
+              ships: repelledHostile.ships,
+            });
+          }
+          p.contestedLedger = this.ledger;
+          this.events.push({
+            type: 'battle',
+            planetId: id,
+            attackerFaction: repelledHostile.faction,
+            defenderFaction: newFaction,
+            captured: false,
+            attackers: repelledHostile.ships,
+            survivors: p.ships,
+            ledger: this.ledger,
+          });
+        }
+      }
+
+      // 3. Planetary structure upgrade completed on-chain
+      if (prev.owner !== null && newOwner === prev.owner && newFaction !== 0) {
+        if (p.extractor > prev.extractor) {
+          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 0, level: p.extractor });
+        }
+        if (p.shipyard > prev.shipyard) {
+          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 1, level: p.shipyard });
+        }
+        if (p.shield > prev.shield) {
+          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 2, level: p.shield });
+        }
+        if (p.warpGate > prev.warpGate) {
+          this.events.push({ type: 'upgrade', planetId: id, faction: newFaction, kind: 3, level: p.warpGate });
+        }
+      }
+
+      // 4. First-time planetary exploration / survey completed on-chain
+      if (p.exploredBy && !prev.exploredBy) {
+        const scout = prevFleets.find(
+          (pf) => pf.toPlanet === id && pf.mission === 1 && !incomingFleetIds.has(pf.id),
+        );
+        const explorerFac =
+          scout?.faction ||
+          this.planets.find((x) => x.owner === p.exploredBy)?.faction ||
+          0;
+        if (explorerFac !== 0) {
+          const rich = p.def.richness;
+          this.events.push({
+            type: 'explore',
+            planetId: id,
+            faction: explorerFac,
+            firstTime: true,
+            bonusA: 22 * rich,
+            bonusC: 20 * rich,
+            bonusF: 8 * rich,
+          });
+        }
       }
     }
-    this.fleets = fleets.map((f) => ({
-      id: Number(f.id),
-      owner: f.owner,
-      faction: (Number(f.faction) as FactionId) || 1,
-      fromPlanet: Number(f.from_planet),
-      toPlanet: Number(f.to_planet),
-      ships: Number(f.ships),
-      mission: (Number(f.mission) as FleetMission) || 0,
-      startLedger: Number(f.start_ledger),
-      arriveLedger: Number(f.arrive_ledger),
-      startMs: Number(f.start_ms || this.ledgerMs),
-      arriveMs: Number(f.arrive_ms || this.ledgerMs + 8400),
-      hazardBhId: -1,
-      hazardLoss: 0,
-      isStealth: Boolean(f.is_stealth),
-      commitHash: f.commit_hash ? String(f.commit_hash) : undefined,
-      revealed: !f.is_stealth,
-    }));
 
-    // Defensively resolve any overdue non-stealth fleets so nothing can ever hang at 1L
+    const decodeCommitHash = (raw: unknown): string | undefined => {
+      if (!raw) return undefined;
+      if (raw instanceof Uint8Array || Array.isArray(raw)) {
+        return Array.from(raw as ArrayLike<number>, (b) => (Number(b) & 0xff).toString(16).padStart(2, '0')).join('');
+      }
+      if (typeof raw === 'string') {
+        const s = raw.trim().toLowerCase();
+        if (/^[0-9a-f]{64}$/.test(s)) return s;
+        if (/^\d+(,\d+){31}$/.test(s)) {
+          return s
+            .split(',')
+            .map((n) => (Number(n) & 0xff).toString(16).padStart(2, '0'))
+            .join('');
+        }
+        return s || undefined;
+      }
+      return undefined;
+    };
+
+    const usedPrevIdx = new Set<number>();
+    this.fleets = fleets.map((f) => {
+      const id = Number(f.id);
+      const owner = String(f.owner || '');
+      const faction = ((Number(f.faction) as FactionId) || 1) as FactionId;
+      const fromPlanet = Number(f.from_planet);
+      const toPlanet = Number(f.to_planet);
+      const startLedger = Number(f.start_ledger);
+      const arriveLedger = Number(f.arrive_ledger);
+      const isStealth = Boolean(f.is_stealth);
+      const commitHash = decodeCommitHash(f.commit_hash);
+
+      // Match existing fleet by on-chain ID or optimistic local dispatch
+      let matchIdx = prevFleets.findIndex((pf, idx) => !usedPrevIdx.has(idx) && pf.id === id);
+      if (matchIdx < 0) {
+        matchIdx = prevFleets.findIndex(
+          (pf, idx) =>
+            !usedPrevIdx.has(idx) &&
+            pf.owner === owner &&
+            pf.fromPlanet === fromPlanet &&
+            pf.toPlanet === toPlanet &&
+            Math.abs(pf.startLedger - startLedger) <= 2,
+        );
+      }
+      const prevMatch = matchIdx >= 0 ? prevFleets[matchIdx] : undefined;
+      if (matchIdx >= 0) usedPrevIdx.add(matchIdx);
+
+      const origBp = this.blueprints[fromPlanet];
+      const dstBp = this.blueprints[toPlanet];
+      const hazard =
+        origBp && dstBp
+          ? checkBlackHoleHazard(origBp.x, origBp.z, dstBp.x, dstBp.z, this.blackHoles)
+          : { hit: null, lossFraction: 0 };
+
+      const mapped: FleetSim = {
+        id,
+        owner,
+        faction,
+        fromPlanet,
+        toPlanet,
+        ships: Number(f.ships),
+        mission: (Number(f.mission) as FleetMission) || 0,
+        startLedger,
+        arriveLedger,
+        startMs: Number(f.start_ms || prevMatch?.startMs || this.ledgerMs),
+        arriveMs: Number(f.arrive_ms || prevMatch?.arriveMs || this.ledgerMs + 8400),
+        hazardBhId: hazard.hit ? hazard.hit.id : -1,
+        hazardLoss: hazard.lossFraction,
+        isStealth,
+        commitHash,
+        saltHex: prevMatch?.saltHex,
+        revealed: !isStealth,
+        readyNotified: prevMatch?.readyNotified,
+        txHash: prevMatch?.txHash,
+      };
+
+      // 5. Emit dispatch event for newly launched fleets so spectators & rivals see live ship launches
+      if (hadBaseline && !prevMatch) {
+        this.events.push({ type: 'dispatch', fleet: mapped });
+      }
+
+      // 6. Emit one-time notification when an unrevealed stealth fleet reaches orbit on-chain
+      if (mapped.isStealth && !mapped.revealed && mapped.arriveLedger <= this.ledger && !mapped.readyNotified) {
+        mapped.readyNotified = true;
+        this.events.push({
+          type: 'stealth_ready',
+          fleetId: mapped.id,
+          planetId: mapped.toPlanet,
+          owner: mapped.owner,
+          faction: mapped.faction,
+        });
+      }
+
+      return mapped;
+    });
+
+    this.hasChainBaseline = true;
+
+    // Defensively resolve any overdue non-stealth fleets without touching unrevealed stealth fleets
     if (this.fleets.some((f) => !f.isStealth && f.arriveLedger <= this.ledger)) {
-      this.resolveArrivalsAt(this.ledger);
+      this.resolveArrivalsAt(this.ledger, false);
     }
   }
 }

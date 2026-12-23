@@ -15,7 +15,7 @@ import {
 import { calcTravelLedgers, checkBlackHoleHazard, effectiveDefense } from './galaxy';
 import { computeFleetCommitment, randomSaltHex } from './crypto';
 import { SpaceSound } from './audio';
-import { Sim, type SimEvent } from './sim';
+import { Sim, type PlanetSim, type SimEvent } from './sim';
 import {
   StellarBridge,
   explorerAccountUrl,
@@ -25,6 +25,7 @@ import {
   type WalletPromptRequest,
 } from './stellar';
 import { GalaxyView } from './view';
+import { buildHowToPlayCard } from './help';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T;
 const el = (tag: string, cls = '', text = '') => {
@@ -67,17 +68,21 @@ const doctrine = {
   astralSpent: 0,
   delegateAgent: '',
   ttlLedgers: 1000,
-  lastAction: 'Manual control — click AI Admiral to arm offline defense.',
+  lastAction: 'Standby — arm AI Admiral for live in-tab autopilot (run pnpm agent only when browser is closed).',
+  lastIdleKey: '',
   lastLedger: 0,
   log: [] as string[],
 };
 
-function recordAdmiralActivity(msg: string, addToLog = true): void {
+function recordAdmiralActivity(msg: string, addToLog = true, idleKey = ''): void {
   doctrine.lastAction = msg;
   doctrine.lastLedger = sim.ledger;
   if (addToLog) {
+    doctrine.lastIdleKey = '';
     doctrine.log.unshift(`L#${sim.ledger}: ${msg}`);
     if (doctrine.log.length > 12) doctrine.log.length = 12;
+  } else if (idleKey) {
+    doctrine.lastIdleKey = idleKey;
   }
   updateAdmiralHud();
 }
@@ -105,18 +110,45 @@ function runAdmiralKeeperTick(): void {
   if (!cmd) return;
   const owned = sim.planets.filter((p) => p.owner === owner);
   if (!owned.length) {
-    recordAdmiralActivity('No controlled worlds to defend.', false);
+    if (doctrine.lastIdleKey !== 'none') {
+      recordAdmiralActivity('No controlled worlds under command.', false, 'none');
+    }
     return;
   }
+
+  const hostilesTo = (pid: number): number =>
+    sim.fleets
+      .filter((f) => f.toPlanet === pid && f.owner !== owner && f.mission === 0)
+      .reduce((s, f) => s + (f.isStealth && !f.revealed ? Math.max(15, f.ships) : f.ships), 0);
+
+  const routeSafe = (a: PlanetSim, b: PlanetSim, maxLoss = 0.25): boolean => {
+    const hz = checkBlackHoleHazard(a.def.x, a.def.z, b.def.x, b.def.z, sim.blackHoles);
+    return !hz.hit || hz.lossFraction <= maxLoss;
+  };
+
+  const tryAdmiralUpgrade = (p: PlanetSim, kind: UpgradeKind): boolean => {
+    const act = ACTIONS[kind];
+    const lvl = kind === 0 ? p.extractor : kind === 1 ? p.shipyard : kind === 2 ? p.shield : kind === 3 ? p.warpGate : 0;
+    if (act.maxLvl > 0 && lvl >= act.maxLvl) return false;
+    const cost = upgradeCost(kind, lvl);
+    if (doctrine.alloySpent + cost.alloy > doctrine.maxAlloySpend) return false;
+    if (cmd.alloy < cost.alloy || cmd.crystal < cost.crystal || cmd.flux < cost.flux) return false;
+    if (sim.upgradePlanet(owner, p.id, kind) !== null) return false;
+    doctrine.alloySpent += cost.alloy;
+    const tierTxt = kind <= 2 ? ` T${lvl + 1}` : '';
+    const msg = `[${POSTURE_NAMES[doctrine.posture]}] Built ${act.name}${tierTxt} on ${p.def.name} (-${cost.alloy}A)`;
+    pushFeed(`AI Admiral: ${msg}`);
+    recordAdmiralActivity(msg, true);
+    drainSimEvents();
+    return true;
+  };
 
   let acted = false;
   let threatsSeen = 0;
 
-  // 1. Auto-Defend threatened owned worlds within player's signed spending & scramble caps!
+  // Priority 1 (All Postures): Defend any threatened owned world within signed spending & scramble caps
   for (const p of owned) {
-    const incomingThreat = sim.fleets
-      .filter((f) => f.toPlanet === p.id && f.owner !== owner && f.mission === 0)
-      .reduce((s, f) => s + f.ships, 0);
+    const incomingThreat = hostilesTo(p.id);
     if (incomingThreat <= p.ships) continue;
     threatsSeen++;
 
@@ -135,14 +167,13 @@ function runAdmiralKeeperTick(): void {
 
     // Scramble reinforcements from nearest safe world (strictly <= autoDefendRatio%)
     const helper = owned
-      .filter((h) => h.id !== p.id && h.ships >= 10)
+      .filter((h) => h.id !== p.id && h.ships >= 10 && hostilesTo(h.id) === 0 && routeSafe(h, p, 0.35))
       .sort((a, b) => Math.hypot(a.def.x - p.def.x, a.def.z - p.def.z) - Math.hypot(b.def.x - p.def.x, b.def.z - p.def.z))[0];
     if (helper) {
       const send = Math.max(1, Math.floor(((helper.ships - 1) * doctrine.autoDefendRatio) / 100));
       const already = sim.fleets.some((f) => f.fromPlanet === helper.id && f.toPlanet === p.id && f.owner === owner);
-      if (!already && send >= 3) {
-        sim.dispatchFleet(owner, helper.id, p.id, send, 0);
-        const msg = `Scrambled ${send} ships from ${helper.def.name} → ${p.def.name}`;
+      if (!already && send >= 3 && sim.dispatchFleet(owner, helper.id, p.id, send, 0).fleet) {
+        const msg = `Scrambled ${send} ships: ${helper.def.name} → ${p.def.name}`;
         pushFeed(`AI Admiral: ${msg}`);
         recordAdmiralActivity(msg, true);
         drainSimEvents();
@@ -151,31 +182,223 @@ function runAdmiralKeeperTick(): void {
     }
   }
 
-  // 2. Auto-upgrade Shields on border worlds if within Alloy cap
-  if (!acted && sim.ledger % 4 === 0) {
-    for (const p of owned) {
-      if (p.shield < 2 && doctrine.alloySpent + 30 * (p.shield + 1) <= doctrine.maxAlloySpend) {
-        const costA = 30 * (p.shield + 1);
-        if (sim.upgradePlanet(owner, p.id, 2) === null) {
-          doctrine.alloySpent += costA;
-          const msg = `Built Aegis Shield T${p.shield} on ${p.def.name} (-${costA} Alloy)`;
+  // Priority 2: Execute distinct posture-specific strategy every 2 ledgers
+  if (!acted && sim.ledger % 2 === 0) {
+    const byRichness = [...owned].sort((a, b) => b.def.richness - a.def.richness);
+    const byCoreProx = [...owned].sort(
+      (a, b) => Math.hypot(a.def.x, a.def.z) - Math.hypot(b.def.x, b.def.z),
+    );
+    const byShips = [...owned].sort((a, b) => b.ships - a.ships);
+
+    if (doctrine.posture === 0) {
+      // Posture 0 (Defensive): Aegis Shields -> Extractors -> Shipyards -> Border garrison balance
+      for (const p of byCoreProx) {
+        if (p.shield < 3 && (acted = tryAdmiralUpgrade(p, 2))) break;
+      }
+      if (!acted) {
+        for (const p of byRichness) {
+          if (p.extractor < 3 && (acted = tryAdmiralUpgrade(p, 0))) break;
+        }
+      }
+      if (!acted) {
+        for (const p of byRichness) {
+          if (p.shipyard < 3 && (acted = tryAdmiralUpgrade(p, 1))) break;
+        }
+      }
+      if (!acted && owned.length >= 2) {
+        const donor = byShips.find((p) => p.ships >= 34 && hostilesTo(p.id) === 0);
+        const weak = [...owned]
+          .filter((p) => donor && p.id !== donor.id && p.ships < 20 && routeSafe(donor, p, 0.15))
+          .sort((a, b) => a.ships - b.ships)[0];
+        if (donor && weak) {
+          const already = sim.fleets.some((f) => f.toPlanet === weak.id && f.owner === owner);
+          const send = Math.min(14, Math.max(5, Math.floor(((donor.ships - 10) * doctrine.autoDefendRatio) / 100)));
+          if (!already && send >= 5 && sim.dispatchFleet(owner, donor.id, weak.id, send, 0).fleet) {
+            const msg = `[Defensive] Fortified ${weak.def.name} with +${send} ships from ${donor.def.name}`;
+            pushFeed(`AI Admiral: ${msg}`);
+            recordAdmiralActivity(msg, true);
+            drainSimEvents();
+            acted = true;
+          }
+        }
+      }
+    } else if (doctrine.posture === 1) {
+      // Posture 1 (Expansionist): Scout unsurveyed neighbors -> Capture weak neutral worlds -> Shipyards/Extractors
+      const scoutSrc = byShips.find((p) => p.ships >= 10 && hostilesTo(p.id) === 0);
+      if (scoutSrc) {
+        const unsurveyed = sim.planets
+          .filter(
+            (cand) =>
+              cand.owner === null &&
+              cand.exploredBy === null &&
+              routeSafe(scoutSrc, cand, 0.05) &&
+              !sim.fleets.some((f) => f.toPlanet === cand.id && f.owner === owner),
+          )
+          .sort(
+            (a, b) =>
+              Math.hypot(a.def.x - scoutSrc.def.x, a.def.z - scoutSrc.def.z) -
+              Math.hypot(b.def.x - scoutSrc.def.x, b.def.z - scoutSrc.def.z),
+          )[0];
+        if (unsurveyed && sim.dispatchFleet(owner, scoutSrc.id, unsurveyed.id, 3, 1).fleet) {
+          const msg = `[Expansionist] Dispatched scouts: ${scoutSrc.def.name} → ${unsurveyed.def.name}`;
           pushFeed(`AI Admiral: ${msg}`);
           recordAdmiralActivity(msg, true);
           drainSimEvents();
           acted = true;
-          break;
+        }
+      }
+
+      if (!acted) {
+        const atkSrc = byShips.find((p) => p.ships >= 22 && hostilesTo(p.id) === 0);
+        if (atkSrc) {
+          const send = Math.max(8, Math.floor((atkSrc.ships - 6) * 0.62));
+          const neutralTarget = sim.planets
+            .filter((cand) => {
+              if (cand.owner !== null || !routeSafe(atkSrc, cand, 0.01)) return false;
+              const dist = Math.hypot(cand.def.x - atkSrc.def.x, cand.def.z - atkSrc.def.z);
+              if (dist > 260 && !atkSrc.def.lanes.includes(cand.id)) return false;
+              const enRoute = sim.fleets
+                .filter((f) => f.toPlanet === cand.id && f.owner === owner && f.mission === 0)
+                .reduce((s, f) => s + f.ships, 0);
+              const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome) - enRoute;
+              return need > 0 && send >= need * 1.1;
+            })
+            .sort((a, b) => {
+              const scoreA = a.def.richness * 20 - Math.hypot(a.def.x - atkSrc.def.x, a.def.z - atkSrc.def.z) * 0.45 - a.ships;
+              const scoreB = b.def.richness * 20 - Math.hypot(b.def.x - atkSrc.def.x, b.def.z - atkSrc.def.z) * 0.45 - b.ships;
+              return scoreB - scoreA;
+            })[0];
+
+          if (neutralTarget && sim.dispatchFleet(owner, atkSrc.id, neutralTarget.id, send, 0).fleet) {
+            const msg = `[Expansionist] Launched ${send} ships to claim ${neutralTarget.def.name}`;
+            pushFeed(`AI Admiral: ${msg}`);
+            recordAdmiralActivity(msg, true);
+            drainSimEvents();
+            acted = true;
+          }
+        }
+      }
+
+      if (!acted) {
+        for (const p of byRichness) {
+          if (p.shipyard < 2 && (acted = tryAdmiralUpgrade(p, 1))) break;
+          if (p.extractor < 2 && (acted = tryAdmiralUpgrade(p, 0))) break;
+        }
+      }
+    } else if (doctrine.posture === 2) {
+      // Posture 2 (Relic Hunter): Warp Gates & Shipyards -> Assault / reinforce Core Pulsar Relics (orbitRing === 0)
+      for (const p of byCoreProx) {
+        if (p.warpGate === 0 && (acted = tryAdmiralUpgrade(p, 3))) break;
+      }
+      if (!acted) {
+        const atkSrc = byShips.find((p) => p.ships >= 20 && hostilesTo(p.id) === 0);
+        if (atkSrc) {
+          const send = Math.max(9, Math.floor((atkSrc.ships - 6) * 0.68));
+          const relicTargets = sim.planets
+            .filter((cand) => {
+              if (cand.owner === owner || cand.def.orbitRing > 1) return false;
+              if (!routeSafe(atkSrc, cand, 0.25)) return false;
+              const enRoute = sim.fleets
+                .filter((f) => f.toPlanet === cand.id && f.owner === owner && f.mission === 0)
+                .reduce((s, f) => s + f.ships, 0);
+              const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome) - enRoute;
+              return need > 0 && send >= need * 1.05;
+            })
+            .sort((a, b) => {
+              const rA = (a.def.orbitRing === 0 ? 120 : 30) - effectiveDefense(a.ships, a.shield, a.def.biome);
+              const rB = (b.def.orbitRing === 0 ? 120 : 30) - effectiveDefense(b.ships, b.shield, b.def.biome);
+              return rB - rA;
+            });
+
+          const target = relicTargets[0];
+          if (target && sim.dispatchFleet(owner, atkSrc.id, target.id, send, 0).fleet) {
+            const label = target.def.orbitRing === 0 ? 'Core Relic' : 'Inner Ring';
+            const msg = `[Relic Hunter] Sent ${send} ships → ${label} ${target.def.name}`;
+            pushFeed(`AI Admiral: ${msg}`);
+            recordAdmiralActivity(msg, true);
+            drainSimEvents();
+            acted = true;
+          }
+        }
+      }
+      if (!acted) {
+        for (const p of byCoreProx) {
+          if (p.shipyard < 3 && (acted = tryAdmiralUpgrade(p, 1))) break;
+          if (p.extractor < 2 && (acted = tryAdmiralUpgrade(p, 0))) break;
+        }
+      }
+    } else if (doctrine.posture === 3) {
+      // Posture 3 (Stealth Raider): Cloaked Stealth Ambushes toward rival/neutral targets + Shipyard upgrades
+      const raidSrc = byShips.find((p) => p.ships >= 22 && hostilesTo(p.id) === 0);
+      if (raidSrc) {
+        const send = Math.max(9, Math.floor((raidSrc.ships - 6) * 0.65));
+        const raidTarget = sim.planets
+          .filter((cand) => {
+            if (cand.owner === owner || !routeSafe(raidSrc, cand, 0.1)) return false;
+            const dist = Math.hypot(cand.def.x - raidSrc.def.x, cand.def.z - raidSrc.def.z);
+            if (dist > 290 && !raidSrc.def.lanes.includes(cand.id)) return false;
+            const already = sim.fleets.some((f) => f.toPlanet === cand.id && f.owner === owner);
+            if (already) return false;
+            const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome);
+            return send >= need * 1.06;
+          })
+          .sort((a, b) => {
+            const rivalBonusA = a.owner !== null ? 35 : 0;
+            const rivalBonusB = b.owner !== null ? 35 : 0;
+            const sA = rivalBonusA + a.def.richness * 16 - Math.hypot(a.def.x - raidSrc.def.x, a.def.z - raidSrc.def.z) * 0.35;
+            const sB = rivalBonusB + b.def.richness * 16 - Math.hypot(b.def.x - raidSrc.def.x, b.def.z - raidSrc.def.z) * 0.35;
+            return sB - sA;
+          })[0];
+
+        if (raidTarget) {
+          const saltHex = randomSaltHex();
+          const placeholderCommit = saltHex;
+          const out = sim.dispatchFleet(owner, raidSrc.id, raidTarget.id, send, 0, undefined, {
+            commitHash: placeholderCommit,
+            saltHex,
+          });
+          if (out.fleet) {
+            const fleetRef = out.fleet;
+            void computeFleetCommitment(send, saltHex).then((hash) => {
+              fleetRef.commitHash = hash;
+              rememberStealthSecret({
+                toPlanet: raidTarget.id,
+                ships: send,
+                saltHex,
+                commitHash: hash,
+                arriveLedger: fleetRef.arriveLedger,
+              });
+            });
+            const msg = `[Stealth Raider] Cloaked ambush (${send} ships) → ${raidTarget.def.name}`;
+            pushFeed(`AI Admiral: ${msg}`);
+            recordAdmiralActivity(msg, true);
+            drainSimEvents();
+            acted = true;
+          }
+        }
+      }
+
+      if (!acted) {
+        for (const p of byRichness) {
+          if (p.shipyard < 3 && (acted = tryAdmiralUpgrade(p, 1))) break;
+          if (p.extractor < 2 && (acted = tryAdmiralUpgrade(p, 0))) break;
         }
       }
     }
   }
 
   if (!acted) {
-    recordAdmiralActivity(
-      threatsSeen > 0
-        ? `Monitoring ${threatsSeen} threat(s) · waiting on ships/budget cap`
-        : `Scanning ${owned.length} world${owned.length === 1 ? '' : 's'} — all sectors secure (L#${sim.ledger})`,
-      false,
-    );
+    const postureName = POSTURE_NAMES[doctrine.posture] || 'Defensive';
+    const idleKey = `${doctrine.posture}:${threatsSeen}:${owned.length}`;
+    if (doctrine.lastIdleKey !== idleKey) {
+      recordAdmiralActivity(
+        threatsSeen > 0
+          ? `[${postureName}] Monitoring ${threatsSeen} threat(s) · gathering garrison/budget`
+          : `[${postureName}] Live autopilot active across ${owned.length} world${owned.length === 1 ? '' : 's'} — ready for next window`,
+        false,
+        idleKey,
+      );
+    }
   }
 }
 
@@ -268,6 +491,10 @@ stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
     $('#wm-reject').onclick = () => finish(false);
   });
 
+function shouldAutoRevealStealth(): boolean {
+  return gameKind === 'practice' || stellar.status.mode !== 'contract';
+}
+
 // ---- Stellar Blockchain Sync ----
 stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
   sim.ledgerSeconds = avgSec;
@@ -277,8 +504,14 @@ stellar.onLedger = (seq, avgSec, ledgerMs, protocolVersion) => {
   if (mode === 'play' && keepRunning) {
     if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
     else if (seq > sim.ledger) {
-      sim.advanceToLedger(seq, gameKind === 'practice');
+      sim.advanceToLedger(seq, gameKind === 'practice', shouldAutoRevealStealth());
       runAdmiralKeeperTick();
+      drainSimEvents();
+    }
+  } else if (mode === 'spectate' && stellar.status.mode !== 'contract') {
+    if (Math.abs(seq - sim.ledger) > 20) sim.rebaseLedger(seq);
+    else if (seq > sim.ledger) {
+      sim.advanceToLedger(seq, false, true);
       drainSimEvents();
     }
   } else if (mode === 'title') {
@@ -321,7 +554,7 @@ stellar.onChainSnapshot = (snap) => {
         cmd.shardId = snap.commander.shardId;
       }
     }
-    if (mode === 'play') {
+    if (mode === 'play' || mode === 'spectate') {
       drainSimEvents();
       updateDock();
     } else {
@@ -330,7 +563,7 @@ stellar.onChainSnapshot = (snap) => {
   }
 };
 
-// Local stealth secret cache so players can reveal arrived stealth fleets on Soroban
+// Local stealth secret cache (persisted across reloads) so players can reveal arrived stealth fleets on Soroban
 interface StealthSecret {
   toPlanet: number;
   ships: number;
@@ -338,11 +571,34 @@ interface StealthSecret {
   commitHash: string;
   arriveLedger: number;
 }
-const stealthSecrets: StealthSecret[] = [];
+const STEALTH_STORAGE_KEY = 'sc.stealth.secrets';
+function loadStealthSecrets(): StealthSecret[] {
+  try {
+    const raw = localStorage.getItem(STEALTH_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+function persistStealthSecrets(): void {
+  try {
+    localStorage.setItem(STEALTH_STORAGE_KEY, JSON.stringify(stealthSecrets.slice(-24)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+const stealthSecrets: StealthSecret[] = loadStealthSecrets();
+function rememberStealthSecret(sec: StealthSecret): void {
+  stealthSecrets.push({ ...sec, commitHash: sec.commitHash.toLowerCase() });
+  persistStealthSecrets();
+}
 
 // ---- Match Lifecycle ----
 function enterSpectatorMode(): void {
   snd.start();
+  view.exitSurfaceView();
   mode = 'spectate';
   gameKind = 'persistent';
   stellar.practiceLocalOnly = false;
@@ -352,11 +608,16 @@ function enterSpectatorMode(): void {
   closeMenu();
   hud.hidden = false;
   $('#tl').hidden = true;
-  $('#tr').hidden = true;
-  $('#tc').hidden = true;
+  $('#tr').hidden = false;
+  $('#top-actions').hidden = true;
+  $('#admiral-box').hidden = true;
+  $('#feed').hidden = false;
+  $('#tc').hidden = false;
   $('#spectate-bar').hidden = false;
   $('#hint').textContent =
-    'Spectator Mode · Left-drag Pan · Right-drag Orbit · Scroll Zoom · Click planet to inspect · Double-click for Surface View';
+    'Spectator Mode · Left-drag Pan · Right-drag Orbit · Scroll Zoom · Click planet to inspect · Double-click (or click Surface View) to land';
+  const claimed = sim.planets.filter((p) => p.faction !== 0).length;
+  pushFeed(`Spectating live galaxy (L#${sim.ledger.toLocaleString()} · ${claimed}/${sim.planets.length} worlds claimed)`);
   if (stellar.status.contractId) void stellar.fetchContractGalaxy();
   updateDock();
 }
@@ -395,6 +656,8 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
 
   $('#tl').hidden = false;
   $('#tr').hidden = false;
+  $('#top-actions').hidden = false;
+  $('#feed').hidden = false;
   $('#tc').hidden = false;
   $('#spectate-bar').hidden = true;
   $('#hint').textContent =
@@ -489,7 +752,7 @@ async function issueDispatch(fromIds: number[], toId: number, mission: FleetMiss
     stealthMeta = { commitHash, saltHex };
     res = await stellar.confirmAndStealthDispatch(srcId, toId, dst.def.name, ships, escrowShips, commitHash, arriveLedger);
     if (res.ok) {
-      stealthSecrets.push({ toPlanet: toId, ships, saltHex, commitHash, arriveLedger });
+      rememberStealthSecret({ toPlanet: toId, ships, saltHex, commitHash, arriveLedger });
     }
   } else {
     res = await stellar.confirmAndDispatch(srcId, toId, dst.def.name, ships, mission, arriveLedger);
@@ -589,33 +852,87 @@ async function issueAstralBoost(planetId: number): Promise<void> {
 async function issueRevealStealth(): Promise<void> {
   if (signing) return;
   const readyFleet = sim.fleets.find(
-    (f) => f.isStealth && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
+    (f) => f.isStealth && !f.revealed && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
   );
   if (!readyFleet) {
     toast('No arrived stealth fleets waiting to reveal.');
     return;
   }
-  const secretIdx = stealthSecrets.findIndex(
-    (s) => s.toPlanet === readyFleet.toPlanet && (!readyFleet.commitHash || s.commitHash === readyFleet.commitHash),
-  );
+  const fleetCommit = readyFleet.commitHash?.toLowerCase();
+  let secretIdx = fleetCommit
+    ? stealthSecrets.findIndex((s) => s.commitHash.toLowerCase() === fleetCommit)
+    : -1;
+  if (secretIdx < 0) {
+    secretIdx = stealthSecrets.findIndex((s) => s.toPlanet === readyFleet.toPlanet);
+  }
   const sec = secretIdx >= 0 ? stealthSecrets[secretIdx] : undefined;
-  if (!sec) {
+  const strikeShips = sec ? sec.ships : readyFleet.ships;
+  const strikeSalt = sec ? sec.saltHex : readyFleet.saltHex || '';
+  if (!strikeSalt) {
     toast('Missing local salt for this stealth fleet.');
     return;
   }
-  const pname = sim.planets[readyFleet.toPlanet]?.def.name || `P#${readyFleet.toPlanet}`;
-  const res = await stellar.confirmAndRevealStealth(readyFleet.id, pname, sec.ships, sec.saltHex);
+
+  const targetId = readyFleet.toPlanet;
+  const targetPlanet = sim.planets[targetId];
+  const prevOwner = targetPlanet?.owner ?? null;
+  const pname = targetPlanet?.def.name || `P#${targetId}`;
+
+  const res = await stellar.confirmAndRevealStealth(readyFleet.id, pname, strikeShips, strikeSalt);
   if (!res.ok) {
     toast(res.rejected ? 'Reveal cancelled.' : res.error || 'Reveal TX failed');
     return;
   }
-  if (secretIdx >= 0) stealthSecrets.splice(secretIdx, 1);
-  readyFleet.ships = sec.ships;
-  readyFleet.isStealth = false;
-  readyFleet.revealed = true;
-  sim.resolveArrivalsAt(sim.ledger);
+
+  if (secretIdx >= 0) {
+    stealthSecrets.splice(secretIdx, 1);
+    persistStealthSecrets();
+  }
+
+  // Pull authoritative battle result from Soroban immediately when connected to contract
+  if (stellar.status.mode === 'contract' && gameKind === 'persistent') {
+    await stellar.fetchContractGalaxy();
+  }
+
+  // Local resolution fallback if fleet is still pending in local sim state
+  const stillPending = sim.fleets.find((f) => f.id === readyFleet.id);
+  if (stillPending) {
+    stillPending.ships = strikeShips;
+    stillPending.isStealth = false;
+    stillPending.revealed = true;
+    sim.resolveArrivalsAt(sim.ledger, true);
+  }
   drainSimEvents();
-  toast(`◈ Revealed ${sec.ships} stealth ships at ${pname}!`, 3);
+  updateDock();
+
+  const afterPlanet = sim.planets[targetId];
+  if (afterPlanet) {
+    if (afterPlanet.owner === myAddr() && prevOwner !== myAddr()) {
+      snd.fx('capture');
+      banner(
+        `◈ Stealth Strike at ${pname}: CAPTURED!`,
+        `${strikeShips} cloaked ships took the world · ${afterPlanet.ships} garrison holding`,
+        4.2,
+      );
+      toast(`◈ Stealth Strike at ${pname}: CAPTURED! (${afterPlanet.ships} holding)`, 3.6);
+    } else if (prevOwner === myAddr() && afterPlanet.owner === myAddr()) {
+      snd.fx('reinforce');
+      banner(
+        `◈ Stealth Reinforcements at ${pname}`,
+        `+${strikeShips} ships joined garrison (${afterPlanet.ships} total)`,
+        3.6,
+      );
+      toast(`◈ Stealth fleet reinforced ${pname} (+${strikeShips} ships)`, 3.2);
+    } else {
+      snd.fx('repel');
+      banner(
+        `◈ Stealth Strike at ${pname}: Repelled`,
+        `${strikeShips} attackers defeated · ${afterPlanet.ships} defenders left`,
+        4.2,
+      );
+      toast(`◈ Stealth Strike at ${pname}: Repelled (${afterPlanet.ships} defenders left)`, 3.6);
+    }
+  }
 }
 
 async function issueClaimAstral(): Promise<void> {
@@ -636,7 +953,7 @@ async function issueCrankArrivals(): Promise<void> {
     toast(res.rejected ? 'Settlement cancelled.' : res.error || 'Crank TX failed');
     return;
   }
-  const count = sim.resolveArrivalsAt(sim.ledger);
+  const count = sim.resolveArrivalsAt(sim.ledger, shouldAutoRevealStealth());
   drainSimEvents();
   toast(count > 0 ? `Settled ${count} arrived fleet(s) on L#${sim.ledger}!` : `Ledger #${sim.ledger} already up to date.`);
 }
@@ -652,10 +969,42 @@ function handleEvent(ev: SimEvent): void {
     case 'ledger':
       snd.fx('ledger');
       break;
-    case 'dispatch':
-      if (ev.fleet.faction === playerFaction) snd.fx('launch');
+    case 'dispatch': {
+      const fac = FACTIONS[ev.fleet.faction]?.short || 'Empire';
+      const fromName = sim.planets[ev.fleet.fromPlanet]?.def.name || `P#${ev.fleet.fromPlanet}`;
+      const toName = sim.planets[ev.fleet.toPlanet]?.def.name || `P#${ev.fleet.toPlanet}`;
+      if (ev.fleet.isStealth && !ev.fleet.revealed) {
+        pushFeed(`◈ ${fac} launched cloaked fleet: ${fromName} → ${toName}`);
+      } else if (ev.fleet.mission === 1) {
+        pushFeed(`◎ ${fac} sent scouts (${ev.fleet.ships}) → ${toName}`);
+      } else {
+        pushFeed(`⚔ ${fac} launched ${ev.fleet.ships} ships: ${fromName} → ${toName}`);
+      }
+      if (mode === 'spectate' || ev.fleet.faction === playerFaction) snd.fx('launch');
       break;
-    case 'upgrade':
+    }
+    case 'stealth_ready': {
+      const pname = sim.planets[ev.planetId]?.def.name || `P#${ev.planetId}`;
+      if (mode === 'play' && ev.owner === myAddr()) {
+        snd.fx('select');
+        pushFeed(`◈ Stealth fleet arrived at ${pname} — click ◈ Reveal!`);
+        banner(`Stealth Fleet Arrived at ${pname}`, 'Click "◈ Reveal" (top-right) to strike!', 4.6);
+        toast(`Stealth Fleet Arrived at ${pname} — Click ◈ Reveal to Strike!`, 4.2);
+      } else if (mode === 'spectate') {
+        const fac = FACTIONS[ev.faction]?.short || 'Empire';
+        pushFeed(`◈ ${fac} cloaked fleet entered orbit at ${pname}`);
+      }
+      break;
+    }
+    case 'upgrade': {
+      const fac = FACTIONS[ev.faction]?.short || 'Empire';
+      const pname = sim.planets[ev.planetId]?.def.name || `P#${ev.planetId}`;
+      const actName = ACTIONS[ev.kind]?.name || 'Structure';
+      const tierStr = ev.kind <= 2 ? ` T${ev.level}` : '';
+      pushFeed(`⚙ ${fac} upgraded ${actName}${tierStr} on ${pname}`);
+      if (mode === 'spectate' || ev.faction === playerFaction) snd.fx('upgrade');
+      break;
+    }
     case 'harvest':
       if (ev.faction === playerFaction) snd.fx('upgrade');
       break;
@@ -665,7 +1014,7 @@ function handleEvent(ev: SimEvent): void {
     case 'explore': {
       const pname = sim.planets[ev.planetId].def.name;
       pushFeed(`${FACTIONS[ev.faction].short} surveyed ${pname}`);
-      if (ev.faction === playerFaction) {
+      if (mode === 'play' && ev.faction === playerFaction) {
         snd.fx('upgrade');
         banner(
           ev.firstTime ? `${pname} Discovered!` : `${pname} Resurveyed`,
@@ -678,12 +1027,12 @@ function handleEvent(ev: SimEvent): void {
     case 'stealth_reveal': {
       const pname = sim.planets[ev.planetId].def.name;
       pushFeed(`◈ Stealth revealed at ${pname}: ${ev.ships} ships!`);
-      if (ev.faction === playerFaction) snd.fx('launch');
+      if (mode === 'spectate' || ev.faction === playerFaction) snd.fx('launch');
       break;
     }
     case 'blackhole': {
       pushFeed(`⚠ ${ev.blackHoleName} swallowed ${ev.lost} ships (${ev.survived} left)`);
-      if (ev.faction === playerFaction) {
+      if (mode === 'play' && ev.faction === playerFaction) {
         snd.fx('battle');
         banner(
           `${ev.blackHoleName} Hazard!`,
@@ -701,21 +1050,38 @@ function handleEvent(ev: SimEvent): void {
         const key = `${ev.planetId}:${ev.ledger}:${ev.attackerFaction}`;
         if (key !== lastCaptureBannerKey) {
           lastCaptureBannerKey = key;
-          if (ev.attackerFaction === playerFaction) {
+          if (mode === 'play' && ev.attackerFaction === playerFaction) {
             snd.fx('capture');
-            banner(`${pname} Captured`, `Settled on Ledger #${ev.ledger}`, 2.8);
-          } else if (ev.defenderFaction === playerFaction) {
+            banner(`${pname} Captured!`, `${ev.survivors} ships holding · Settled on L#${ev.ledger}`, 3.0);
+          } else if (mode === 'play' && ev.defenderFaction === playerFaction) {
             snd.fx('battle');
             banner(`${pname} Lost!`, `${FACTIONS[ev.attackerFaction].name} overran our world`, 3.0);
+          } else if (mode === 'spectate') {
+            snd.fx('capture');
           }
         }
       } else {
-        pushFeed(`${pname} repelled ${atkName}`);
-        if (ev.defenderFaction === playerFaction) snd.fx('repel');
+        pushFeed(`${pname} repelled ${atkName} (${ev.survivors} left)`);
+        if (mode === 'play' && ev.defenderFaction === playerFaction) {
+          snd.fx('repel');
+        } else if (mode === 'play' && ev.attackerFaction === playerFaction) {
+          snd.fx('repel');
+          banner(
+            `Assault on ${pname} Repelled`,
+            `${ev.attackers} attackers defeated · ${ev.survivors} defenders remain`,
+            3.2,
+          );
+        } else if (mode === 'spectate') {
+          snd.fx('repel');
+        }
       }
       break;
     }
     case 'win': {
+      if (mode === 'spectate') {
+        pushFeed(`★ ${FACTIONS[ev.faction].name} won by ${ev.reason} on L#${ev.ledger}!`);
+        break;
+      }
       const won = ev.faction === playerFaction;
       snd.fx(won ? 'win' : 'lose');
       showVictoryMenu(ev.faction, ev.reason);
@@ -878,88 +1244,7 @@ function showPracticeModal(back: () => void): void {
 }
 
 function showHowToPlayModal(back: () => void): void {
-  const card = el('div', 'card wide');
-  card.append(
-    el('h2', '', 'How to Play — Stellar Conquest'),
-    el('p', '', 'Command a multi-system empire in a persistent 42-world spiral galaxy anchored to Stellar Soroban ledgers.'),
-  );
-
-  const grid = el('div', 'help-grid');
-  const sections: [string, string[]][] = [
-    [
-      '1. Victory & Persistent Galaxy',
-      [
-        '<b>Supremacy:</b> Control over 55% of the 42 orbiting worlds.',
-        '<b>Core Relics:</b> Capture and hold all 4 central Core Pulsar Relics.',
-        '<b>Never Stops:</b> In Persistent Mode, fleets and yields advance on every Stellar ledger (~4–5s) even while you are offline.',
-        '<b>Spectate:</b> Watch live empires and land on planets without a wallet.',
-      ],
-    ],
-    [
-      '2. Resources & $ASTRAL',
-      [
-        '<b>Alloy (Orange):</b> Builds shipyards, extractors, and ships.',
-        '<b>Crystal (Cyan):</b> Powers Aegis Shields and Warp Gates.',
-        '<b>Flux (Yellow):</b> Fuels Overdrive surges and high-tier tech.',
-        '<b>$ASTRAL (Violet):</b> Start with 40 $ASTRAL; earn more from captures & relics. Click <b>Claim $ASTRAL</b> or burn <b>25 $ASTRAL</b> for an instant +15 Vanguard ship drop.',
-      ],
-    ],
-    [
-      '3. Fleets, Exploration & Black Holes',
-      [
-        '<b>Send Fleet:</b> Left-drag from your planet to any target (or select → Right-click target).',
-        '<b>Explore Planet:</b> Sends a fast scout to survey unclaimed worlds for bonus resources.',
-        '<b>Black Holes (4):</b> Routes passing through a Black Hole gravity well suffer heavy ship attrition—watch the red warning arc!',
-        '<b>Settle:</b> Arrived fleets resolve automatically on snapshot, or click <b>Settle</b> to write settlement on-chain.',
-      ],
-    ],
-    [
-      '4. Escrowed Stealth Fleets',
-      [
-        '<b>Stealth Ambush:</b> Commits a SHA-256 hash of your fleet size on-chain while escrowing decoy ships from origin.',
-        '<b>Hidden in Transit:</b> Rivals only see <code>◈ ??? stealth</code> until arrival.',
-        '<b>◈ Reveal:</b> Once arrived, click the glowing top-right <b>◈ Reveal</b> button to prove the hash, launch the assault, and refund decoy ships.',
-      ],
-    ],
-    [
-      '5. Planetary Upgrades (Keys 1–6)',
-      [
-        '<b>1 · Extractor:</b> Boosts Alloy, Crystal & Flux mined per ledger.',
-        '<b>2 · Shipyard:</b> Increases automatic ship production & garrison cap.',
-        '<b>3 · Aegis Shield:</b> Adds +28% defensive armor per tier.',
-        '<b>4 · Warp Gate:</b> Doubles fleet travel speed from this world.',
-        '<b>5 · Fleet Surge / 6 · Overdrive:</b> Instant +12 or +20 ships.',
-      ],
-    ],
-    [
-      '6. AI Admiral & Planet Surface View',
-      [
-        '<b>AI Admiral:</b> Sign once to store an on-chain defense policy with hard Alloy & $ASTRAL caps. Watch the top-right <b>AI Admiral</b> panel to see every scan, scramble, and upgrade live.',
-        '<b>Surface View:</b> Double-click any planet (or zoom all the way in) to fly over its 3D surface! Use <b>W A S D</b> to fly around the globe—fly to the dark side opposite the Sun to see the starry night sky, Milky Way, articulated troopers, and alien wildlife.',
-      ],
-    ],
-  ];
-
-  for (const [title, bullets] of sections) {
-    const sec = el('div', 'help-sec');
-    sec.append(el('h4', '', title));
-    const ul = el('ul');
-    for (const b of bullets) {
-      const li = el('li');
-      li.innerHTML = b;
-      ul.append(li);
-    }
-    sec.append(ul);
-    grid.append(sec);
-  }
-
-  const btns = el('div', 'btns');
-  const closeBtn = el('button', 'btn go', 'Got It');
-  closeBtn.onclick = back;
-  btns.append(closeBtn);
-
-  card.append(grid, btns);
-  openMenu(true, card);
+  openMenu(true, buildHowToPlayCard(back));
 }
 
 function showPauseMenu(): void {
@@ -978,7 +1263,7 @@ function showPauseMenu(): void {
   const btns = el('div', 'btns');
   const resume = el('button', 'btn go', 'Resume');
   resume.onclick = () => { paused = false; closeMenu(); };
-  const wallet = el('button', 'btn', 'Stellar Wallet & TX Log');
+  const wallet = el('button', 'btn', 'Contract & TX Log');
   wallet.onclick = () => showWalletModal(() => showPauseMenu());
   const practice = el('button', 'btn', 'Practice vs AI Bots');
   practice.onclick = () => void startNewMatch('practice');
@@ -992,35 +1277,29 @@ function showPauseMenu(): void {
 function showWalletModal(back: () => void): void {
   const st = stellar.status;
   const card = el('div', 'card');
-  card.append(el('h2', '', 'Stellar Blockchain & Wallet'));
+  card.append(
+    el('h2', '', 'Soroban Contract & Transaction Log'),
+    el(
+      'p',
+      '',
+      'Inspect live Protocol 30 network status, configure the active Soroban Contract ID, and verify your signed Stellar Testnet transactions.',
+    ),
+  );
 
   const cmd = sim.commanders.get(myAddr());
   const shardLabel = cmd ? `W-Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : 'W-Shard unassigned';
+  const walletModeLabel =
+    st.walletKind === 'varial'
+      ? 'Varial Wallet'
+      : st.walletKind === 'session'
+        ? 'Instant Testnet Key'
+        : 'Unconnected';
   const box = el('div', 'status-box');
   box.innerHTML =
     `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live · P${st.protocolVersion} Bell (L#${st.latestLedger.toLocaleString()})` : 'Offline / Local Emulator'}<br>` +
-    `<b>Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)}</a> (${st.xlmBalance} XLM)` : 'Not connected'}<br>` +
+    `<b>Active Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)} ↗</a> · ${walletModeLabel} (${st.xlmBalance} XLM)` : 'Not connected'} <small style="opacity:0.76">(Switch wallets from the Main Menu)</small><br>` +
     `<b>CAP-0084:</b> ${shardLabel}<br>` +
-    `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)}</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
-
-  const wBtns = el('div', 'btns');
-  const varialBtn = el('button', 'btn', 'Connect Varial Wallet');
-  varialBtn.onclick = async () => {
-    varialBtn.textContent = 'Connecting…';
-    const res = await stellar.connectVarial();
-    if (res.error) toast(res.error, 4);
-    else toast(`Connected Varial: ${shortAddr(res.address!)}`);
-    showWalletModal(back);
-  };
-  const sessionBtn = el('button', 'btn go', 'Instant Testnet Key (Friendbot)');
-  sessionBtn.onclick = async () => {
-    sessionBtn.textContent = 'Funding…';
-    const res = await stellar.ensureTestnetSession(true);
-    if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
-    else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
-    showWalletModal(back);
-  };
-  wBtns.append(varialBtn, sessionBtn);
+    `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)} · View on Stellar.Expert ↗</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
 
   const cidLabel = el('span', 'field-label', 'Soroban Contract ID (from scripts/deploy-testnet.sh)');
   const row = el('div', 'row');
@@ -1034,13 +1313,20 @@ function showWalletModal(back: () => void): void {
     else { toast(input.value.trim() ? 'Contract connected!' : 'Cleared contract ID'); showWalletModal(back); }
   };
   row.append(input, saveCid);
+  if (st.contractId) {
+    const expLink = el('a', 'btn small', 'Stellar.Expert ↗') as HTMLAnchorElement;
+    expLink.href = explorerContractUrl(st.contractId);
+    expLink.target = '_blank';
+    expLink.rel = 'noopener noreferrer';
+    row.append(expLink);
+  }
 
-  const txHead = el('span', 'field-label', `Recent Transactions (${stellar.txLog.length})`);
+  const txHead = el('span', 'field-label', `Signed Transaction History (${stellar.txLog.length})`);
   const txList = el('div', 'tx-list');
   if (!stellar.txLog.length) {
     txList.append(el('div', 'tx-item', 'No signed transactions yet.'));
   } else {
-    for (const tx of stellar.txLog.slice(0, 8)) {
+    for (const tx of stellar.txLog.slice(0, 12)) {
       const item = el('div', 'tx-item');
       item.append(el('span', '', `${tx.action} · ${tx.status}`));
       if (tx.url) {
@@ -1057,7 +1343,7 @@ function showWalletModal(back: () => void): void {
   const backRow = el('div', 'btns');
   backRow.append(backBtn);
 
-  card.append(box, wBtns, cidLabel, row, txHead, txList, backRow);
+  card.append(box, cidLabel, row, txHead, txList, backRow);
   openMenu(true, card);
 }
 
@@ -1068,13 +1354,14 @@ function showAdmiralModal(back: () => void): void {
     el(
       'p',
       '',
-      'Store a wallet-signed tactical policy directly on Soroban. While you are offline in the persistent galaxy, your delegated AI Admiral defends your planets strictly within your spending caps.',
+      'Store a wallet-signed tactical policy on Soroban. Runs live automatically while the browser tab is open. Run `pnpm agent` only if you want autonomous defense while your browser is closed.',
     ),
   );
 
   const stat = el('div', 'status-box');
   stat.innerHTML =
     `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
+    `<b>Execution:</b> Live in-browser autopilot active while tab is open · Optional CLI daemon: <code>pnpm agent</code><br>` +
     `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
     `<b>Current Activity:</b> ${doctrine.lastAction}`;
 
@@ -1336,10 +1623,19 @@ function updateHudFrame(): void {
   $('#ledger-sec').textContent = `+${Math.round(sim.subLedger * sim.ledgerSeconds * 1000)}ms`;
 
   // Show glowing Reveal button whenever one of our stealth fleets has reached its arrival ledger!
-  const hasReadyStealth = sim.fleets.some(
-    (f) => f.isStealth && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
+  const readyStealthFleets = sim.fleets.filter(
+    (f) => f.isStealth && !f.revealed && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
   );
-  $('#btn-reveal').hidden = !hasReadyStealth;
+  const hasReadyStealth = readyStealthFleets.length > 0;
+  const revBtn = $('#btn-reveal');
+  revBtn.hidden = !hasReadyStealth;
+  if (hasReadyStealth) {
+    const firstTarget = sim.planets[readyStealthFleets[0].toPlanet]?.def.name || 'Target';
+    revBtn.textContent =
+      readyStealthFleets.length > 1
+        ? `◈ Reveal Strikes (${readyStealthFleets.length})`
+        : `◈ Reveal (${firstTarget})`;
+  }
 
   // Dominance Bar
   const dom = $('#dom-bar');
@@ -1349,15 +1645,21 @@ function updateHudFrame(): void {
     dom.replaceChildren(...FACTIONS.map((f) => { const s = el('span'); s.style.background = f.color; return s; }));
   }
   for (let i = 0; i < 5; i++) (dom.children[i] as HTMLElement).style.width = `${((counts[i] / sim.planets.length) * 100).toFixed(1)}%`;
-  $('#dom-score').textContent = `Worlds: ${counts[playerFaction]} / ${sim.planets.length}`;
+  $('#dom-score').textContent =
+    mode === 'spectate'
+      ? `${FACTIONS[1].short} ${counts[1]} · ${FACTIONS[2].short} ${counts[2]} · ${FACTIONS[3].short} ${counts[3]} · ${FACTIONS[4].short} ${counts[4]}`
+      : `Worlds: ${counts[playerFaction]} / ${sim.planets.length}`;
 
-  const relicsOwned = sim.planets.filter((p) => p.def.orbitRing === 0 && p.faction === playerFaction).length;
+  const relicsOwned =
+    mode === 'spectate'
+      ? sim.planets.filter((p) => p.def.orbitRing === 0 && p.faction !== 0).length
+      : sim.planets.filter((p) => p.def.orbitRing === 0 && p.faction === playerFaction).length;
   const rEl = $('#relic-status');
   if (sim.relicHolder !== 0) {
     rEl.textContent = `${FACTIONS[sim.relicHolder].short} Relics 4/4 · ${Math.max(0, RELIC_HOLD_LEDGERS - sim.relicHoldLedgers)}L`;
     rEl.classList.add('hot');
   } else {
-    rEl.textContent = `Core Relics: ${relicsOwned} / 4`;
+    rEl.textContent = mode === 'spectate' ? `Core Relics Claimed: ${relicsOwned} / 4` : `Core Relics: ${relicsOwned} / 4`;
     rEl.classList.remove('hot');
   }
 
@@ -1383,11 +1685,13 @@ function updateHudFrame(): void {
   }
 
   // Group incoming fleets per planet so players see resources & active exploration BEFORE clicking!
-  const incStats = new Map<number, { atk: number; scout: number; stealth: number }>();
+  const incStats = new Map<number, { atk: number; scout: number; stealth: number; stealthReadyMine: boolean }>();
   for (const f of sim.fleets) {
-    const cur = incStats.get(f.toPlanet) || { atk: 0, scout: 0, stealth: 0 };
-    if (f.isStealth && !f.revealed) cur.stealth += 1;
-    else if (f.mission === 1) cur.scout += f.ships;
+    const cur = incStats.get(f.toPlanet) || { atk: 0, scout: 0, stealth: 0, stealthReadyMine: false };
+    if (f.isStealth && !f.revealed) {
+      cur.stealth += 1;
+      if (f.owner === myAddr() && f.arriveLedger <= sim.ledger) cur.stealthReadyMine = true;
+    } else if (f.mission === 1) cur.scout += f.ships;
     else cur.atk += f.ships;
     incStats.set(f.toPlanet, cur);
   }
@@ -1413,7 +1717,11 @@ function updateHudFrame(): void {
     // Active exploration / assault alert badge directly above the planet!
     const alertEl = tag.children[0] as HTMLElement;
     const inc = incStats.get(p.id);
-    if (inc && inc.stealth > 0) {
+    if (inc && inc.stealthReadyMine) {
+      alertEl.hidden = false;
+      alertEl.className = 'p-alert stealth';
+      alertEl.textContent = '◈ Arrived · Click Reveal!';
+    } else if (inc && inc.stealth > 0) {
       alertEl.hidden = false;
       alertEl.className = 'p-alert stealth';
       alertEl.textContent = '◈ ??? stealth';
@@ -1682,6 +1990,8 @@ $('#btn-admiral').onclick = () => {
 };
 $('#btn-crank').onclick = () => void issueCrankArrivals();
 $('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 195);
+$('#btn-wallet').textContent = 'TX Log';
+$('#btn-wallet').title = 'Soroban Contract & Transaction Log';
 $('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
 $('#btn-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
 $('#btn-spec-join').onclick = () => returnToTitle();
@@ -1721,9 +2031,11 @@ function frame(now: number): void {
     }
 
     const autoLedger = !stellar.status.rpcConnected;
-    if (sim.stepWallClock(dt, autoLedger, mode === 'play' && gameKind === 'practice')) {
+    if (sim.stepWallClock(dt, autoLedger, mode === 'play' && gameKind === 'practice', shouldAutoRevealStealth())) {
       if (mode === 'play') {
         runAdmiralKeeperTick();
+        drainSimEvents();
+      } else if (mode === 'spectate') {
         drainSimEvents();
       } else {
         sim.events.length = 0;
@@ -1741,7 +2053,7 @@ function frame(now: number): void {
     $('#banner').classList.remove('on');
   }
 
-  view.update(sim, dt, mode, selected, hovered);
+  view.update(sim, dt, mode === 'spectate' ? 'play' : mode, selected, hovered);
   if (mode === 'play' || mode === 'spectate') updateHudFrame();
 }
 

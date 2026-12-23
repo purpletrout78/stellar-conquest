@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { FACTIONS } from './defs';
-import { GALAXY_RADIUS, getPlanetOrbitPos } from './galaxy';
+import { GALAXY_RADIUS, getPlanetOrbitPos, getSystemOrbitPos } from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
 import type { FleetSim, Sim, SimEvent } from './sim';
@@ -35,6 +35,17 @@ interface BlackHoleVis {
   halo: T.Mesh;
 }
 
+interface CapturedStarOrbit {
+  bhIdx: number;
+  a: number;       // semi-major axis
+  e: number;       // orbital eccentricity (elliptical slingshot!)
+  incl: number;    // orbital inclination
+  omega: number;   // argument of periapsis
+  lan: number;     // longitude of ascending node
+  m0: number;      // initial mean anomaly
+  n: number;       // Keplerian mean angular motion (rad/s)
+}
+
 const m4 = new T.Matrix4();
 const q4 = new T.Quaternion();
 const v1 = new T.Vector3();
@@ -54,6 +65,9 @@ export class GalaxyView {
   planetLivePos: T.Vector3[] = [];
   hitMeshes: T.Object3D[] = [];
   blackHoleVis: BlackHoleVis[] = [];
+  private systemGroups: T.Group[] = [];
+  private bhOrbitStars!: T.Points;
+  private bhStarOrbits: CapturedStarOrbit[] = [];
 
   camTarget = new T.Vector3(0, 0, 0);
   camGoal = new T.Vector3(0, 0, 0);
@@ -359,7 +373,60 @@ export class GalaxyView {
       this.scene.add(grp);
     }
 
-    // 4. 16 Star Systems with real glowing Suns & Keplerian orbital tracks!
+    // 3b. Captured Stellar Streams orbiting ALL 4 Black Holes in elliptical Keplerian trajectories!
+    const bhStarPositions: number[] = [];
+    const bhStarColors: number[] = [];
+    const hotStarCol = new T.Color(0xfff5d6);
+    const blueStarCol = new T.Color(0x7dd3fc);
+    const amberStarCol = new T.Color(0xff9f43);
+    const roseStarCol = new T.Color(0xf472b6);
+
+    sim.blackHoles.forEach((bh, bhIdx) => {
+      const count = bh.isSupermassive ? 180 : 75;
+      for (let i = 0; i < count; i++) {
+        const u = Math.pow(r(), 0.72);
+        const a = bh.horizonRadius * 1.9 + u * (bh.dangerRadius * 1.38 - bh.horizonRadius * 1.4);
+        const e = 0.2 + r() * 0.44;
+        const incl = (r() - 0.5) * (bh.isSupermassive ? 0.55 : 0.75);
+        const omega = r() * Math.PI * 2;
+        const lan = r() * Math.PI * 2;
+        const m0 = r() * Math.PI * 2;
+        // Kepler's 3rd Law: ω ∝ sqrt(M) / a^1.5 (inner stars whip rapidly around the horizon!)
+        const gravScale = bh.isSupermassive ? 92 : 42;
+        const dirSign = bh.isSupermassive ? 1 : i % 5 === 0 ? -1 : 1;
+        const n = (gravScale / Math.pow(a, 1.42)) * dirSign;
+
+        this.bhStarOrbits.push({ bhIdx, a, e, incl, omega, lan, m0, n });
+        bhStarPositions.push(bh.x, bh.y, bh.z);
+
+        const cPick = r();
+        if (u < 0.25) tmp.copy(hotStarCol);
+        else if (cPick < 0.45) tmp.copy(blueStarCol);
+        else if (cPick < 0.8) tmp.copy(amberStarCol);
+        else tmp.copy(roseStarCol);
+        bhStarColors.push(tmp.r, tmp.g, tmp.b);
+      }
+    });
+
+    const bhStarGeo = new T.BufferGeometry();
+    bhStarGeo.setAttribute('position', new T.BufferAttribute(new Float32Array(bhStarPositions), 3));
+    bhStarGeo.setAttribute('color', new T.BufferAttribute(new Float32Array(bhStarColors), 3));
+    this.bhOrbitStars = new T.Points(
+      bhStarGeo,
+      new T.PointsMaterial({
+        size: 3.6,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        map: this.glowTex,
+      }),
+    );
+    this.bhOrbitStars.frustumCulled = false;
+    this.scene.add(this.bhOrbitStars);
+
+    // 4. 16 Star Systems with real glowing Suns & Keplerian orbital tracks orbiting the Galactic Core Black Hole!
     const orbitMat = new T.LineBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
@@ -367,12 +434,14 @@ export class GalaxyView {
       depthWrite: false,
     });
     for (const sys of sim.systems) {
+      const sysGroup = new T.Group();
+      sysGroup.position.set(sys.x, sys.y, sys.z);
+
       const sun = new T.Mesh(
         new T.IcosahedronGeometry(sys.sunRadius, 3),
         new T.MeshBasicMaterial({ color: sys.color, toneMapped: false }),
       );
-      sun.position.set(sys.x, sys.y, sys.z);
-      this.scene.add(sun);
+      sysGroup.add(sun);
 
       const corona = new T.Sprite(
         new T.SpriteMaterial({
@@ -384,11 +453,10 @@ export class GalaxyView {
           depthWrite: false,
         }),
       );
-      corona.position.set(sys.x, sys.y, sys.z);
       corona.scale.setScalar(sys.sunRadius * 6.5);
-      this.scene.add(corona);
+      sysGroup.add(corona);
 
-      // Draw crisp orbit rings for every planet belonging to this Sun
+      // Draw crisp orbit rings in local system space so they travel with the orbiting Sun
       for (const pid of sys.planetIds) {
         const bp = sim.blueprints[pid];
         const pts: T.Vector3[] = [];
@@ -396,14 +464,17 @@ export class GalaxyView {
           const ang = (k / 64) * Math.PI * 2;
           pts.push(
             new T.Vector3(
-              sys.x + Math.cos(ang) * bp.orbitRadius,
-              sys.y + Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination),
-              sys.z + Math.sin(ang) * bp.orbitRadius,
+              Math.cos(ang) * bp.orbitRadius,
+              Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination),
+              Math.sin(ang) * bp.orbitRadius,
             ),
           );
         }
-        this.scene.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), orbitMat));
+        sysGroup.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), orbitMat));
       }
+
+      this.systemGroups.push(sysGroup);
+      this.scene.add(sysGroup);
     }
 
     // 5. Compact Realistic Orbiting Planets
@@ -704,12 +775,64 @@ export class GalaxyView {
       bhv.halo.quaternion.copy(this.cam.quaternion);
     }
 
+    // Update Star Systems orbiting the Supermassive Core Black Hole (Keplerian differential rotation)
+    for (let i = 0; i < sim.systems.length; i++) {
+      const grp = this.systemGroups[i];
+      if (!grp) continue;
+      getSystemOrbitPos(sim.systems[i], this.time, v1);
+      grp.position.copy(v1);
+    }
+
+    // Update captured stellar streams whipping around all 4 Black Holes (Keplerian elliptical slingshots)
+    if (this.bhOrbitStars && this.bhStarOrbits.length > 0) {
+      const posAttr = this.bhOrbitStars.geometry.attributes.position as T.BufferAttribute;
+      for (let i = 0; i < this.bhStarOrbits.length; i++) {
+        const st = this.bhStarOrbits[i];
+        const bh = sim.blackHoles[st.bhIdx];
+        const M = st.m0 + this.time * st.n;
+        // 2-step Newton solver for Kepler's Equation E - e*sin(E) = M (stars accelerate at periapsis!)
+        let E = M + st.e * Math.sin(M);
+        E -= (E - st.e * Math.sin(E) - M) / (1 - st.e * Math.cos(E));
+        E -= (E - st.e * Math.sin(E) - M) / (1 - st.e * Math.cos(E));
+
+        const cosE = Math.cos(E);
+        const sinE = Math.sin(E);
+        const b = st.a * Math.sqrt(1 - st.e * st.e);
+        const ox = st.a * (cosE - st.e);
+        const oz = b * sinE;
+
+        // Rotate by argument of periapsis, inclination, and longitude of ascending node
+        const cosW = Math.cos(st.omega);
+        const sinW = Math.sin(st.omega);
+        const rx = ox * cosW - oz * sinW;
+        const rz = ox * sinW + oz * cosW;
+
+        const cosI = Math.cos(st.incl);
+        const sinI = Math.sin(st.incl);
+        const iy = rz * sinI;
+        const iz = rz * cosI;
+
+        const cosL = Math.cos(st.lan);
+        const sinL = Math.sin(st.lan);
+        const wx = rx * cosL - iz * sinL;
+        const wz = rx * sinL + iz * cosL;
+
+        posAttr.setXYZ(i, bh.x + wx, bh.y + iy, bh.z + wz);
+      }
+      posAttr.needsUpdate = true;
+    }
+
     const incomingKind = new Map<number, 'scout' | 'attack' | 'stealth'>();
     for (const f of sim.fleets) {
       const prev = incomingKind.get(f.toPlanet);
-      if (f.isStealth && !f.revealed) incomingKind.set(f.toPlanet, 'stealth');
-      else if (f.mission === 0 && prev !== 'stealth') incomingKind.set(f.toPlanet, 'attack');
-      else if (!prev) incomingKind.set(f.toPlanet, 'scout');
+      if (f.isStealth && !f.revealed) {
+        // Unrevealed stealth fleet waiting at arriveLedger must NOT trigger attack/hit alerts
+        if (sim.ledger < f.arriveLedger) incomingKind.set(f.toPlanet, 'stealth');
+      } else if (f.mission === 0 && prev !== 'stealth') {
+        incomingKind.set(f.toPlanet, 'attack');
+      } else if (!prev) {
+        incomingKind.set(f.toPlanet, 'scout');
+      }
     }
 
     // Live Keplerian orbital motion for EVERY planet around its parent Sun!

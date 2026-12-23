@@ -11,7 +11,7 @@ const HP = Math.PI / 2;
 
 type V3 = [number, number, number];
 
-/** PlasticJungle-inspired procedural part builder with vertex colors for crisp articulated rigs. */
+/** Procedural part builder with vertex colors for crisp articulated rigs & multi-part structures. */
 function part(
   g: T.BufferGeometry,
   c: string | number,
@@ -20,6 +20,7 @@ function part(
   s: V3 | number = 1,
 ): T.BufferGeometry {
   const geo = g.index ? g.toNonIndexed() : g;
+  if (g.index) g.dispose();
   geo.deleteAttribute('uv');
   geo.applyMatrix4(
     new T.Matrix4().compose(
@@ -36,11 +37,146 @@ function part(
   return geo;
 }
 
-const joinGeos = (...gs: T.BufferGeometry[]) => mergeGeometries(gs)!;
+function joinGeos(...gs: T.BufferGeometry[]): T.BufferGeometry {
+  const merged = mergeGeometries(gs)!;
+  for (const g of gs) g.dispose();
+  return merged;
+}
 const ball = (r: number, d = 10) => new T.SphereGeometry(r, d, Math.ceil(d * 0.7));
 const caps = (r: number, l: number) => new T.CapsuleGeometry(r, l, 4, 8);
 const tube = (a: number, b: number, h: number, n = 8) => new T.CylinderGeometry(a, b, h, n);
 const box = (x: number, y: number, z: number) => new T.BoxGeometry(x, y, z);
+const cone = (r: number, h: number, n = 7) => new T.ConeGeometry(r, h, n);
+const torus = (r: number, t: number, rs = 6, ts = 18) => new T.TorusGeometry(r, t, rs, ts);
+
+function tintHex(hex: string, hShift: number, sShift: number, lShift: number): number {
+  const c = new T.Color(hex);
+  const hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl);
+  c.setHSL(
+    (hsl.h + hShift + 1) % 1,
+    T.MathUtils.clamp(hsl.s + sShift, 0.08, 0.95),
+    T.MathUtils.clamp(hsl.l + lShift, 0.12, 0.88),
+  );
+  return c.getHex();
+}
+
+interface FaunaProfile {
+  groundName: string;
+  flyerName: string;
+  main: number;
+  dark: number;
+  accent: number;
+  glow: number;
+  flyerMain: number;
+  flyerWing: number;
+  hornScale: number;
+  bodyScale: number;
+  isBiped: boolean;
+  flapSpeed: number;
+  flapAmp: number;
+  hipY: number;
+}
+
+/** Deterministically generates unique vertebrate/alien fauna traits & species names per planet using `bp.seed`. */
+function getPlanetFaunaProfile(bp: PlanetBlueprint): FaunaProfile {
+  const rr = rng(bp.seed ^ 0x9e3779b9);
+  const hShift = (rr() - 0.5) * 0.16;
+  const sShift = (rr() - 0.5) * 0.18;
+  const lShift = (rr() - 0.5) * 0.12;
+  const hornScale = 0.78 + rr() * 0.56;
+  const bodyScale = 0.86 + rr() * 0.32;
+
+  const baseSpecs: {
+    groundBases: string[];
+    flyerBases: string[];
+    prefixes: string[];
+    cols: [string, string, string, string, string, string];
+    isBiped: boolean;
+    flapSpeed: number;
+    flapAmp: number;
+    hipY: number;
+  }[] = [
+    // Biome 0 (Terran): Grazing Antelope / Horned Strider + Soaring Seabirds / Sky-Eagles
+    {
+      groundBases: ['Antelope', 'Horned Strider', 'Plains Oryx', 'Crown Gazelle'],
+      flyerBases: ['Sky-Eagle', 'Sea Albatross', 'Wind Falcon', 'Crest Osprey'],
+      prefixes: ['Amber', 'Verdant', 'Crimson', 'Azure', 'Silver', 'Sunlit', 'Tawny'],
+      cols: ['#c28550', '#6b4423', '#f5e6cc', '#1e293b', '#e2e8f0', '#38bdf8'],
+      isBiped: false,
+      flapSpeed: 8.5,
+      flapAmp: 0.58,
+      hipY: 0.82,
+    },
+    // Biome 1 (Volcanic): Armored Magma Drake + Thermal Sky-Wyverns
+    {
+      groundBases: ['Magma Drake', 'Cinder Basilisk', 'Basalt Iguadon', 'Pyro Saurian'],
+      flyerBases: ['Sky-Wyvern', 'Thermal Drake', 'Ash Roc', 'Ember Wyvern'],
+      prefixes: ['Obsidian', 'Crimson', 'Molten', 'Ashen', 'Searing', 'Cinder', 'Sulfur'],
+      cols: ['#472822', '#261412', '#f97316', '#fde047', '#7c2d12', '#fb923c'],
+      isBiped: false,
+      flapSpeed: 9.2,
+      flapAmp: 0.65,
+      hipY: 0.55,
+    },
+    // Biome 2 (Crystal/Ice): Frost Elk / Polar Stag + Aurora Sky-Mantas
+    {
+      groundBases: ['Frost Elk', 'Polar Stag', 'Glacier Caribou', 'Crystal Hart'],
+      flyerBases: ['Sky-Manta', 'Aurora Ray', 'Glacier Glider', 'Prism Manta'],
+      prefixes: ['Cobalt', 'Ivory', 'Silver', 'Glacial', 'Azure', 'Cerulean', 'Rime'],
+      cols: ['#cbd5e1', '#475569', '#7dd3fc', '#38bdf8', '#93c5fd', '#bae6fd'],
+      isBiped: false,
+      flapSpeed: 4.2,
+      flapAmp: 0.34,
+      hipY: 0.88,
+    },
+    // Biome 3 (Nebula): Luminous Bipedal Raptor / Void-Deer + Floating Sky-Whales / Medusae
+    {
+      groundBases: ['Void-Deer', 'Nebula Raptor', 'Aether Strider', 'Lumen Runner'],
+      flyerBases: ['Sky-Whale', 'Aether Leviathan', 'Star Medusa', 'Cloud Cetacean'],
+      prefixes: ['Violet', 'Indigo', 'Luminous', 'Astral', 'Orchid', 'Radiant', 'Twilight'],
+      cols: ['#7c3aed', '#3b0764', '#e879f9', '#38bdf8', '#6d28d9', '#c084fc'],
+      isBiped: true,
+      flapSpeed: 3.1,
+      flapAmp: 0.28,
+      hipY: 0.96,
+    },
+    // Biome 4 (Core Relic): Ancient Golem Stag / Relic Sentinel + Solar Phoenixes
+    {
+      groundBases: ['Golem Stag', 'Relic Sentinel', 'Monolith Hart', 'Aegis Construct'],
+      flyerBases: ['Solar Phoenix', 'Aurelia Firebird', 'Helios Raptor', 'Crown Phoenix'],
+      prefixes: ['Gilded', 'Solar', 'Ancient', 'Radiant', 'Aurelian', 'Celestial', 'Sanctum'],
+      cols: ['#94a3b8', '#475569', '#facc15', '#38bdf8', '#f59e0b', '#fef08a'],
+      isBiped: false,
+      flapSpeed: 7.4,
+      flapAmp: 0.56,
+      hipY: 0.86,
+    },
+  ];
+
+  const spec = baseSpecs[bp.biome % baseSpecs.length];
+  const gPref = spec.prefixes[Math.floor(rr() * spec.prefixes.length)];
+  const gBase = spec.groundBases[Math.floor(rr() * spec.groundBases.length)];
+  const fPref = spec.prefixes[Math.floor(rr() * spec.prefixes.length)];
+  const fBase = spec.flyerBases[Math.floor(rr() * spec.flyerBases.length)];
+
+  return {
+    groundName: `${gPref} ${gBase}`,
+    flyerName: `${fPref} ${fBase}`,
+    main: tintHex(spec.cols[0], hShift, sShift, lShift),
+    dark: tintHex(spec.cols[1], hShift * 0.7, sShift * 0.5, lShift * 0.5),
+    accent: tintHex(spec.cols[2], hShift * 1.1, sShift * 0.8, lShift * 0.6),
+    glow: tintHex(spec.cols[3], hShift * 0.5, 0.05, 0.05),
+    flyerMain: tintHex(spec.cols[4], hShift * 1.2, sShift * 0.8, lShift * 0.7),
+    flyerWing: tintHex(spec.cols[5], hShift * 1.3, sShift * 0.9, lShift * 0.6),
+    hornScale,
+    bodyScale,
+    isBiped: spec.isBiped,
+    flapSpeed: spec.flapSpeed,
+    flapAmp: spec.flapAmp,
+    hipY: spec.hipY,
+  };
+}
 
 /** Articulated Space Trooper upper body (tinted by faction color via instanceColor). */
 function buildTrooperBodyGeo(): T.BufferGeometry {
@@ -79,75 +215,473 @@ function buildTrooperLegGeo(): T.BufferGeometry {
   );
 }
 
-/** PlasticJungle-inspired Alien Beetle / Strider Wildlife (biome-colored carapace + glowing eyes + horns). */
-function buildWildlifeBodyGeo(biome: number): T.BufferGeometry {
-  const palettes: [string, string, string, string][] = [
-    ['#2b8a62', '#174d3b', '#5fe0a5', '#ffd36b'], // Terran: Emerald Jungle Beetle
-    ['#a3341f', '#52150d', '#f97316', '#fde047'], // Volcanic: Magma Scorpion
-    ['#38bdf8', '#1e3a8a', '#bae6fd', '#f472b6'], // Crystal: Frost Strider
-    ['#8b5cf6', '#3b0764', '#d8b4fe', '#38bdf8'], // Nebula: Void Stalker
-    ['#eab308', '#713f12', '#fef08a', '#38bdf8'], // Relic: Golden Scarab
-  ];
-  const [main, dark, hi, eye] = palettes[biome % palettes.length];
+/**
+ * 5 Distinct Non-Insect Vertebrate/Alien Ground Fauna Bodies (varied per planet via `FaunaProfile`).
+ * Biome 0: Grazing Antelope | Biome 1: Armored Magma Drake | Biome 2: Frost Elk
+ * Biome 3: Luminous Bipedal Raptor | Biome 4: Ancient Golem Stag
+ */
+function buildWildlifeBodyGeo(biome: number, p: FaunaProfile): T.BufferGeometry {
+  const hs = p.hornScale;
+  if (biome === 0) {
+    // Terran: Grazing Antelope / Horned Strider
+    return joinGeos(
+      // Slender mammal torso & chest
+      part(caps(0.38, 0.95), p.main, [0, 1.02, 0.0], [HP, 0, 0], [0.92, 1.0, 1.05]),
+      part(ball(0.38, 10), p.accent, [0, 0.96, 0.42], [0, 0, 0], [0.82, 0.85, 0.9]),
+      // Slender angled neck
+      part(caps(0.17, 0.62), p.main, [0, 1.48, 0.74], [0.42, 0, 0]),
+      // Sculpted antelope head, snout & ears
+      part(caps(0.16, 0.34), p.main, [0, 1.84, 1.04], [1.28, 0, 0]),
+      part(ball(0.1, 8), p.accent, [0, 1.76, 1.28], [0, 0, 0], [0.85, 0.75, 1.1]),
+      part(cone(0.07, 0.26, 5), p.dark, [0.16, 1.98, 0.9], [-0.35, 0, -0.45]),
+      part(cone(0.07, 0.26, 5), p.dark, [-0.16, 1.98, 0.9], [-0.35, 0, 0.45]),
+      // Eyes
+      part(ball(0.045, 6), p.glow, [0.13, 1.89, 1.12]),
+      part(ball(0.045, 6), p.glow, [-0.13, 1.89, 1.12]),
+      // Sweeping curved antlers (scaled per planet)
+      part(tube(0.03, 0.055, 0.58 * hs, 6), p.dark, [0.14, 2.15 + 0.14 * hs, 0.86], [-0.48, 0, -0.26]),
+      part(tube(0.03, 0.055, 0.58 * hs, 6), p.dark, [-0.14, 2.15 + 0.14 * hs, 0.86], [-0.48, 0, 0.26]),
+      part(cone(0.035, 0.42 * hs, 6), p.accent, [0.24, 2.38 + 0.22 * hs, 0.64], [-0.95, 0, -0.18]),
+      part(cone(0.035, 0.42 * hs, 6), p.accent, [-0.24, 2.38 + 0.22 * hs, 0.64], [-0.95, 0, 0.18]),
+      // Tufted tail
+      part(caps(0.07, 0.34), p.accent, [0, 1.02, -0.78], [-0.65, 0, 0]),
+    );
+  }
+  if (biome === 1) {
+    // Volcanic: Armored Magma Drake (low reptilian dinosaur/drake body + dorsal spines + long tail)
+    return joinGeos(
+      // Low armored reptilian torso
+      part(caps(0.46, 1.15), p.main, [0, 0.68, 0.0], [HP, 0, 0], [1.18, 1.0, 0.82]),
+      part(box(0.55, 0.16, 1.35), p.dark, [0, 1.04, 0.02]),
+      // Dorsal magma crest spines (scaled by hornScale)
+      part(cone(0.11, 0.42 * hs, 5), p.accent, [0, 1.22 + 0.08 * hs, 0.45], [-0.2, 0, 0]),
+      part(cone(0.12, 0.48 * hs, 5), p.accent, [0, 1.24 + 0.1 * hs, 0.05], [-0.22, 0, 0]),
+      part(cone(0.1, 0.4 * hs, 5), p.accent, [0, 1.2 + 0.08 * hs, -0.35], [-0.25, 0, 0]),
+      part(cone(0.08, 0.32 * hs, 5), p.glow, [0, 1.02, -0.82], [-0.35, 0, 0]),
+      // Heavy neck & horned reptilian head
+      part(caps(0.28, 0.45), p.main, [0, 0.86, 0.82], [1.15, 0, 0]),
+      part(box(0.48, 0.34, 0.72), p.dark, [0, 0.92, 1.28]),
+      part(cone(0.07, 0.38 * hs, 5), p.accent, [0.22, 1.14, 1.08], [-0.65, 0, -0.25]),
+      part(cone(0.07, 0.38 * hs, 5), p.accent, [-0.22, 1.14, 1.08], [-0.65, 0, 0.25]),
+      // Glowing amber eyes
+      part(ball(0.07, 6), p.glow, [0.23, 0.99, 1.44]),
+      part(ball(0.07, 6), p.glow, [-0.23, 0.99, 1.44]),
+      // Long tapering tail
+      part(cone(0.32, 1.65, 7), p.main, [0, 0.62, -1.45], [-HP + 0.08, 0, 0]),
+    );
+  }
+  if (biome === 2) {
+    // Crystal/Ice: Frost Elk / Polar Stag (broad furry/icy shoulders + tall branching crystal antlers)
+    return joinGeos(
+      // Broad humped winter torso
+      part(caps(0.45, 1.0), p.main, [0, 1.12, -0.05], [HP, 0, 0], [1.05, 1.0, 1.08]),
+      part(ball(0.52, 10), p.dark, [0, 1.24, 0.46], [0, 0, 0], [1.02, 1.06, 0.96]),
+      // Sturdy frosted neck & stag head
+      part(caps(0.24, 0.56), p.main, [0, 1.62, 0.82], [0.46, 0, 0]),
+      part(caps(0.2, 0.42), p.dark, [0, 1.96, 1.16], [1.32, 0, 0]),
+      part(ball(0.055, 6), p.glow, [0.16, 2.02, 1.22]),
+      part(ball(0.055, 6), p.glow, [-0.16, 2.02, 1.22]),
+      // Tall branching crystalline antlers
+      part(tube(0.035, 0.06, 0.88 * hs, 6), p.accent, [0.22, 2.34 + 0.18 * hs, 0.95], [-0.35, 0, -0.45]),
+      part(tube(0.035, 0.06, 0.88 * hs, 6), p.accent, [-0.22, 2.34 + 0.18 * hs, 0.95], [-0.35, 0, 0.45]),
+      part(cone(0.04, 0.45 * hs, 5), p.glow, [0.44, 2.58 + 0.24 * hs, 0.86], [0.2, 0, -0.55]),
+      part(cone(0.04, 0.45 * hs, 5), p.glow, [-0.44, 2.58 + 0.24 * hs, 0.86], [0.2, 0, 0.55]),
+      part(cone(0.035, 0.36 * hs, 5), p.accent, [0.34, 2.32 + 0.16 * hs, 1.16], [0.55, 0, -0.35]),
+      part(cone(0.035, 0.36 * hs, 5), p.accent, [-0.34, 2.32 + 0.16 * hs, 1.16], [0.55, 0, 0.35]),
+      // Short winter tail
+      part(ball(0.14, 8), p.accent, [0, 1.16, -0.78]),
+    );
+  }
+  if (biome === 3) {
+    // Nebula: Luminous Bipedal Raptor / Void-Deer (upright alien biped with glowing crest & tail)
+    return joinGeos(
+      // Sleek upright torso
+      part(caps(0.32, 0.72), p.main, [0, 1.32, 0.06], [0.32, 0, 0], [0.9, 1.0, 1.05]),
+      part(ball(0.24, 8), p.accent, [0, 1.46, 0.28], [0, 0, 0], [0.75, 0.95, 0.65]),
+      // Tucked graceful forelimbs
+      part(caps(0.06, 0.36), p.dark, [0.26, 1.24, 0.38], [0.9, 0, -0.2]),
+      part(caps(0.06, 0.36), p.dark, [-0.26, 1.24, 0.38], [0.9, 0, 0.2]),
+      // Sinuous neck & alien head with glowing sweeping crest
+      part(caps(0.14, 0.52), p.main, [0, 1.84, 0.32], [0.22, 0, 0]),
+      part(caps(0.15, 0.32), p.dark, [0, 2.12, 0.54], [1.35, 0, 0]),
+      part(cone(0.09, 0.72 * hs, 5), p.glow, [0, 2.28 + 0.1 * hs, 0.22], [-1.05, 0, 0]),
+      part(ball(0.055, 6), p.glow, [0.13, 2.16, 0.6]),
+      part(ball(0.055, 6), p.glow, [-0.13, 2.16, 0.6]),
+      // Counterbalancing tail with luminous plume
+      part(cone(0.16, 1.35, 6), p.main, [0, 1.04, -0.78], [-HP + 0.26, 0, 0]),
+      part(ball(0.15, 8), p.glow, [0, 0.88, -1.44], [0, 0, 0], [0.8, 0.65, 1.4]),
+    );
+  }
+  // Biome 4 (Core Relic): Ancient Golem Stag / Relic Sentinel (stone-and-gold quadruped + floating halo crown)
   return joinGeos(
-    // Segmented abdomen + dorsal ridge
-    part(ball(0.85, 14), main, [0, 0.92, -0.45], [0, 0, 0], [1.02, 0.72, 1.38]),
-    part(box(0.08, 0.14, 2.0), dark, [0, 1.54, -0.45]),
-    // Thorax + head
-    part(ball(0.66, 12), hi, [0, 0.92, 0.68], [0, 0, 0], [1.08, 0.72, 0.68]),
-    part(ball(0.4, 10), dark, [0, 0.8, 1.24], [0, 0, 0], [1.05, 0.82, 0.95]),
-    // Glowing alien eyes
-    part(ball(0.11, 6), eye, [0.32, 0.94, 1.42]),
-    part(ball(0.11, 6), eye, [-0.32, 0.94, 1.42]),
-    // Curved horn / mandibles
-    part(new T.ConeGeometry(0.18, 1.25, 7), dark, [0, 1.28, 1.76], [0.85, 0, 0]),
-    part(new T.ConeGeometry(0.1, 0.55, 6), hi, [0, 1.44, 1.05], [0.4, 0, 0]),
+    // Sculpted stone-and-gold monolith torso
+    part(box(0.82, 0.66, 1.38), p.main, [0, 1.18, 0.0]),
+    part(box(0.94, 0.24, 0.58), p.accent, [0, 1.42, 0.38]),
+    part(box(0.9, 0.2, 0.48), p.accent, [0, 1.38, -0.44]),
+    // Glowing cyan relic core on chest
+    part(new T.OctahedronGeometry(0.22, 0), p.glow, [0, 1.18, 0.74]),
+    // Sculpted neck & crowned stag head
+    part(box(0.36, 0.68, 0.38), p.dark, [0, 1.72, 0.62], [0.26, 0, 0]),
+    part(box(0.38, 0.34, 0.56), p.main, [0, 2.08, 0.86]),
+    part(ball(0.06, 6), p.glow, [0.18, 2.12, 1.06]),
+    part(ball(0.06, 6), p.glow, [-0.18, 2.12, 1.06]),
+    // Golden crown spikes + floating halo ring
+    part(cone(0.055, 0.55 * hs, 5), p.accent, [0.16, 2.42 + 0.1 * hs, 0.78], [-0.25, 0, -0.3]),
+    part(cone(0.055, 0.55 * hs, 5), p.accent, [-0.16, 2.42 + 0.1 * hs, 0.78], [-0.25, 0, 0.3]),
+    part(torus(0.34 * hs, 0.045, 6, 18), p.accent, [0, 2.66 + 0.12 * hs, 0.74], [HP, 0, 0]),
+    // Relic tail blade
+    part(cone(0.11, 0.65, 4), p.accent, [0, 1.14, -0.96], [-HP - 0.35, 0, 0]),
   );
 }
 
-/** Alternating 3-leg tripod set for alien ground wildlife (PlasticJungle insect gait). */
-function buildWildlifeLegsGeo(biome: number, sideFlip: number): T.BufferGeometry {
-  const darks = ['#174d3b', '#52150d', '#1e3a8a', '#3b0764', '#713f12'];
-  const c = darks[biome % darks.length];
-  const specs: [number, number, number][] = [
-    [sideFlip, 0.62, 0.48],
-    [-sideFlip, 0.0, 0.0],
-    [sideFlip, -0.62, -0.48],
+/**
+ * Articulated Non-Insect Legs (pivoted around y = 0 at hip height `p.hipY`).
+ * Quadrupeds (Biomes 0,1,2,4): diagonal leg pairs (setIdx 0 = FL+RR, setIdx 1 = FR+RL).
+ * Biped (Biome 3): single striding leg per set (setIdx 0 = Left, setIdx 1 = Right).
+ */
+function buildWildlifeLegsGeo(biome: number, p: FaunaProfile, setIdx: 0 | 1): T.BufferGeometry {
+  const s = setIdx === 0 ? 1 : -1;
+  if (biome === 3) {
+    // Nebula Biped: 1 articulated digitigrade leg per set (Left or Right)
+    const x = s * 0.24;
+    return joinGeos(
+      part(caps(0.11, 0.42), p.main, [x, -0.24, 0.08], [0.28, 0, 0]),
+      part(caps(0.075, 0.46), p.dark, [x, -0.64, -0.02], [-0.24, 0, 0]),
+      part(box(0.15, 0.1, 0.3), p.accent, [x, -0.92, 0.08]),
+    );
+  }
+  if (biome === 1) {
+    // Volcanic Magma Drake: splayed muscular reptilian legs (diagonal pair)
+    const coords: [number, number][] = [
+      [s * 0.52, 0.48],
+      [-s * 0.52, -0.52],
+    ];
+    const gs: T.BufferGeometry[] = [];
+    for (const [x, z] of coords) {
+      const side = Math.sign(x);
+      gs.push(
+        part(caps(0.14, 0.34), p.main, [x, -0.1, z], [0, 0, side * 0.65]),
+        part(caps(0.11, 0.34), p.dark, [x + side * 0.16, -0.34, z], [0, 0, -side * 0.12]),
+        part(box(0.24, 0.11, 0.28), p.accent, [x + side * 0.18, -0.52, z + 0.06]),
+      );
+    }
+    return joinGeos(...gs);
+  }
+  if (biome === 4) {
+    // Core Relic Golem Stag: sculpted stone-and-gold pillar legs (diagonal pair)
+    const coords: [number, number][] = [
+      [s * 0.34, 0.5],
+      [-s * 0.34, -0.52],
+    ];
+    const gs: T.BufferGeometry[] = [];
+    for (const [x, z] of coords) {
+      gs.push(
+        part(box(0.2, 0.44, 0.22), p.main, [x, -0.22, z]),
+        part(box(0.16, 0.42, 0.18), p.dark, [x, -0.62, z]),
+        part(box(0.22, 0.12, 0.24), p.accent, [x, -0.82, z + 0.02]),
+      );
+    }
+    return joinGeos(...gs);
+  }
+  // Biome 0 (Antelope) & Biome 2 (Frost Elk): slender/sturdy mammal quadruped legs (diagonal pair)
+  const rTop = biome === 2 ? 0.12 : 0.09;
+  const rBot = biome === 2 ? 0.085 : 0.06;
+  const xOff = biome === 2 ? 0.34 : 0.26;
+  const legLen = biome === 2 ? 0.44 : 0.42;
+  const coords: [number, number][] = [
+    [s * xOff, 0.48],
+    [-s * xOff, -0.48],
   ];
   const gs: T.BufferGeometry[] = [];
-  for (const [s, z, fan] of specs) {
-    const a = new T.Vector3(s * 0.18, 0.68, z);
-    const k = new T.Vector3(s * 0.88, 1.18, z + fan * 0.45);
-    const f = new T.Vector3(s * 1.45, 0.05, z + fan);
-    for (const [p, q, r] of [
-      [a, k, 0.11] as const,
-      [k, f, 0.08] as const,
-    ]) {
-      const m = p.clone().add(q).multiplyScalar(0.5);
-      const e = new T.Euler().setFromQuaternion(
-        new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), q.clone().sub(p).normalize()),
-      );
-      gs.push(part(new T.CylinderGeometry(r * 0.65, r, p.distanceTo(q), 5), c, [m.x, m.y, m.z], [e.x, e.y, e.z]));
-    }
+  for (const [x, z] of coords) {
+    gs.push(
+      part(caps(rTop, legLen * 0.85), p.main, [x, -legLen * 0.5, z]),
+      part(caps(rBot, legLen * 0.85), p.dark, [x, -legLen * 1.35, z]),
+      part(tube(rBot * 1.05, rBot * 1.25, 0.12, 6), p.dark, [x, -legLen * 1.85, z + 0.03]),
+    );
   }
   return joinGeos(...gs);
 }
 
-/** Alien Sky Flyer body & flapping wing. */
-function buildFlyerBodyGeo(biome: number): T.BufferGeometry {
-  const cols = ['#38bdf8', '#fb923c', '#a78bfa', '#f472b6', '#fde047'];
-  const hi = cols[biome % cols.length];
+/**
+ * 5 Distinct Non-Insect Sky Fauna Bodies:
+ * Biome 0: Sky-Eagle | Biome 1: Thermal Sky-Wyvern | Biome 2: Aurora Sky-Manta
+ * Biome 3: Floating Sky-Whale | Biome 4: Solar Phoenix
+ */
+function buildFlyerBodyGeo(biome: number, p: FaunaProfile): T.BufferGeometry {
+  if (biome === 0) {
+    // Terran: Soaring Seabird / Sky-Eagle
+    return joinGeos(
+      part(caps(0.22, 0.62), p.flyerMain, [0, 0, 0.05], [HP, 0, 0], [0.95, 1.0, 0.85]),
+      part(ball(0.18, 8), p.accent, [0, 0.05, 0.52]),
+      part(cone(0.08, 0.28, 6), '#f59e0b', [0, 0.02, 0.76], [HP, 0, 0]),
+      part(box(0.56, 0.04, 0.44), p.flyerMain, [0, 0.0, -0.62]),
+    );
+  }
+  if (biome === 1) {
+    // Volcanic: Thermal Sky-Wyvern
+    return joinGeos(
+      part(caps(0.24, 0.72), p.flyerMain, [0, 0, 0.05], [HP, 0, 0]),
+      part(box(0.28, 0.22, 0.42), p.dark, [0, 0.08, 0.62]),
+      part(cone(0.05, 0.26, 5), p.accent, [0.12, 0.22, 0.48], [-0.5, 0, -0.25]),
+      part(cone(0.05, 0.26, 5), p.accent, [-0.12, 0.22, 0.48], [-0.5, 0, 0.25]),
+      part(cone(0.14, 1.15, 6), p.flyerMain, [0, -0.02, -0.92], [-HP, 0, 0]),
+      part(cone(0.18, 0.34, 4), p.glow, [0, -0.02, -1.52], [-HP, 0, 0]),
+    );
+  }
+  if (biome === 2) {
+    // Crystal/Ice: Aurora Sky-Manta (sculpted manta body + cephalic fins + long trailing ribbon tail)
+    return joinGeos(
+      part(ball(0.42, 10), p.flyerMain, [0, 0, 0.08], [0, 0, 0], [1.2, 0.32, 1.45]),
+      part(cone(0.1, 0.42, 5), p.flyerWing, [0.24, -0.02, 0.68], [HP, 0, 0]),
+      part(cone(0.1, 0.42, 5), p.flyerWing, [-0.24, -0.02, 0.68], [HP, 0, 0]),
+      part(cone(0.09, 1.65, 5), p.glow, [0, -0.02, -1.2], [-HP, 0, 0]),
+    );
+  }
+  if (biome === 3) {
+    // Nebula: Floating Sky-Whale / Leviathan Medusa
+    return joinGeos(
+      part(ball(0.54, 12), p.flyerMain, [0, 0, 0.15], [0, 0, 0], [0.95, 0.82, 1.65]),
+      part(ball(0.42, 10), p.glow, [0, -0.14, 0.22], [0, 0, 0], [0.82, 0.45, 1.35]),
+      part(box(1.15, 0.07, 0.42), p.flyerWing, [0, 0.04, -1.05]),
+      part(cone(0.06, 0.85, 5), p.glow, [0.22, -0.32, -0.45], [-1.3, 0, 0]),
+      part(cone(0.06, 0.85, 5), p.glow, [-0.22, -0.32, -0.45], [-1.3, 0, 0]),
+    );
+  }
+  // Biome 4 (Core Relic): Solar Phoenix (radiant golden avian body + crown + tri-plume tail)
   return joinGeos(
-    part(ball(0.32, 10), '#1e293b', [0, 0, 0.15], [0, 0, 0], [0.9, 0.85, 1.4]),
-    part(ball(0.24, 8), hi, [0, 0.04, 0.62]),
-    part(new T.ConeGeometry(0.14, 0.9, 6), hi, [0, -0.05, -0.82], [-HP, 0, 0]),
+    part(caps(0.22, 0.68), p.flyerMain, [0, 0, 0.1], [HP, 0, 0]),
+    part(ball(0.2, 8), p.flyerWing, [0, 0.08, 0.56]),
+    part(cone(0.06, 0.26, 5), '#ffffff', [0, 0.06, 0.78], [HP, 0, 0]),
+    part(cone(0.06, 0.34, 5), p.glow, [0, 0.28, 0.44], [-0.45, 0, 0]),
+    part(cone(0.09, 1.45, 5), p.flyerWing, [0, 0.0, -1.02], [-HP, 0, 0]),
+    part(cone(0.07, 1.2, 5), p.flyerMain, [0.22, -0.02, -0.94], [-HP, 0.18, 0]),
+    part(cone(0.07, 1.2, 5), p.flyerMain, [-0.22, -0.02, -0.94], [-HP, -0.18, 0]),
   );
 }
 
-function buildFlyerWingGeo(biome: number, side: number): T.BufferGeometry {
-  const cols = ['#bae6fd', '#fed7aa', '#e9d5ff', '#fbcfe8', '#fef08a'];
-  const c = cols[biome % cols.length];
-  return part(ball(0.55, 8), c, [side * 0.85, 0, 0], [0, -side * 0.25, 0], [1.45, 0.04, 0.55]);
+/** 5 Distinct Sky Fauna Wings / Fins (pivoted at x = 0). */
+function buildFlyerWingGeo(biome: number, p: FaunaProfile, side: -1 | 1): T.BufferGeometry {
+  if (biome === 0) {
+    // Swept feathered eagle wings
+    return joinGeos(
+      part(box(0.95, 0.06, 0.52), p.flyerMain, [side * 0.52, 0.02, 0.04], [0, -side * 0.18, side * 0.06]),
+      part(box(0.88, 0.045, 0.34), p.flyerWing, [side * 1.28, 0.06, -0.14], [0, -side * 0.34, side * 0.12]),
+    );
+  }
+  if (biome === 1) {
+    // Leathery bat-like wyvern wings with leading-edge bone spar
+    return joinGeos(
+      part(tube(0.04, 0.05, 1.45, 5), p.dark, [side * 0.72, 0.04, 0.24], [0, -side * 0.22, HP]),
+      part(box(1.38, 0.04, 0.72), p.flyerWing, [side * 0.78, 0, -0.08], [0, -side * 0.28, 0]),
+      part(cone(0.24, 0.85, 4), p.flyerMain, [side * 1.52, 0.02, -0.26], [0, 0, -side * HP]),
+    );
+  }
+  if (biome === 2) {
+    // Wide graceful gliding manta wing-fins
+    return joinGeos(
+      part(cone(0.68, 1.65, 4), p.flyerWing, [side * 0.88, 0, -0.02], [0, side * 0.12, -side * HP], [0.18, 1.0, 1.0]),
+    );
+  }
+  if (biome === 3) {
+    // Undulating sky-whale pectoral fins
+    return joinGeos(
+      part(ball(0.52, 8), p.flyerWing, [side * 0.78, -0.08, 0.12], [0, -side * 0.35, 0], [1.45, 0.12, 0.65]),
+    );
+  }
+  // Biome 4: Radiant layered Solar Phoenix wings
+  return joinGeos(
+    part(box(1.05, 0.06, 0.58), p.flyerMain, [side * 0.58, 0.03, 0.04], [0, -side * 0.2, side * 0.08]),
+    part(box(0.95, 0.045, 0.38), p.flyerWing, [side * 1.38, 0.08, -0.18], [0, -side * 0.36, side * 0.14]),
+  );
+}
+
+// ============================================================================
+// Detailed Multi-Part Procedural 3D Planetary Buildings
+// ============================================================================
+
+/** 1. Command Citadel (North Pole): Octagonal deck, ribbed geodesic dome, bridge tower, perimeter beacons. */
+function buildCommandCitadelGeo(atmoHex: number, gemHex: number): T.BufferGeometry {
+  const hull = '#1e293b';
+  const steel = '#94a3b8';
+  const bright = '#e2e8f0';
+  const gs: T.BufferGeometry[] = [
+    // Octagonal illuminated landing deck + trim collar
+    part(tube(6.0, 6.9, 0.9, 8), hull, [0, 0.45, 0]),
+    part(tube(5.3, 5.5, 0.22, 8), steel, [0, 0.96, 0]),
+    // Geodesic glass dome
+    part(new T.SphereGeometry(3.4, 16, 10, 0, Math.PI * 2, 0, HP), atmoHex, [0, 1.0, 0]),
+    // 4 structural geodesic ribs arching over the dome
+    part(torus(3.46, 0.14, 6, 20), bright, [0, 1.0, 0], [0, 0, 0]),
+    part(torus(3.46, 0.14, 6, 20), bright, [0, 1.0, 0], [0, HP, 0]),
+    part(torus(3.46, 0.12, 6, 20), steel, [0, 1.0, 0], [0, Math.PI / 4, 0]),
+    part(torus(3.46, 0.12, 6, 20), steel, [0, 1.0, 0], [0, -Math.PI / 4, 0]),
+    // Command bridge tower on side of deck
+    part(box(1.9, 4.4, 1.9), steel, [3.5, 2.7, 0]),
+    part(box(2.35, 1.15, 2.35), hull, [3.5, 5.05, 0]),
+    part(box(2.45, 0.48, 2.45), gemHex, [3.5, 5.1, 0]),
+    // Central comms spire
+    part(tube(0.18, 0.36, 4.8, 6), bright, [0, 5.9, 0]),
+    part(ball(0.36, 8), gemHex, [0, 8.4, 0]),
+  ];
+  // 8 glowing perimeter beacons around octagonal deck
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const rx = Math.cos(a) * 5.65;
+    const rz = Math.sin(a) * 5.65;
+    gs.push(
+      part(tube(0.14, 0.2, 0.85, 6), steel, [rx, 1.25, rz]),
+      part(ball(0.22, 6), gemHex, [rx, 1.76, rz]),
+    );
+  }
+  return joinGeos(...gs);
+}
+
+/** Rotating Radar Dish mounted atop the Command Citadel bridge tower. */
+function buildRadarDishGeo(gemHex: number): T.BufferGeometry {
+  return joinGeos(
+    part(tube(0.18, 0.24, 0.85, 6), '#94a3b8', [0, 0.42, 0]),
+    part(new T.SphereGeometry(1.15, 12, 8, 0, Math.PI * 2, 0, 1.05), '#e2e8f0', [0, 1.15, 0.18], [1.1, 0, 0]),
+    part(tube(0.05, 0.05, 0.85, 5), '#334155', [0, 1.25, 0.58], [1.1, 0, 0]),
+    part(ball(0.14, 6), gemHex, [0, 1.38, 0.96]),
+  );
+}
+
+/** 2. Resource Extractor Rig (base T1 + upgrade T2/T3 meshes). */
+function buildExtractorBaseGeo(gemHex: number): T.BufferGeometry {
+  const steel = '#64748b';
+  const bright = '#cbd5e1';
+  const dark = '#1e293b';
+  return joinGeos(
+    // Industrial hexagonal pad
+    part(tube(4.2, 4.7, 0.7, 6), dark, [0, 0.35, 0]),
+    // 4-leg drill derrick tower
+    part(tube(0.16, 0.26, 6.2, 6), steel, [1.1, 3.3, 1.1], [-0.15, 0, 0.15]),
+    part(tube(0.16, 0.26, 6.2, 6), steel, [-1.1, 3.3, 1.1], [-0.15, 0, -0.15]),
+    part(tube(0.16, 0.26, 6.2, 6), steel, [1.1, 3.3, -1.1], [0.15, 0, 0.15]),
+    part(tube(0.16, 0.26, 6.2, 6), steel, [-1.1, 3.3, -1.1], [0.15, 0, -0.15]),
+    part(box(2.1, 0.32, 2.1), bright, [0, 4.2, 0]),
+    part(box(1.5, 0.36, 1.5), bright, [0, 6.2, 0]),
+    // Glowing plasma drill core shaft
+    part(tube(0.42, 0.42, 5.6, 8), gemHex, [0, 3.2, 0]),
+    // Twin alloy/crystal storage silos + conduit pipes
+    part(tube(0.95, 0.95, 3.2, 10), bright, [2.75, 2.1, 0.45]),
+    part(ball(0.95, 10), steel, [2.75, 3.7, 0.45], [0, 0, 0], [1, 0.6, 1]),
+    part(tube(0.95, 0.95, 3.2, 10), bright, [-2.75, 2.1, -0.45]),
+    part(ball(0.95, 10), steel, [-2.75, 3.7, -0.45], [0, 0, 0], [1, 0.6, 1]),
+    part(tube(0.22, 0.22, 2.5, 6), steel, [1.45, 2.3, 0.25], [0, 0, HP]),
+    part(tube(0.22, 0.22, 2.5, 6), steel, [-1.45, 2.3, -0.25], [0, 0, HP]),
+  );
+}
+
+function buildExtractorUpgradeGeo(gemHex: number): T.BufferGeometry {
+  return joinGeos(
+    // Tier 2/3 plasma condenser rings & secondary booster silos
+    part(torus(1.45, 0.18, 6, 18), gemHex, [0, 5.1, 0], [HP, 0, 0]),
+    part(torus(1.15, 0.16, 6, 18), gemHex, [0, 6.9, 0], [HP, 0, 0]),
+    part(tube(0.68, 0.68, 3.8, 8), '#e2e8f0', [0.4, 2.3, -2.8]),
+    part(ball(0.68, 8), gemHex, [0.4, 4.2, -2.8]),
+    part(tube(0.68, 0.68, 3.8, 8), '#e2e8f0', [-0.4, 2.3, 2.8]),
+    part(ball(0.68, 8), gemHex, [-0.4, 4.2, 2.8]),
+  );
+}
+
+/** 4. Aegis Shield Generator Bastion (hexagonal fortress + 3 angled energy-emitter pylons). */
+function buildShieldBastionGeo(atmoHex: number): T.BufferGeometry {
+  const armor = '#334155';
+  const trim = '#cbd5e1';
+  const gs: T.BufferGeometry[] = [
+    part(tube(4.0, 4.8, 1.35, 6), armor, [0, 0.68, 0]),
+    part(tube(2.8, 3.3, 0.9, 6), trim, [0, 1.65, 0]),
+    part(ball(1.45, 10), atmoHex, [0, 2.35, 0]),
+  ];
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const rx = Math.cos(a) * 3.1;
+    const rz = Math.sin(a) * 3.1;
+    const rotY = -a;
+    gs.push(
+      part(box(0.95, 3.6, 0.95), armor, [rx, 2.5, rz], [0, rotY, -0.28]),
+      part(ball(0.45, 8), atmoHex, [rx * 0.85, 4.35, rz * 0.85]),
+    );
+  }
+  return joinGeos(...gs);
+}
+
+/** 5. Warp Gate Megastructure (reinforced plinth + twin towering monolithic ring-arches). */
+function buildWarpGateArchGeo(): T.BufferGeometry {
+  const stone = '#1e293b';
+  const trim = '#94a3b8';
+  const cyan = '#67e8f9';
+  return joinGeos(
+    // Reinforced tiered octagonal plinth
+    part(tube(5.2, 6.0, 0.85, 8), stone, [0, 0.42, 0]),
+    part(tube(4.1, 4.6, 0.55, 8), trim, [0, 1.1, 0]),
+    // Twin towering monolithic ring-arches
+    part(torus(4.2, 0.46, 8, 28), stone, [0, 5.2, 0.55]),
+    part(torus(4.2, 0.46, 8, 28), stone, [0, 5.2, -0.55]),
+    // Glowing inner cyan energy rail
+    part(torus(3.75, 0.16, 6, 28), cyan, [0, 5.2, 0]),
+    // Heavy flanking monolith buttresses
+    part(box(1.3, 5.4, 2.4), trim, [4.35, 3.6, 0]),
+    part(box(1.3, 5.4, 2.4), trim, [-4.35, 3.6, 0]),
+    part(ball(0.45, 8), cyan, [4.35, 6.5, 0]),
+    part(ball(0.45, 8), cyan, [-4.35, 6.5, 0]),
+  );
+}
+
+/** 6a. Starport Landing Bay (illuminated landing pad + guidance lights + control tower). */
+function buildStarportGeo(atmoHex: number): T.BufferGeometry {
+  const pad = '#1e293b';
+  const steel = '#cbd5e1';
+  const amber = '#fbbf24';
+  const gs: T.BufferGeometry[] = [
+    // Wide chamfered landing pad
+    part(box(6.4, 0.65, 6.4), pad, [0, 0.32, 0]),
+    // Bright H landing mark
+    part(box(0.35, 0.08, 2.8), amber, [-1.1, 0.68, 0]),
+    part(box(0.35, 0.08, 2.8), amber, [1.1, 0.68, 0]),
+    part(box(2.2, 0.08, 0.35), amber, [0, 0.68, 0]),
+    // Control tower with glowing observation bay
+    part(box(1.5, 3.8, 1.5), steel, [3.6, 2.0, -2.0]),
+    part(box(2.2, 0.95, 2.1), pad, [3.6, 4.1, -2.0]),
+    part(box(2.3, 0.45, 2.2), atmoHex, [3.6, 4.15, -2.0]),
+    // Fuel tanks
+    part(caps(0.55, 1.6), '#94a3b8', [-3.4, 1.0, -1.6], [0, 0, HP]),
+    part(caps(0.55, 1.6), '#94a3b8', [-3.4, 1.0, -0.2], [0, 0, HP]),
+  ];
+  // 4 corner illuminated guidance lights
+  for (const [cx, cz] of [
+    [-2.8, -2.8],
+    [2.8, -2.8],
+    [-2.8, 2.8],
+    [2.8, 2.8],
+  ]) {
+    gs.push(
+      part(tube(0.1, 0.14, 0.9, 6), steel, [cx, 0.95, cz]),
+      part(ball(0.2, 6), atmoHex, [cx, 1.48, cz]),
+    );
+  }
+  return joinGeos(...gs);
+}
+
+/** 6b. Nightside Observatory (stepped foundation + astronomical dome + angled telescope barrel). */
+function buildObservatoryGeo(atmoHex: number, gemHex: number): T.BufferGeometry {
+  return joinGeos(
+    part(tube(3.6, 4.2, 0.9, 12), '#1e293b', [0, 0.45, 0]),
+    part(tube(3.1, 3.2, 1.8, 14), '#cbd5e1', [0, 1.75, 0]),
+    // Warm glowing lab windows around base
+    part(tube(3.18, 3.18, 0.42, 14), '#fbbf24', [0, 1.65, 0]),
+    // Domed astronomical roof
+    part(new T.SphereGeometry(3.05, 16, 10, 0, Math.PI * 2, 0, HP), '#e2e8f0', [0, 2.6, 0]),
+    // Dark slit collar + angled telescope barrel pointing to the stars
+    part(box(0.85, 2.2, 3.1), '#334155', [0, 4.0, 0.45]),
+    part(tube(0.48, 0.62, 4.4, 10), '#475569', [0, 4.85, 1.65], [0.78, 0, 0]),
+    part(tube(0.56, 0.56, 0.25, 10), atmoHex, [0, 6.25, 3.1], [0.78, 0, 0]),
+    // Auxiliary beacon
+    part(tube(0.1, 0.14, 2.2, 6), '#94a3b8', [-2.8, 2.0, -1.8]),
+    part(ball(0.22, 6), gemHex, [-2.8, 3.2, -1.8]),
+  );
 }
 
 interface SurfacePoi {
@@ -234,22 +768,34 @@ export class PlanetSurfaceScene {
   private troopLegsL!: T.InstancedMesh;
   private troopLegsR!: T.InstancedMesh;
 
-  // Alien Ground Wildlife (body + alternating tripod legs A/B)
+  // Per-planet Non-Insect Ground Wildlife (body + articulated leg sets A/B)
   private wildBodies!: T.InstancedMesh;
   private wildLegsA!: T.InstancedMesh;
   private wildLegsB!: T.InstancedMesh;
   private critters: CritterState[] = [];
+  private faunaProfile: FaunaProfile | null = null;
 
-  // Alien Sky Flyers (body + flapping left/right wings)
+  // Per-planet Sky Fauna (body + animated left/right wings or fins)
   private flyerBodies!: T.InstancedMesh;
   private flyerWingsL!: T.InstancedMesh;
   private flyerWingsR!: T.InstancedMesh;
   private flyers: CritterState[] = [];
 
   private orbitShuttles!: T.InstancedMesh;
+  private citadelRadar: T.Group | null = null;
+  private extractorGroup: T.Group | null = null;
+  private extractorUpgradeMesh: T.Mesh | null = null;
+  private extractorMat: T.MeshStandardMaterial | null = null;
+  private shieldBastionGroup: T.Group | null = null;
+  private shieldBeamMat: T.MeshBasicMaterial | null = null;
   private shieldDome!: T.Mesh;
+  private warpGateGroup: T.Group | null = null;
+  private warpVortexMat: T.ShaderMaterial | null = null;
   private warpBeam!: T.Mesh;
   private shipyardRing!: T.Group;
+  private extractorDir = new T.Vector3(0.66, 0.64, 0.39).normalize();
+  private shieldDir = new T.Vector3(-0.64, 0.62, 0.45).normalize();
+  private warpDir = new T.Vector3(0.08, 0.84, -0.54).normalize();
   private pois: SurfacePoi[] = [];
 
   private beams!: T.InstancedMesh;
@@ -394,6 +940,15 @@ export class PlanetSurfaceScene {
     this.flyers = [];
     this.beamList = [];
     this.sparkList = [];
+    this.faunaProfile = null;
+    this.citadelRadar = null;
+    this.extractorGroup = null;
+    this.extractorUpgradeMesh = null;
+    this.extractorMat = null;
+    this.shieldBastionGroup = null;
+    this.shieldBeamMat = null;
+    this.warpGateGroup = null;
+    this.warpVortexMat = null;
   }
 
   private keepGeo<G extends T.BufferGeometry>(g: G): G {
@@ -534,61 +1089,140 @@ export class PlanetSurfaceScene {
     props.instanceMatrix.needsUpdate = true;
     this.worldGroup.add(props);
 
-    // 4. Illuminated Command Citadel at the North Pole (glows brightly on the night side!)
-    const poleH = Math.max(0, samplePlanetTerrain(0, 1, 0, bp.seed, bp.biome));
-    const citadel = new T.Group();
-    const pad = new T.Mesh(
-      this.keepGeo(new T.CylinderGeometry(5.6, 6.4, 0.9, 20)),
-      this.keepMat(new T.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 })),
+    // Shared building vertex-colored standard material (crisp in day, subtly glowing on night side)
+    const bldgMat = this.keepMat(
+      new T.MeshStandardMaterial({
+        vertexColors: true,
+        metalness: 0.42,
+        roughness: 0.36,
+        emissive: pal.atmo,
+        emissiveIntensity: 0.22,
+        flatShading: true,
+      }),
     );
-    const dome = new T.Mesh(
-      this.keepGeo(new T.SphereGeometry(3.5, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2)),
+
+    const placeOnSurface = (obj: T.Object3D, dir: T.Vector3, yOffset = -0.15) => {
+      const h = Math.max(0, samplePlanetTerrain(dir.x, dir.y, dir.z, bp.seed, bp.biome));
+      obj.position.copy(dir).multiplyScalar(SURFACE_R * (1 + h * 0.72) + yOffset);
+      obj.quaternion.setFromUnitVectors(upY, dir);
+      this.worldGroup.add(obj);
+    };
+
+    // 4. Command Citadel at the North Pole (octagonal deck, ribbed geodesic dome, bridge tower, rotating radar dish)
+    const citadel = new T.Group();
+    const citadelMesh = new T.Mesh(this.keepGeo(buildCommandCitadelGeo(pal.atmo, pal.gem)), bldgMat);
+    citadel.add(citadelMesh);
+    this.citadelRadar = new T.Group();
+    this.citadelRadar.add(new T.Mesh(this.keepGeo(buildRadarDishGeo(pal.gem)), bldgMat));
+    this.citadelRadar.position.set(3.5, 5.6, 0);
+    citadel.add(this.citadelRadar);
+    placeOnSurface(citadel, new T.Vector3(0, 1, 0), -0.2);
+    this.pois.push({ label: 'Command Citadel', dir: new T.Vector3(0, 1, 0), height: SURFACE_R + 9.2 });
+
+    // 5a. Starport Landing Bay (day/mid hemisphere — always active)
+    const starportDir = new T.Vector3(0.42, 0.56, 0.71).normalize();
+    const starport = new T.Mesh(this.keepGeo(buildStarportGeo(pal.atmo)), bldgMat);
+    placeOnSurface(starport, starportDir, -0.15);
+    this.pois.push({ label: 'Starport Landing Bay', dir: starportDir, height: SURFACE_R + 5.4 });
+
+    // 5b. Nightside Observatory (night/southern hemisphere — domed observatory + angled telescope barrel)
+    const obsDir = new T.Vector3(0.16, -0.45, -0.88).normalize();
+    const observatory = new T.Mesh(this.keepGeo(buildObservatoryGeo(pal.atmo, pal.gem)), bldgMat);
+    placeOnSurface(observatory, obsDir, -0.15);
+    this.pois.push({ label: 'Nightside Observatory', dir: obsDir, height: SURFACE_R + 6.4 });
+
+    // 5c. Resource Extractor Rig (ps.extractor >= 1; scales & glows stronger at Tier 2-3!)
+    this.extractorMat = this.keepMat(
+      new T.MeshStandardMaterial({
+        vertexColors: true,
+        metalness: 0.48,
+        roughness: 0.32,
+        emissive: pal.gem,
+        emissiveIntensity: 0.28,
+        flatShading: true,
+      }),
+    );
+    this.extractorGroup = new T.Group();
+    this.extractorGroup.add(new T.Mesh(this.keepGeo(buildExtractorBaseGeo(pal.gem)), this.extractorMat));
+    this.extractorUpgradeMesh = new T.Mesh(this.keepGeo(buildExtractorUpgradeGeo(pal.gem)), this.extractorMat);
+    this.extractorUpgradeMesh.visible = false;
+    this.extractorGroup.add(this.extractorUpgradeMesh);
+    this.extractorGroup.visible = false;
+    placeOnSurface(this.extractorGroup, this.extractorDir, -0.15);
+
+    // 5d. Aegis Shield Generator Bastion (ps.shield >= 1; hexagonal fortress + 3 angled energy-emitter beams)
+    this.shieldBastionGroup = new T.Group();
+    this.shieldBastionGroup.add(new T.Mesh(this.keepGeo(buildShieldBastionGeo(pal.atmo)), bldgMat));
+    this.shieldBeamMat = this.keepMat(
+      new T.MeshBasicMaterial({
+        color: 0x67e8f9,
+        transparent: true,
+        opacity: 0.45,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    const beamGeo = this.keepGeo(new T.CylinderGeometry(0.18, 0.34, 14, 6).translate(0, 7, 0));
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const bm = new T.Mesh(beamGeo, this.shieldBeamMat);
+      bm.position.set(Math.cos(a) * 2.6, 4.1, Math.sin(a) * 2.6);
+      bm.rotation.set(0, -a, -0.22);
+      this.shieldBastionGroup.add(bm);
+    }
+    this.shieldBastionGroup.visible = false;
+    placeOnSurface(this.shieldBastionGroup, this.shieldDir, -0.15);
+
+    // 5e. Warp Gate Megastructure (ps.warpGate >= 1; twin monolithic arches + swirling cyan vortex + vertical beam)
+    this.warpGateGroup = new T.Group();
+    this.warpGateGroup.add(new T.Mesh(this.keepGeo(buildWarpGateArchGeo()), bldgMat));
+    this.warpVortexMat = this.keepMat(
+      new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        uniforms: { uTime: { value: 0 } },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          uniform float uTime;
+          void main() {
+            float r = length(vUv);
+            if (r > 1.0) discard;
+            float a = atan(vUv.y, vUv.x);
+            float swirl = 0.55 + 0.45 * sin(a * 5.0 - uTime * 4.2 + r * 10.0);
+            float core = smoothstep(1.0, 0.15, r);
+            vec3 c = mix(vec3(0.08, 0.55, 0.95), vec3(0.75, 0.98, 1.0), core * swirl);
+            gl_FragColor = vec4(c * 1.4, core * (0.45 + 0.55 * swirl) * 0.88);
+          }
+        `,
+      }),
+    );
+    const vortexDisc = new T.Mesh(this.keepGeo(new T.CircleGeometry(3.68, 28)), this.warpVortexMat);
+    vortexDisc.position.set(0, 5.2, 0);
+    this.warpGateGroup.add(vortexDisc);
+
+    this.warpBeam = new T.Mesh(
+      this.keepGeo(new T.CylinderGeometry(0.65, 1.9, 170, 10, 1, true).translate(0, 85, 0)),
       this.keepMat(
-        new T.MeshStandardMaterial({
-          color: 0xeef6ff,
-          emissive: pal.atmo,
-          emissiveIntensity: 0.65,
-          roughness: 0.22,
-          metalness: 0.4,
+        new T.MeshBasicMaterial({
+          color: 0x7df0ff,
+          transparent: true,
+          opacity: 0.32,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+          side: T.DoubleSide,
         }),
       ),
     );
-    dome.position.y = 0.35;
-    const spire = new T.Mesh(
-      this.keepGeo(new T.CylinderGeometry(0.28, 0.45, 7.5, 6)),
-      this.keepMat(new T.MeshBasicMaterial({ color: pal.gem })),
-    );
-    spire.position.y = 4.2;
-    citadel.add(pad, dome, spire);
-    citadel.position.set(0, SURFACE_R * (1 + poleH * 0.72), 0);
-    this.worldGroup.add(citadel);
-    this.pois.push({ label: 'Command Citadel', dir: new T.Vector3(0, 1, 0), height: SURFACE_R + 7.5 });
-
-    // 5. Three Secondary Colony Outposts (spanning both day & night hemispheres)
-    const outMat = this.keepMat(
-      new T.MeshStandardMaterial({
-        color: 0xdbeafe,
-        emissive: pal.atmo,
-        emissiveIntensity: 0.55,
-        metalness: 0.45,
-        roughness: 0.35,
-      }),
-    );
-    const outGeo = this.keepGeo(new T.BoxGeometry(3.4, 2.0, 3.4));
-    const outDirs = [
-      new T.Vector3(0.72, 0.58, 0.38).normalize(),
-      new T.Vector3(-0.7, 0.55, 0.45).normalize(),
-      new T.Vector3(0.16, -0.45, -0.88).normalize(), // Southern/Night-side Outpost!
-    ];
-    const outNames = ['Mining Relay', 'Defense Pylon', 'Nightside Observatory'];
-    outDirs.forEach((dir, idx) => {
-      const h = Math.max(0, samplePlanetTerrain(dir.x, dir.y, dir.z, bp.seed, bp.biome));
-      const mesh = new T.Mesh(outGeo, outMat);
-      mesh.position.copy(dir).multiplyScalar(SURFACE_R * (1 + h * 0.72) + 0.6);
-      mesh.quaternion.setFromUnitVectors(upY, dir);
-      this.worldGroup.add(mesh);
-      this.pois.push({ label: outNames[idx], dir, height: SURFACE_R + 4.8 });
-    });
+    this.warpBeam.position.y = 5.2;
+    this.warpGateGroup.add(this.warpBeam);
+    this.warpGateGroup.visible = false;
+    placeOnSurface(this.warpGateGroup, this.warpDir, -0.15);
 
     // 6. Soft drifting 3D cloud puffs
     const cloudGeo = this.keepGeo(new T.IcosahedronGeometry(3.4, 1));
@@ -603,7 +1237,7 @@ export class PlanetSurfaceScene {
     });
     this.worldGroup.add(this.clouds);
 
-    // 7. Upgradeable Orbital Structures (Shield Dome, Shipyard Ring, Warp Beam)
+    // 7. Upgradeable Orbital Structures (Planetary Shield Dome & Detailed Orbital Shipyard Complex)
     this.shieldDome = new T.Mesh(
       this.keepGeo(new T.IcosahedronGeometry(SURFACE_R * 1.16, 3)),
       this.keepMat(
@@ -620,34 +1254,49 @@ export class PlanetSurfaceScene {
     this.shieldDome.visible = false;
     this.worldGroup.add(this.shieldDome);
 
+    // Orbital Shipyard Complex: gantry ring + 4 illuminated dock arms + vertical drydock pylons + suspended frigate hull!
     this.shipyardRing = new T.Group();
-    this.shipyardRing.add(
-      new T.Mesh(
-        this.keepGeo(new T.TorusGeometry(SURFACE_R * 1.52, 0.65, 8, 56).rotateX(Math.PI / 2)),
-        this.keepMat(new T.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.55, roughness: 0.35 })),
-      ),
-    );
-    this.shipyardRing.visible = false;
-    this.worldGroup.add(this.shipyardRing);
-
-    this.warpBeam = new T.Mesh(
-      this.keepGeo(new T.CylinderGeometry(0.6, 1.8, 180, 10, 1, true).translate(0, 90, 0)),
+    const ringR = SURFACE_R * 1.52;
+    const dockParts: T.BufferGeometry[] = [
+      part(torus(ringR, 0.72, 8, 56), '#cbd5e1', [0, 0, 0], [HP, 0, 0]),
+      part(torus(ringR * 0.975, 0.24, 6, 48), pal.atmo, [0, 0.65, 0], [HP, 0, 0]),
+    ];
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const cx = Math.cos(a) * ringR;
+      const cz = Math.sin(a) * ringR;
+      dockParts.push(
+        // Illuminated dock arm + vertical drydock pylons
+        part(box(5.4, 1.4, 3.2), '#334155', [cx, 0, cz], [0, -a, 0]),
+        part(box(0.85, 6.2, 0.85), '#94a3b8', [cx + Math.cos(a) * 2.1, 0, cz + Math.sin(a) * 2.1], [0, -a, 0]),
+        part(box(0.85, 6.2, 0.85), '#94a3b8', [cx - Math.cos(a) * 2.1, 0, cz - Math.sin(a) * 2.1], [0, -a, 0]),
+        part(ball(0.55, 6), pal.gem, [cx + Math.cos(a) * 2.1, 3.3, cz + Math.sin(a) * 2.1]),
+        part(ball(0.55, 6), pal.gem, [cx - Math.cos(a) * 2.1, 3.3, cz - Math.sin(a) * 2.1]),
+      );
+    }
+    this.shipyardRing.add(new T.Mesh(this.keepGeo(joinGeos(...dockParts)), bldgMat));
+    // Suspended frigate hull inside the primary drydock bay!
+    const frigateGeo = this.keepGeo(buildShipGeometry().scale(3.6, 3.6, 3.6));
+    const frigateMesh = new T.Mesh(
+      frigateGeo,
       this.keepMat(
-        new T.MeshBasicMaterial({
-          color: 0x7df0ff,
-          transparent: true,
-          opacity: 0.3,
-          blending: T.AdditiveBlending,
-          depthWrite: false,
-          side: T.DoubleSide,
+        new T.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.28,
+          metalness: 0.45,
+          emissive: pal.atmo,
+          emissiveIntensity: 0.2,
+          flatShading: true,
         }),
       ),
     );
-    this.warpBeam.position.y = SURFACE_R;
-    this.warpBeam.visible = false;
-    this.worldGroup.add(this.warpBeam);
+    frigateMesh.position.set(ringR, 0, 0);
+    frigateMesh.rotation.y = 0;
+    this.shipyardRing.add(frigateMesh);
+    this.shipyardRing.visible = false;
+    this.worldGroup.add(this.shipyardRing);
 
-    // 8. PlasticJungle-Inspired Articulated Space Troopers (Body + Left Leg + Right Leg)
+    // 8. Articulated Space Troopers (Body + Left Leg + Right Leg)
     const troopMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
@@ -668,19 +1317,22 @@ export class PlanetSurfaceScene {
       this.worldGroup.add(im);
     }
 
-    // 9. PlasticJungle-Inspired Biome Alien Wildlife (Ground Beetles/Striders + Sky Flyers)
+    // 9. Per-Planet Non-Insect Vertebrate & Alien Wildlife (deterministic traits per `bp.seed`!)
+    const fauna = getPlanetFaunaProfile(bp);
+    this.faunaProfile = fauna;
+
     const wildMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.38,
-        metalness: 0.14,
-        emissive: pal.gem,
-        emissiveIntensity: 0.16,
+        roughness: 0.45,
+        metalness: bp.biome === 4 ? 0.35 : 0.08,
+        emissive: bp.biome === 3 || bp.biome === 4 ? fauna.glow : pal.gem,
+        emissiveIntensity: bp.biome === 3 ? 0.24 : 0.12,
       }),
     );
-    const wBodyGeo = this.keepGeo(buildWildlifeBodyGeo(bp.biome));
-    const wLegAGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, 1));
-    const wLegBGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, -1));
+    const wBodyGeo = this.keepGeo(buildWildlifeBodyGeo(bp.biome, fauna));
+    const wLegAGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, fauna, 0));
+    const wLegBGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, fauna, 1));
     const wildCount = 18;
     this.wildBodies = new T.InstancedMesh(wBodyGeo, wildMat, wildCount);
     this.wildLegsA = new T.InstancedMesh(wLegAGeo, wildMat, wildCount);
@@ -695,24 +1347,26 @@ export class PlanetSurfaceScene {
       this.critters.push({
         dir,
         axis: axis.lengthSq() > 0.01 ? axis : new T.Vector3(0, 1, 0),
-        speed: 0.03 + rr() * 0.035,
+        speed: (fauna.isBiped ? 0.042 : 0.028) + rr() * 0.028,
         phase: rr() * Math.PI * 2,
-        scale: 0.85 + rr() * 0.55,
+        scale: fauna.bodyScale * (0.88 + rr() * 0.38),
       });
     }
 
-    // Sky Flyers (flapping alien winged creatures)
+    // Per-Planet Sky Fauna (Eagles, Wyverns, Sky-Mantas, Sky-Whales, Solar Phoenixes)
     const flyerMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.35,
-        emissive: pal.atmo,
-        emissiveIntensity: 0.28,
+        roughness: 0.36,
+        transparent: bp.biome === 3,
+        opacity: bp.biome === 3 ? 0.86 : 1.0,
+        emissive: bp.biome === 2 || bp.biome === 3 || bp.biome === 4 ? fauna.flyerWing : pal.atmo,
+        emissiveIntensity: bp.biome === 0 ? 0.14 : 0.32,
       }),
     );
-    const fBodyGeo = this.keepGeo(buildFlyerBodyGeo(bp.biome));
-    const fWingLGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, -1));
-    const fWingRGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, 1));
+    const fBodyGeo = this.keepGeo(buildFlyerBodyGeo(bp.biome, fauna));
+    const fWingLGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, fauna, -1));
+    const fWingRGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, fauna, 1));
     const flyerCount = 14;
     this.flyerBodies = new T.InstancedMesh(fBodyGeo, flyerMat, flyerCount);
     this.flyerWingsL = new T.InstancedMesh(fWingLGeo, flyerMat, flyerCount);
@@ -727,9 +1381,9 @@ export class PlanetSurfaceScene {
       this.flyers.push({
         dir,
         axis: axis.lengthSq() > 0.01 ? axis : new T.Vector3(0, 1, 0),
-        speed: 0.09 + rr() * 0.06,
+        speed: (bp.biome === 3 ? 0.055 : 0.085) + rr() * 0.045,
         phase: rr() * Math.PI * 2,
-        scale: 0.9 + rr() * 0.65,
+        scale: (bp.biome === 3 ? 1.35 : 1.0) * fauna.bodyScale * (0.85 + rr() * 0.45),
       });
     }
 
@@ -790,15 +1444,40 @@ export class PlanetSurfaceScene {
     this.hemiLight.intensity = 0.28 + this.dayFactor * 0.92;
     this.sunLight.intensity = 0.45 + this.dayFactor * 1.95;
 
-    // Update orbital structures to match planet's live on-chain state
+    // Update planetary & orbital structures to match planet's live on-chain state
     const fHex = FACTIONS[ps.faction].hex;
+    if (this.citadelRadar) this.citadelRadar.rotation.y += dt * 0.65;
+
+    if (this.extractorGroup) {
+      this.extractorGroup.visible = ps.extractor >= 1;
+      if (this.extractorGroup.visible) {
+        const tierScale = 0.9 + ps.extractor * 0.14;
+        this.extractorGroup.scale.setScalar(tierScale);
+        if (this.extractorUpgradeMesh) this.extractorUpgradeMesh.visible = ps.extractor >= 2;
+        if (this.extractorMat) {
+          this.extractorMat.emissiveIntensity =
+            0.22 + ps.extractor * 0.16 + Math.sin(this.time * 3.5) * (ps.extractor >= 3 ? 0.18 : 0.06);
+        }
+      }
+    }
+
     this.shieldDome.visible = ps.shield > 0;
+    if (this.shieldBastionGroup) this.shieldBastionGroup.visible = ps.shield > 0;
     if (this.shieldDome.visible) {
       this.shieldDome.rotation.y += dt * 0.12;
       (this.shieldDome.material as T.MeshBasicMaterial).color.setHex(fHex);
+      if (this.shieldBeamMat) this.shieldBeamMat.color.setHex(fHex);
     }
+
     this.shipyardRing.visible = ps.shipyard > 0;
     if (this.shipyardRing.visible) this.shipyardRing.rotation.y -= dt * 0.18;
+
+    if (this.warpGateGroup) {
+      this.warpGateGroup.visible = ps.warpGate > 0;
+      if (this.warpGateGroup.visible && this.warpVortexMat) {
+        this.warpVortexMat.uniforms.uTime.value = this.time;
+      }
+    }
     this.warpBeam.visible = ps.warpGate > 0;
 
     // Drift 3D clouds smoothly above the atmosphere
@@ -870,7 +1549,11 @@ export class PlanetSurfaceScene {
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
     }
 
-    // Animate Biome-Matched Alien Ground Wildlife (PlasticJungle tripod gait)
+    // Animate Per-Planet Non-Insect Ground Wildlife (quadruped diagonal trot / biped stride)
+    const hipY = this.faunaProfile?.hipY ?? 0.82;
+    const isBiped = this.faunaProfile?.isBiped ?? false;
+    const legSwingAmp = isBiped ? 0.48 : 0.28;
+    const gaitSpeed = isBiped ? 7.2 : 6.4;
     for (let i = 0; i < this.critters.length; i++) {
       const cr = this.critters[i];
       cr.dir.applyAxisAngle(cr.axis, dt * cr.speed).normalize();
@@ -881,24 +1564,28 @@ export class PlanetSurfaceScene {
       m4.makeBasis(right, cr.dir, fwd);
       q4.setFromRotationMatrix(m4);
 
-      const scuttle = Math.sin(this.time * 9.0 + cr.phase);
-      m4.compose(basePos, q4, v1.setScalar(cr.scale));
+      const stride = Math.sin(this.time * gaitSpeed + cr.phase);
+      const bob = Math.abs(stride) * 0.08 * cr.scale;
+      m4.compose(basePos.clone().addScaledVector(cr.dir, bob), q4, v1.setScalar(cr.scale));
       this.wildBodies.setMatrixAt(i, m4);
 
-      // Tripod leg set A rocks forward/up while B rocks back/down
-      q4b.copy(q4).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), scuttle * 0.18));
-      m4b.compose(basePos.clone().addScaledVector(cr.dir, Math.max(0, scuttle) * 0.14), q4b, v1.setScalar(cr.scale));
+      // Articulated legs pivot at hip height along local X axis
+      const hipPos = basePos.clone().addScaledVector(cr.dir, hipY * cr.scale + bob * 0.5);
+      q4b.copy(q4).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), stride * legSwingAmp));
+      m4b.compose(hipPos, q4b, v1.setScalar(cr.scale));
       this.wildLegsA.setMatrixAt(i, m4b);
 
-      q4b.copy(q4).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), -scuttle * 0.18));
-      m4b.compose(basePos.clone().addScaledVector(cr.dir, Math.max(0, -scuttle) * 0.14), q4b, v1.setScalar(cr.scale));
+      q4b.copy(q4).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -stride * legSwingAmp));
+      m4b.compose(hipPos, q4b, v1.setScalar(cr.scale));
       this.wildLegsB.setMatrixAt(i, m4b);
     }
     this.wildBodies.instanceMatrix.needsUpdate = true;
     this.wildLegsA.instanceMatrix.needsUpdate = true;
     this.wildLegsB.instanceMatrix.needsUpdate = true;
 
-    // Animate Alien Sky Flyers with flapping wings!
+    // Animate Per-Planet Sky Fauna (eagles, wyverns, sky-mantas, sky-whales, solar phoenixes)
+    const flapSpeed = this.faunaProfile?.flapSpeed ?? 8.0;
+    const flapAmp = this.faunaProfile?.flapAmp ?? 0.55;
     for (let i = 0; i < this.flyers.length; i++) {
       const fl = this.flyers[i];
       fl.dir.applyAxisAngle(fl.axis, dt * fl.speed).normalize();
@@ -909,7 +1596,7 @@ export class PlanetSurfaceScene {
       m4.makeBasis(right, fl.dir, fwd);
       q4.setFromRotationMatrix(m4);
 
-      const flap = Math.sin(this.time * 11.5 + fl.phase) * 0.65;
+      const flap = Math.sin(this.time * flapSpeed + fl.phase) * flapAmp;
       m4.compose(pos, q4, v1.setScalar(fl.scale));
       this.flyerBodies.setMatrixAt(i, m4);
 
@@ -962,11 +1649,17 @@ export class PlanetSurfaceScene {
     this.cam.lookAt(look);
     this.scene.getObjectByName('surface-sky')?.position.copy(this.cam.position);
 
-    // Live Orbital Battle VFX overhead & on the terrain whenever planet is contested or under attack!
+    // Live Orbital Battle VFX overhead & on the terrain whenever planet is contested or under revealed attack!
+    // Unrevealed stealth fleets waiting at arriveLedger must NOT trigger bombardment beams / explosions.
     const underAttack =
-      ps.contestedLedger >= sim.ledger - 2 ||
+      ps.contestedLedger >= sim.ledger - 1 ||
       sim.fleets.some(
-        (f) => f.toPlanet === ps.id && f.owner !== ps.owner && f.mission === 0 && sim.fleetProgress(f) > 0.55,
+        (f) =>
+          f.toPlanet === ps.id &&
+          f.owner !== ps.owner &&
+          f.mission === 0 &&
+          (!f.isStealth || f.revealed) &&
+          sim.fleetProgress(f) > 0.55,
       );
     if (underAttack) {
       this.battleTimer -= dt;
@@ -1059,41 +1752,56 @@ export class PlanetSurfaceScene {
       };
     };
 
-    for (const poi of this.pois) {
-      const p = proj(v2.copy(poi.dir).multiplyScalar(poi.height));
+    const pushLabel = (label: string, kind: 'poi' | 'troop' | 'ship' | 'wild', pt: T.Vector3) => {
+      const p = proj(pt);
       if (p.ok && p.x > 20 && p.x < innerWidth - 20 && p.y > 40 && p.y < innerHeight - 105) {
-        out.push({ label: poi.label, kind: 'poi', x: p.x, y: p.y });
+        out.push({ label, kind, x: p.x, y: p.y });
       }
+    };
+
+    for (const poi of this.pois) {
+      pushLabel(poi.label, 'poi', v2.copy(poi.dir).multiplyScalar(poi.height));
+    }
+
+    // Dynamically tag active upgrade buildings
+    if (ps.extractor >= 1) {
+      pushLabel(`Resource Extractor T${ps.extractor}`, 'poi', v2.copy(this.extractorDir).multiplyScalar(SURFACE_R + 7.5));
+    }
+    if (ps.shield >= 1) {
+      pushLabel(`Aegis Shield Generator T${ps.shield}`, 'poi', v2.copy(this.shieldDir).multiplyScalar(SURFACE_R + 6.5));
+    }
+    if (ps.warpGate >= 1) {
+      pushLabel('Warp Gate Megastructure', 'poi', v2.copy(this.warpDir).multiplyScalar(SURFACE_R + 9.2));
+    }
+    if (ps.shipyard >= 1) {
+      const a = this.shipyardRing.rotation.y;
+      const r = SURFACE_R * 1.52;
+      pushLabel(`Orbital Shipyard T${ps.shipyard}`, 'poi', v2.set(Math.cos(-a) * r, 4.5, Math.sin(-a) * r));
     }
 
     if (ps.ships > 0) {
       const a = this.time * 0.16;
-      const tp = proj(v2.set(Math.cos(a) * 0.56, 0.78, Math.sin(a) * 0.56).normalize().multiplyScalar(SURFACE_R + 3.8));
-      if (tp.ok && tp.x > 20 && tp.x < innerWidth - 20 && tp.y > 40 && tp.y < innerHeight - 105) {
-        out.push({ label: `Trooper Patrol (${ps.ships})`, kind: 'troop', x: tp.x, y: tp.y });
-      }
+      pushLabel(
+        `Trooper Patrol (${ps.ships})`,
+        'troop',
+        v2.set(Math.cos(a) * 0.56, 0.78, Math.sin(a) * 0.56).normalize().multiplyScalar(SURFACE_R + 3.8),
+      );
       const sa = -this.time * 0.42;
-      const sp = proj(v2.set(Math.cos(sa) * SURFACE_R * 1.26, SURFACE_R * 0.38, Math.sin(sa) * SURFACE_R * 1.26));
-      if (sp.ok && sp.x > 20 && sp.x < innerWidth - 20 && sp.y > 40 && sp.y < innerHeight - 105) {
-        out.push({ label: 'Orbital Defense Wing', kind: 'ship', x: sp.x, y: sp.y });
-      }
+      pushLabel(
+        'Orbital Defense Wing',
+        'ship',
+        v2.set(Math.cos(sa) * SURFACE_R * 1.26, SURFACE_R * 0.38, Math.sin(sa) * SURFACE_R * 1.26),
+      );
     }
 
-    // Tag nearest visible alien wildlife & sky flyer
-    const wildNames = ['Emerald Beetle', 'Magma Scorpion', 'Frost Strider', 'Void Stalker', 'Relic Scarab'];
-    if (this.critters.length > 0) {
+    // Tag nearest visible per-planet ground & sky wildlife with their unique species names
+    if (this.critters.length > 0 && this.faunaProfile) {
       const c0 = this.critters[0];
-      const wp = proj(v2.copy(c0.dir).multiplyScalar(SURFACE_R + 3.2));
-      if (wp.ok && wp.x > 20 && wp.x < innerWidth - 20 && wp.y > 40 && wp.y < innerHeight - 105) {
-        out.push({ label: `Wildlife: ${wildNames[ps.def.biome % wildNames.length]}`, kind: 'wild', x: wp.x, y: wp.y });
-      }
+      pushLabel(`Fauna: ${this.faunaProfile.groundName}`, 'wild', v2.copy(c0.dir).multiplyScalar(SURFACE_R + 3.5));
     }
-    if (this.flyers.length > 0) {
+    if (this.flyers.length > 0 && this.faunaProfile) {
       const f0 = this.flyers[0];
-      const fp = proj(v2.copy(f0.dir).multiplyScalar(SURFACE_R * 1.15));
-      if (fp.ok && fp.x > 20 && fp.x < innerWidth - 20 && fp.y > 40 && fp.y < innerHeight - 105) {
-        out.push({ label: 'Native Sky Flyers', kind: 'wild', x: fp.x, y: fp.y });
-      }
+      pushLabel(`Sky Fauna: ${this.faunaProfile.flyerName}`, 'wild', v2.copy(f0.dir).multiplyScalar(SURFACE_R * 1.16));
     }
     return out;
   }

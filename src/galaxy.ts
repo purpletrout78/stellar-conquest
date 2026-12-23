@@ -305,17 +305,44 @@ export function buildGalaxy(galaxySeed = 2026): PlanetBlueprint[] {
   return buildGalaxyLayout(galaxySeed).planets;
 }
 
-/** Live orbital world position of a planet around its parent Sun at elapsed time `tSec`. */
+const _sysPos = { x: 0, y: 0, z: 0 };
+
+/**
+ * Live galactic orbital position of a Star System (Sun) around the Supermassive Core Black Hole (0, 0, 0)
+ * using realistic Keplerian differential angular velocity (ω ∝ 1 / r^1.15).
+ */
+export function getSystemOrbitPos(
+  sys: StarSystemBlueprint,
+  tSec: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const r = Math.hypot(sys.x, sys.z);
+  if (r < 1e-3) {
+    out.x = sys.x;
+    out.y = sys.y;
+    out.z = sys.z;
+    return;
+  }
+  const ang0 = Math.atan2(sys.z, sys.x);
+  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const ang = ang0 + tSec * omega;
+  out.x = Math.cos(ang) * r;
+  out.y = sys.y;
+  out.z = Math.sin(ang) * r;
+}
+
+/** Live orbital world position of a planet around its moving parent Sun at elapsed time `tSec`. */
 export function getPlanetOrbitPos(
   bp: PlanetBlueprint,
   sys: StarSystemBlueprint,
   tSec: number,
   out: { x: number; y: number; z: number },
 ): void {
+  getSystemOrbitPos(sys, tSec, _sysPos);
   const ang = bp.orbitAngle0 + tSec * bp.orbitSpeed;
-  out.x = sys.x + Math.cos(ang) * bp.orbitRadius;
-  out.z = sys.z + Math.sin(ang) * bp.orbitRadius;
-  out.y = sys.y + Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination);
+  out.x = _sysPos.x + Math.cos(ang) * bp.orbitRadius;
+  out.z = _sysPos.z + Math.sin(ang) * bp.orbitRadius;
+  out.y = _sysPos.y + Math.sin(ang) * bp.orbitRadius * Math.sin(bp.orbitInclination);
 }
 
 /** Check if a straight/curved fleet path crosses any Black Hole's gravitational danger zone. */
