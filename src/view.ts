@@ -97,7 +97,10 @@ export class GalaxyView {
   private raycaster = new T.Raycaster();
   private ndc = new T.Vector2();
   private galaxyStars!: T.Points;
+  private galaxyStarsMat!: T.ShaderMaterial;
   private nebulaGroup = new T.Group();
+  private nebulaInnerGroup = new T.Group();
+  private nebulaOuterGroup = new T.Group();
   private surfaceSky!: T.Mesh;
   private ships!: T.InstancedMesh;
   private particles!: T.InstancedMesh;
@@ -265,21 +268,56 @@ export class GalaxyView {
     const starGeo = new T.BufferGeometry();
     starGeo.setAttribute('position', new T.BufferAttribute(positions, 3));
     starGeo.setAttribute('color', new T.BufferAttribute(colors, 3));
-    this.galaxyStars = new T.Points(
-      starGeo,
-      new T.PointsMaterial({
-        size: 3.1,
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.9,
-        blending: T.AdditiveBlending,
-        depthWrite: false,
-        map: this.glowTex,
-      }),
-    );
+    this.galaxyStarsMat = new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uScale: { value: Math.max(1, innerHeight) * this.renderer.getPixelRatio() * 0.5 },
+        uMap: { value: this.glowTex },
+      },
+      vertexShader: `
+        attribute vec3 color;
+        uniform float uTime;
+        uniform float uScale;
+        varying vec3 vColor;
+        void main() {
+          vColor = color;
+          float r = length(position.xz);
+          float normR = clamp((r - 30.0) / 560.0, 0.0, 1.0);
+          // Differential galactic swirl in the same direction as getSystemOrbitPos (ang = ang0 + omega * t):
+          // faster near the core bulge (~0.020 rad/s), tapering smoothly along the arms (~0.0115 rad/s outer rim)
+          float omega = mix(0.020, 0.0115, pow(normR, 0.65));
+          float d = omega * uTime;
+          float c = cos(d);
+          float s = sin(d);
+          vec3 p = vec3(
+            position.x * c - position.z * s,
+            position.y,
+            position.x * s + position.z * c
+          );
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = clamp(3.1 * (uScale / max(1.0, -mvPosition.z)), 1.0, 28.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          if (tex.a < 0.01) discard;
+          gl_FragColor = vec4(vColor * tex.rgb, tex.a * 0.9);
+        }
+      `,
+    });
+    this.galaxyStars = new T.Points(starGeo, this.galaxyStarsMat);
+    this.galaxyStars.frustumCulled = false;
     this.scene.add(this.galaxyStars);
 
-    // 2. Sweeping Volumetric Nebula Clouds along spiral arms
+    // 2. Sweeping Volumetric Nebula Clouds along spiral arms (inner & outer bands for subtle differential swirl)
+    this.nebulaGroup.add(this.nebulaInnerGroup, this.nebulaOuterGroup);
     this.scene.add(this.nebulaGroup);
     const nebPalette = [0x38bdf8, 0x8b5cf6, 0xec4899, 0xfbbf24];
     for (let arm = 0; arm < 4; arm++) {
@@ -299,7 +337,8 @@ export class GalaxyView {
         );
         sp.position.set(Math.cos(angle) * dist, (r() - 0.5) * 14, Math.sin(angle) * dist);
         sp.scale.setScalar(95 + r() * 85);
-        this.nebulaGroup.add(sp);
+        if (t < 0.48) this.nebulaInnerGroup.add(sp);
+        else this.nebulaOuterGroup.add(sp);
       }
     }
 
@@ -708,6 +747,9 @@ export class GalaxyView {
     this.renderer.setSize(w, h, false);
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
+    if (this.galaxyStarsMat) {
+      this.galaxyStarsMat.uniforms.uScale.value = h * this.renderer.getPixelRatio() * 0.5;
+    }
     this.surfaceScene.resize(w / h);
   }
 
@@ -944,9 +986,10 @@ export class GalaxyView {
       sky.position.copy(this.cam.position);
     }
 
-    // Subtle galactic background spin + orbiting minor Black Holes & swirling accretion disks
-    this.galaxyStars.rotation.y += dt * 0.002;
-    this.nebulaGroup.rotation.y += dt * 0.0015;
+    // Galactic spiral arm & nebula differential rotation (matching getSystemOrbitPos direction: rotation.y = -omega * t)
+    this.galaxyStarsMat.uniforms.uTime.value = this.time;
+    this.nebulaInnerGroup.rotation.y = -this.time * 0.0175;
+    this.nebulaOuterGroup.rotation.y = -this.time * 0.012;
     for (let i = 0; i < this.blackHoleVis.length; i++) {
       const bhv = this.blackHoleVis[i];
       const bh = sim.blackHoles[i];
