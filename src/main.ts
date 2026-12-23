@@ -849,8 +849,8 @@ function updateHudFrame(): void {
       sim.fleets.some((f) => f.toPlanet === sp.id && f.owner !== sp.owner && f.mission === 0);
     $('#surf-name').textContent = sp.def.name;
     $('#surf-meta').textContent = fighting
-      ? '⚔ BATTLE IN PROGRESS · Drag to look 360° · W A S D to walk'
-      : 'Drag to look 360° · W A S D to walk around globe';
+      ? '⚔ BATTLE OVERHEAD · Aerial Flight · Drag 360° · W A S D move · Scroll altitude'
+      : 'Aerial Recon · Drag 360° · W A S D fly around planet · Scroll altitude';
   } else {
     sBar.hidden = true;
   }
@@ -928,29 +928,43 @@ function updateHudFrame(): void {
     sub.style.display = selected.has(p.id) || hovered === p.id || p.def.orbitRing === 0 ? 'block' : 'none';
   }
 
-  // Fleet ETA tags
+  // Fleet ETA tags (or live Aerial Colony/Troop Scanner tags when flying over a planet!)
   const fWrap = $('#fleet-labels');
-  while (fWrap.children.length < sim.fleets.length) fWrap.append(el('div', 'f-tag'));
-  while (fWrap.children.length > sim.fleets.length) fWrap.lastElementChild!.remove();
-  for (let i = 0; i < sim.fleets.length; i++) {
-    const f = sim.fleets[i];
-    const node = fWrap.children[i] as HTMLElement;
-    if (view.surfacePlanetId >= 0) { node.style.display = 'none'; continue; }
-    const proj = view.fleetScreenPos(sim, f);
-    if (!proj.visible) { node.style.display = 'none'; continue; }
-    const rem = Math.max(1, Math.ceil(f.arriveLedger - sim.smoothLedger));
-    node.style.display = 'block';
-    node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
-    const isStealth = Boolean(f.isStealth && !f.revealed);
-    const isMine = f.owner === myAddr();
-    node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
-    node.textContent = isStealth
-      ? isMine
-        ? `◈ [${f.ships}] · ${rem}L`
-        : `◈ ??? · ${rem}L`
-      : f.mission === 1
-        ? `◎ ${f.ships} · ${rem}L`
-        : `⚔ ${f.ships} · ${rem}L`;
+  if (view.surfacePlanetId >= 0) {
+    const pois = view.getSurfaceObjectLabels(sim);
+    while (fWrap.children.length < pois.length) fWrap.append(el('div', 'f-tag'));
+    while (fWrap.children.length > pois.length) fWrap.lastElementChild!.remove();
+    for (let i = 0; i < pois.length; i++) {
+      const item = pois[i];
+      const node = fWrap.children[i] as HTMLElement;
+      node.style.display = 'block';
+      node.className = `f-tag ${item.kind}`;
+      node.style.transform = `translate(${item.x | 0}px, ${item.y | 0}px) translate(-50%, -100%)`;
+      node.textContent = item.label;
+    }
+  } else {
+    while (fWrap.children.length < sim.fleets.length) fWrap.append(el('div', 'f-tag'));
+    while (fWrap.children.length > sim.fleets.length) fWrap.lastElementChild!.remove();
+    for (let i = 0; i < sim.fleets.length; i++) {
+      const f = sim.fleets[i];
+      const node = fWrap.children[i] as HTMLElement;
+      const proj = view.fleetScreenPos(sim, f);
+      if (!proj.visible) { node.style.display = 'none'; continue; }
+      const rem = Math.max(1, Math.ceil(f.arriveLedger - sim.smoothLedger));
+      node.style.display = 'block';
+      node.className = 'f-tag';
+      node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
+      const isStealth = Boolean(f.isStealth && !f.revealed);
+      const isMine = f.owner === myAddr();
+      node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
+      node.textContent = isStealth
+        ? isMine
+          ? `◈ [${f.ships}] · ${rem}L`
+          : `◈ ??? · ${rem}L`
+        : f.mission === 1
+          ? `◎ ${f.ships} · ${rem}L`
+          : `⚔ ${f.ships} · ${rem}L`;
+    }
   }
 
   // Live Trajectory Preview Arc

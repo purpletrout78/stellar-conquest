@@ -245,6 +245,9 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   color: #fff;
   white-space: nowrap;
 }
+.f-tag.poi { border-color: var(--gold); color: var(--gold); }
+.f-tag.troop { border-color: var(--mint); color: #bbf7d0; }
+.f-tag.ship { border-color: var(--cyan); color: #bae6fd; }
 
 #route-tip {
   position: fixed;

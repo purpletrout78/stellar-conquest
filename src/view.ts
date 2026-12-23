@@ -65,10 +65,13 @@ export class GalaxyView {
 
   surfacePlanetId = -1;
   surfaceYaw = 0;
-  // First-person spherical planet explorer state
-  walkNormal = new T.Vector3(0, 0.92, 0.39).normalize();
-  walkYaw = 0;
-  walkPitch = 0.08;
+  // Smooth aerial hover-scout orbital camera state (never clips terrain/props!)
+  walkNormal = new T.Vector3(0.24, 0.9, 0.36).normalize();
+  walkYaw = 0.2;
+  walkPitch = -0.34; // gentle downward aerial overview angle
+  aerialAlt = 1.62;  // radius multiplier well above terrain peaks & props
+  private walkVelF = 0;
+  private walkVelR = 0;
   private surfaceBattleTimer = 0;
 
   shake = 0;
@@ -486,10 +489,12 @@ export class GalaxyView {
     const p = sim.planets[planetId];
     if (!p) return;
     this.surfacePlanetId = planetId;
-    // Land near the upper hemisphere colony dome with a dramatic horizon view
-    this.walkNormal.set(0.18, 0.96, 0.22).normalize();
-    this.walkYaw = 0.4;
-    this.walkPitch = 0.06;
+    this.walkNormal.set(0.24, 0.88, 0.4).normalize();
+    this.walkYaw = 0.35;
+    this.walkPitch = -0.32;
+    this.aerialAlt = 1.62;
+    this.walkVelF = 0;
+    this.walkVelR = 0;
     const pal = BIOMES[p.def.biome].palette;
     const mat = this.surfaceSky.material as T.ShaderMaterial;
     mat.uniforms.uTop.value.setHex(pal.skyTop);
@@ -498,20 +503,19 @@ export class GalaxyView {
     this.planetVisuals[planetId].surfaceProps.visible = true;
   }
 
-  /** Rotate free-look camera in any 360° direction while standing on a planet surface. */
   lookSurface(dx: number, dy: number): void {
-    this.walkYaw -= dx * 0.006;
-    this.walkPitch = T.MathUtils.clamp(this.walkPitch - dy * 0.0055, -1.15, 1.32);
+    this.walkYaw -= dx * 0.0055;
+    this.walkPitch = T.MathUtils.clamp(this.walkPitch - dy * 0.005, -1.25, 1.15);
   }
 
-  /** Walk smoothly around the curved 3D planet globe using tangent great-circle movement. */
+  /** Smooth damped aerial hover-flight around the planet well above all obstacles. */
   walkOnSurface(fwd: number, right: number, dt: number): void {
-    if (this.surfacePlanetId < 0 || (fwd === 0 && right === 0)) return;
-    const len = Math.hypot(fwd, right) || 1;
-    const nf = fwd / len;
-    const nr = right / len;
+    if (this.surfacePlanetId < 0) return;
+    const damp = 1 - Math.exp(-dt * 7.5);
+    this.walkVelF += (fwd - this.walkVelF) * damp;
+    this.walkVelR += (right - this.walkVelR) * damp;
+    if (Math.abs(this.walkVelF) < 0.005 && Math.abs(this.walkVelR) < 0.005) return;
 
-    // Build local orthonormal tangent basis at `walkNormal`
     const ref = Math.abs(this.walkNormal.y) > 0.92 ? new T.Vector3(1, 0, 0) : new T.Vector3(0, 1, 0);
     const east = new T.Vector3().crossVectors(ref, this.walkNormal).normalize();
     const north = new T.Vector3().crossVectors(this.walkNormal, east).normalize();
@@ -522,11 +526,48 @@ export class GalaxyView {
       .normalize();
     const strafe = new T.Vector3().crossVectors(heading, this.walkNormal).normalize();
 
-    const moveSpeed = 0.72 * dt; // radians per second around the globe
+    const speed = 0.65 * dt;
     this.walkNormal
-      .addScaledVector(heading, nf * moveSpeed)
-      .addScaledVector(strafe, nr * moveSpeed)
+      .addScaledVector(heading, this.walkVelF * speed)
+      .addScaledVector(strafe, this.walkVelR * speed)
       .normalize();
+  }
+
+  /** Returns live screen positions for colony structures, troops, and orbital shuttles during Aerial View. */
+  getSurfaceObjectLabels(sim: Sim): { label: string; kind: 'poi' | 'troop' | 'ship'; x: number; y: number }[] {
+    if (this.surfacePlanetId < 0) return [];
+    const p = sim.planets[this.surfacePlanetId];
+    const vis = this.planetVisuals[this.surfacePlanetId];
+    const live = this.planetLivePos[this.surfacePlanetId];
+    const out: { label: string; kind: 'poi' | 'troop' | 'ship'; x: number; y: number }[] = [];
+    const worldPt = new T.Vector3();
+    const rotQ = vis.body.quaternion;
+
+    for (const poi of vis.surfacePois) {
+      worldPt.copy(poi.localDir).applyQuaternion(rotQ).multiplyScalar(p.def.radius * poi.altMult).add(live);
+      const proj = this.project(worldPt.x, worldPt.y, worldPt.z);
+      if (proj.visible && proj.x > 20 && proj.x < innerWidth - 20 && proj.y > 40 && proj.y < innerHeight - 100) {
+        out.push({ label: poi.label, kind: 'poi', x: proj.x, y: proj.y });
+      }
+    }
+
+    // Tag one live patrolling troop squad & one orbiting defense wing
+    if (p.ships > 0) {
+      const a = this.time * 0.45;
+      worldPt.set(Math.cos(a) * 0.65, 0.72, Math.sin(a) * 0.65).normalize().applyQuaternion(rotQ).multiplyScalar(p.def.radius * 1.15).add(live);
+      const tp = this.project(worldPt.x, worldPt.y, worldPt.z);
+      if (tp.visible && tp.x > 20 && tp.x < innerWidth - 20 && tp.y > 40 && tp.y < innerHeight - 100) {
+        out.push({ label: `Patrol Squad (${p.ships} total)`, kind: 'troop', x: tp.x, y: tp.y });
+      }
+
+      const sa = -this.time * 0.8;
+      worldPt.set(Math.cos(sa) * 0.9, 0.52, Math.sin(sa) * 0.9).normalize().multiplyScalar(p.def.radius * 1.68).add(live);
+      const sp = this.project(worldPt.x, worldPt.y, worldPt.z);
+      if (sp.visible && sp.x > 20 && sp.x < innerWidth - 20 && sp.y > 40 && sp.y < innerHeight - 100) {
+        out.push({ label: 'Defense Wing', kind: 'ship', x: sp.x, y: sp.y });
+      }
+    }
+    return out;
   }
 
   exitSurfaceView(): void {
@@ -571,7 +612,8 @@ export class GalaxyView {
 
   zoomCamera(delta: number, sim: Sim, selectedId: number): void {
     if (this.surfacePlanetId >= 0) {
-      if (delta > 0) this.exitSurfaceView();
+      if (delta > 0 && this.aerialAlt >= 2.25) this.exitSurfaceView();
+      else this.aerialAlt = T.MathUtils.clamp(this.aerialAlt + Math.sign(delta) * 0.14, 1.38, 2.35);
       return;
     }
     this.goalDist = T.MathUtils.clamp(this.goalDist * (1 + Math.sign(delta) * 0.15), 14, 1080);
@@ -912,7 +954,7 @@ export class GalaxyView {
         .addScaledVector(this.walkNormal, Math.sin(this.walkPitch))
         .normalize();
 
-      const eyeHeight = r * 1.24;
+      const eyeHeight = r * this.aerialAlt;
       const eye = v1.copy(live).addScaledVector(this.walkNormal, eyeHeight);
       const look = v2.copy(eye).addScaledVector(lookDir, 25);
 
@@ -921,7 +963,43 @@ export class GalaxyView {
       this.cam.lookAt(look);
       this.surfaceSky.position.copy(this.cam.position);
       const sm = this.surfaceSky.material as T.ShaderMaterial;
-      sm.uniforms.uAlpha.value = Math.min(0.62, sm.uniforms.uAlpha.value + dt * 1.2);
+      sm.uniforms.uAlpha.value = Math.min(0.55, sm.uniforms.uAlpha.value + dt * 1.1);
+
+      // Animate living patrolling troops & orbiting defense shuttles on this planet!
+      const vis = this.planetVisuals[this.surfacePlanetId];
+      const fCol = FACTIONS[p.faction].hex;
+      const troopCount = Math.min(24, Math.max(p.ships > 0 ? 4 : 0, Math.round(p.ships / 2.2)));
+      vis.patrolTroops.count = troopCount;
+      for (let t = 0; t < troopCount; t++) {
+        const ring = t % 2 === 0 ? 0.62 : 0.42;
+        const ang = (t / Math.max(1, troopCount)) * Math.PI * 2 + this.time * (t % 2 === 0 ? 0.45 : -0.35);
+        const dir = v3.set(Math.cos(ang) * ring, 1 - ring * 0.42, Math.sin(ang) * ring).normalize();
+        const pt = dir.clone().multiplyScalar(r * 1.09);
+        q4.setFromUnitVectors(upY, dir);
+        m4.compose(pt, q4, new T.Vector3(1, 1, 1));
+        vis.patrolTroops.setMatrixAt(t, m4);
+        vis.patrolTroops.setColorAt(t, col.setHex(fCol));
+      }
+      vis.patrolTroops.instanceMatrix.needsUpdate = true;
+      if (vis.patrolTroops.instanceColor) vis.patrolTroops.instanceColor.needsUpdate = true;
+
+      const shuttleCount = Math.min(10, Math.max(p.ships > 0 ? 2 : 0, Math.ceil(p.ships / 7)));
+      vis.orbitShuttles.count = shuttleCount;
+      for (let s = 0; s < shuttleCount; s++) {
+        const ang = (s / Math.max(1, shuttleCount)) * Math.PI * 2 - this.time * 0.8;
+        const tilt = (s % 3 - 1) * 0.25;
+        const rad = r * (1.42 + (s % 2) * 0.16);
+        const px = Math.cos(ang) * rad;
+        const py = r * 0.48 + Math.sin(ang) * rad * tilt;
+        const pz = Math.sin(ang) * rad;
+        const dir = new T.Vector3(-Math.sin(ang), Math.cos(ang) * tilt, Math.cos(ang)).normalize();
+        q4.setFromUnitVectors(fwdZ, dir);
+        m4.compose(new T.Vector3(px, py, pz), q4, new T.Vector3(1, 1, 1));
+        vis.orbitShuttles.setMatrixAt(s, m4);
+        vis.orbitShuttles.setColorAt(s, col.setHex(fCol));
+      }
+      vis.orbitShuttles.instanceMatrix.needsUpdate = true;
+      if (vis.orbitShuttles.instanceColor) vis.orbitShuttles.instanceColor.needsUpdate = true;
 
       // Live orbital battle VFX visible right from the planet's surface!
       const underAttack =

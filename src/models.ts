@@ -3,6 +3,12 @@ import { BIOMES, FACTIONS } from './defs';
 import { samplePlanetTerrain, type PlanetBlueprint } from './galaxy';
 import { rng } from './rng';
 
+export interface SurfacePoi {
+  label: string;
+  localDir: T.Vector3; // unit vector on planet sphere
+  altMult: number;     // radius multiplier
+}
+
 export interface PlanetVisual {
   root: T.Group;
   body: T.Mesh;
@@ -15,6 +21,9 @@ export interface PlanetVisual {
   shieldDome: T.Mesh;
   warpBeacon: T.Group;
   surfaceProps: T.Group;
+  patrolTroops: T.InstancedMesh;
+  orbitShuttles: T.InstancedMesh;
+  surfacePois: SurfacePoi[];
   pulsePhase: number;
 }
 
@@ -68,31 +77,38 @@ export function buildShipGeometry(): T.BufferGeometry {
   ]);
 }
 
-/** Build detailed planetary surface props (trees, crystal spires, rock formations, colony domes) for Surface View. */
-function buildSurfaceProps(bp: PlanetBlueprint): T.Group {
+/** Build a living planetary surface: biome landmarks, illuminated colony citadel, patrolling troops, and orbital shuttles. */
+function buildSurfaceProps(bp: PlanetBlueprint): {
+  group: T.Group;
+  patrolTroops: T.InstancedMesh;
+  orbitShuttles: T.InstancedMesh;
+  pois: SurfacePoi[];
+} {
   const group = new T.Group();
   const r = bp.radius;
   const rr = rng(bp.seed + 999);
   const pal = BIOMES[bp.biome].palette;
+  const pois: SurfacePoi[] = [];
 
+  // 1. Biome flora / geological spires kept low & clean so aerial camera never clips
   const propGeo =
     bp.biome === 0
-      ? new T.ConeGeometry(0.28, 0.95, 5).translate(0, 0.45, 0)
+      ? new T.ConeGeometry(0.14, 0.42, 5).translate(0, 0.2, 0)
       : bp.biome === 2
-        ? new T.OctahedronGeometry(0.26, 0).scale(0.8, 2.4, 0.8).translate(0, 0.45, 0)
+        ? new T.OctahedronGeometry(0.13, 0).scale(0.8, 1.9, 0.8).translate(0, 0.22, 0)
         : bp.biome === 4
-          ? new T.BoxGeometry(0.24, 1.15, 0.24).translate(0, 0.55, 0)
-          : new T.DodecahedronGeometry(0.34, 0).scale(1.0, 1.5, 1.0).translate(0, 0.3, 0);
+          ? new T.BoxGeometry(0.12, 0.48, 0.12).translate(0, 0.24, 0)
+          : new T.DodecahedronGeometry(0.16, 0).scale(1.0, 1.25, 1.0).translate(0, 0.16, 0);
 
   const propMat = new T.MeshStandardMaterial({
     color: bp.biome === 0 ? 0x2f8f4e : bp.biome === 2 ? pal.gem : bp.biome === 4 ? 0xffd166 : pal.high,
     emissive: bp.biome === 2 || bp.biome === 4 ? pal.gem : 0x000000,
-    emissiveIntensity: bp.biome === 2 || bp.biome === 4 ? 0.55 : 0,
+    emissiveIntensity: bp.biome === 2 || bp.biome === 4 ? 0.5 : 0,
     roughness: bp.biome === 2 ? 0.25 : 0.72,
     flatShading: true,
   });
 
-  const count = 90;
+  const count = 110;
   const inst = new T.InstancedMesh(propGeo, propMat, count);
   const m = new T.Matrix4();
   const q = new T.Quaternion();
@@ -102,19 +118,18 @@ function buildSurfaceProps(bp: PlanetBlueprint): T.Group {
 
   let n = 0;
   for (let i = 0; i < count * 3 && n < count; i++) {
-    // Cluster slightly toward the upper hemisphere where the surface camera lands
     const theta = rr() * Math.PI * 2;
-    const phi = Math.acos(0.15 + rr() * 0.85);
+    const phi = Math.acos(rr() * 2 - 1);
     const nx = Math.sin(phi) * Math.cos(theta);
     const ny = Math.cos(phi);
     const nz = Math.sin(phi) * Math.sin(theta);
     const h = samplePlanetTerrain(nx, ny, nz, bp.seed, bp.biome);
-    if (h < -0.02) continue;
+    if (h < -0.01) continue;
     const rad = r * (1 + h);
     pos.set(nx * rad, ny * rad, nz * rad);
     q.setFromUnitVectors(up, new T.Vector3(nx, ny, nz));
-    const s = (0.55 + rr() * 0.9) * (r / 6.5);
-    scl.set(s, s * (0.85 + rr() * 0.5), s);
+    const s = (0.65 + rr() * 0.7) * (r / 2.4);
+    scl.set(s, s * (0.85 + rr() * 0.45), s);
     m.compose(pos, q, scl);
     inst.setMatrixAt(n++, m);
   }
@@ -122,23 +137,88 @@ function buildSurfaceProps(bp: PlanetBlueprint): T.Group {
   inst.instanceMatrix.needsUpdate = true;
   group.add(inst);
 
-  // Colony landing dome near the North Pole (where surface camera looks across the vista)
+  // 2. Illuminated Command Citadel Dome at the North Pole
   const poleH = samplePlanetTerrain(0, 1, 0, bp.seed, bp.biome);
+  const citadel = new T.Group();
   const dome = new T.Mesh(
-    new T.SphereGeometry(r * 0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+    new T.SphereGeometry(r * 0.14, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
     new T.MeshStandardMaterial({
-      color: 0xeaf6ff,
+      color: 0xeef6ff,
       emissive: pal.atmo,
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.42,
       roughness: 0.25,
       metalness: 0.4,
     }),
   );
-  dome.position.set(0, r * (1 + Math.max(0, poleH)) - 0.05, 0);
-  group.add(dome);
+  const basePad = new T.Mesh(
+    new T.CylinderGeometry(r * 0.22, r * 0.25, r * 0.04, 16),
+    new T.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 }),
+  );
+  basePad.position.y = -r * 0.01;
+  const beacon = new T.Mesh(
+    new T.CylinderGeometry(r * 0.018, r * 0.024, r * 0.36, 6),
+    new T.MeshBasicMaterial({ color: pal.gem }),
+  );
+  beacon.position.y = r * 0.2;
+  citadel.add(basePad, dome, beacon);
+  citadel.position.set(0, r * (1 + Math.max(0, poleH)) - 0.02, 0);
+  group.add(citadel);
+  pois.push({ label: 'Command Citadel', localDir: new T.Vector3(0, 1, 0), altMult: 1.24 });
+
+  // 3. Secondary Colony Outposts & Resource Extractors placed around the equator
+  const outMat = new T.MeshStandardMaterial({
+    color: 0xdbeafe,
+    emissive: pal.atmo,
+    emissiveIntensity: 0.35,
+    metalness: 0.45,
+    roughness: 0.35,
+  });
+  const outpostDirs = [
+    new T.Vector3(0.75, 0.55, 0.36).normalize(),
+    new T.Vector3(-0.72, 0.52, 0.46).normalize(),
+    new T.Vector3(0.18, 0.48, -0.86).normalize(),
+  ];
+  const outpostNames = ['Mining Relay', 'Defense Pylon', 'Landing Bay'];
+  outpostDirs.forEach((dir, idx) => {
+    const h = samplePlanetTerrain(dir.x, dir.y, dir.z, bp.seed, bp.biome);
+    const unit = new T.Mesh(new T.BoxGeometry(r * 0.14, r * 0.08, r * 0.14), outMat);
+    unit.position.copy(dir).multiplyScalar(r * (1 + Math.max(0, h) + 0.02));
+    unit.quaternion.setFromUnitVectors(up, dir);
+    group.add(unit);
+    pois.push({ label: outpostNames[idx], localDir: dir, altMult: 1.18 });
+  });
+
+  // 4. Live Animated Hover-Troop Patrol Squads (colored by faction in View.update!)
+  const troopGeo = new T.BoxGeometry(r * 0.055, r * 0.03, r * 0.085);
+  const troopMat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.6,
+    metalness: 0.3,
+    roughness: 0.4,
+  });
+  const patrolTroops = new T.InstancedMesh(troopGeo, troopMat, 24);
+  patrolTroops.frustumCulled = false;
+  patrolTroops.count = 12;
+  patrolTroops.setColorAt(0, new T.Color(0x38bdf8));
+  group.add(patrolTroops);
+
+  // 5. Live Animated Orbiting Defense Shuttles / Fighters flying overhead
+  const shuttleGeo = buildShipGeometry().scale(r * 0.032, r * 0.032, r * 0.032);
+  const shuttleMat = new T.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.25,
+    metalness: 0.4,
+    flatShading: true,
+  });
+  const orbitShuttles = new T.InstancedMesh(shuttleGeo, shuttleMat, 12);
+  orbitShuttles.frustumCulled = false;
+  orbitShuttles.count = 6;
+  orbitShuttles.setColorAt(0, new T.Color(0x38bdf8));
+  group.add(orbitShuttles);
 
   group.visible = false;
-  return group;
+  return { group, patrolTroops, orbitShuttles, pois };
 }
 
 export function buildPlanetVisual(bp: PlanetBlueprint): PlanetVisual {
@@ -207,9 +287,9 @@ export function buildPlanetVisual(bp: PlanetBlueprint): PlanetVisual {
   );
   body.add(ocean);
 
-  // 3. Surface props (visible when zoomed in to planetary surface)
-  const surfaceProps = buildSurfaceProps(bp);
-  body.add(surfaceProps);
+  // 3. Living surface colony, patrolling troops & orbital defense shuttles (visible in Aerial Recon)
+  const colony = buildSurfaceProps(bp);
+  body.add(colony.group);
 
   // 4. Fresnel Atmosphere glow
   const atmo = new T.Mesh(
@@ -379,7 +459,10 @@ export function buildPlanetVisual(bp: PlanetBlueprint): PlanetVisual {
     shipyardRing,
     shieldDome,
     warpBeacon,
-    surfaceProps,
+    surfaceProps: colony.group,
+    patrolTroops: colony.patrolTroops,
+    orbitShuttles: colony.orbitShuttles,
+    surfacePois: colony.pois,
     pulsePhase: (bp.seed % 1000) / 100,
   };
 }
