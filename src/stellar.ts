@@ -79,6 +79,7 @@ const DEFAULT_PASSPHRASE =
   Networks.TESTNET;
 
 const STORAGE_SECRET = 'sc.testnet.session.secret';
+const STORAGE_AGENT_SECRET = 'sc.testnet.agent.secret';
 const STORAGE_CONTRACT = 'sc.testnet.contract.id';
 
 export function shortAddr(addr: string): string {
@@ -112,6 +113,7 @@ export class StellarBridge {
   private horizon: Horizon.Server;
 
   private sessionKeypair: Keypair | null = null;
+  private agentKeypair: Keypair | null = null;
   private ownerAddress = '';
   private walletKind: WalletKind = 'none';
   private xlmBalance = '0';
@@ -167,6 +169,15 @@ export class StellarBridge {
         this.sessionKeypair = null;
       }
     }
+
+    const savedAgentSecret = this.readStorage(STORAGE_AGENT_SECRET);
+    if (savedAgentSecret) {
+      try {
+        this.agentKeypair = Keypair.fromSecret(savedAgentSecret);
+      } catch {
+        this.agentKeypair = null;
+      }
+    }
   }
 
   private readStorage(key: string): string {
@@ -208,6 +219,45 @@ export class StellarBridge {
 
   get activePlayerAddress(): string {
     return this.ownerAddress || 'GUEST_COMMANDER';
+  }
+
+  get delegatedAgentAddress(): string {
+    return this.agentKeypair ? this.agentKeypair.publicKey() : '';
+  }
+
+  async ensureDelegatedAgentKey(): Promise<{ publicKey: string; secret: string; funded: boolean }> {
+    if (!this.agentKeypair) {
+      const saved = this.readStorage(STORAGE_AGENT_SECRET);
+      if (saved) {
+        try {
+          this.agentKeypair = Keypair.fromSecret(saved);
+        } catch {
+          this.agentKeypair = null;
+        }
+      }
+    }
+    if (!this.agentKeypair) {
+      this.agentKeypair = Keypair.random();
+      this.writeStorage(STORAGE_AGENT_SECRET, this.agentKeypair.secret());
+    }
+
+    const publicKey = this.agentKeypair.publicKey();
+    const secret = this.agentKeypair.secret();
+    let funded = false;
+
+    try {
+      await this.horizon.loadAccount(publicKey);
+      funded = true;
+    } catch {
+      try {
+        const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`);
+        funded = resp.ok;
+      } catch {
+        funded = false;
+      }
+    }
+
+    return { publicKey, secret, funded };
   }
 
   setContractId(id: string): string | null {
@@ -470,6 +520,7 @@ export class StellarBridge {
     maxAstralSpend: number;
     alloySpent: number;
     astralSpent: number;
+    shipsDispatched: number;
     delegateAgent: string;
     expiresLedger: number;
   } | null> {
@@ -499,6 +550,7 @@ export class StellarBridge {
         maxAstralSpend: Number(docNative.max_astral_spend || 0),
         alloySpent: Number(docNative.alloy_spent || 0),
         astralSpent: Number(docNative.astral_spent || 0),
+        shipsDispatched: Number(docNative.ships_dispatched || 0),
         delegateAgent: String(docNative.delegate_agent || ''),
         expiresLedger: Number(docNative.expires_ledger || 0),
       };
@@ -735,6 +787,105 @@ export class StellarBridge {
           ]
         : [],
     });
+  }
+
+  async executeDelegatedOrderOnChain(
+    actionKind: number,
+    fromPlanet: number,
+    toPlanet: number,
+    ships: number,
+    actionLabel?: string,
+  ): Promise<ActionResult> {
+    if (this.practiceLocalOnly || !this.rpcConnected || !this.contractId || !this.ownerAddress) {
+      return { ok: false, error: 'Not connected to Soroban Testnet contract' };
+    }
+
+    if (!this.agentKeypair) {
+      const ensured = await this.ensureDelegatedAgentKey();
+      if (!ensured.funded) {
+        return { ok: false, error: 'Delegated agent wallet is not funded on Testnet' };
+      }
+    }
+
+    const agent = this.agentKeypair!;
+    const agentPub = agent.publicKey();
+    const defaultLabel =
+      actionKind === 1
+        ? `AI Admiral: +15 Vanguard drop (P#${fromPlanet})`
+        : actionKind === 2
+          ? `AI Admiral: Aegis Shield upgrade (P#${fromPlanet})`
+          : `AI Admiral: Dispatched ${ships} ships (P#${fromPlanet} → P#${toPlanet})`;
+
+    try {
+      let agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+      if (!agentAccount) {
+        const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(agentPub)}`).catch(() => null);
+        if (resp?.ok) {
+          agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+        }
+      }
+      if (!agentAccount) {
+        return { ok: false, error: 'Delegated agent account not found on Stellar Testnet' };
+      }
+
+      const contract = new Contract(this.contractId);
+      const built = new TransactionBuilder(agentAccount, {
+        fee: '10000',
+        networkPassphrase: this.passphrase,
+      })
+        .addOperation(
+          contract.call(
+            'execute_doctrine_order',
+            new Address(agentPub).toScVal(),
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(actionKind, { type: 'u32' }),
+            nativeToScVal(fromPlanet, { type: 'u32' }),
+            nativeToScVal(toPlanet, { type: 'u32' }),
+            nativeToScVal(ships, { type: 'u32' }),
+          ),
+        )
+        .setTimeout(30)
+        .build();
+
+      const simRes = await this.rpcServer.simulateTransaction(built);
+      if (!rpc.Api.isSimulationSuccess(simRes)) {
+        return { ok: false, error: (simRes as any).error || 'Soroban guardrail rejected order' };
+      }
+
+      const assembled = rpc.assembleTransaction(built, simRes).build();
+      assembled.sign(agent);
+
+      const sent = await this.rpcServer.sendTransaction(assembled);
+      if (sent.status === 'ERROR') {
+        return { ok: false, error: 'Delegated order rejected by Soroban RPC' };
+      }
+
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 1100));
+        const check = await this.rpcServer.getTransaction(sent.hash);
+        if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+          const ledger = check.ledger || this.latestLedger;
+          const rec: TxRecord = {
+            id: this.txSeq++,
+            action: actionLabel || defaultLabel,
+            ledger,
+            hash: sent.hash,
+            status: 'confirmed',
+            url: explorerTxUrl(sent.hash),
+          };
+          this.pushTx(rec);
+          void this.fetchContractGalaxy();
+          return { ok: true, txHash: sent.hash, ledger };
+        }
+        if (check.status === rpc.Api.GetTransactionStatus.FAILED) {
+          return { ok: false, error: 'Delegated order failed on ledger' };
+        }
+      }
+
+      return { ok: false, error: 'Timed out waiting for Soroban confirmation' };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || 'Delegated order submission failed' };
+    }
   }
 
   async confirmAndCrankArrivals(): Promise<ActionResult> {

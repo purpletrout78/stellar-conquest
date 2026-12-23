@@ -106,7 +106,9 @@ async function syncOnChainDoctrine(): Promise<void> {
   doctrine.maxAstralSpend = onChain.maxAstralSpend;
   doctrine.alloySpent = onChain.alloySpent;
   doctrine.astralSpent = onChain.astralSpent;
+  doctrine.shipsDispatched = onChain.shipsDispatched;
   doctrine.delegateAgent = onChain.delegateAgent;
+  doctrine.expiresLedger = onChain.expiresLedger;
   $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
   $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
   updateAdmiralHud();
@@ -114,6 +116,8 @@ async function syncOnChainDoctrine(): Promise<void> {
 
 // On-Chain AI Admiral Doctrine state (stored in Soroban via set_admiral_doctrine)
 const POSTURE_NAMES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
+let admiralBusy = false;
+let lastAdmiralTxLedger = 0;
 const doctrine = {
   active: false,
   posture: 0, // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=AggressiveRaider
@@ -122,9 +126,11 @@ const doctrine = {
   maxAstralSpend: 50,
   alloySpent: 0,
   astralSpent: 0,
+  shipsDispatched: 0,
   delegateAgent: '',
+  expiresLedger: 0,
   ttlLedgers: 1000,
-  lastAction: 'Standby — arm AI Admiral (Persistent: authorizes pnpm agent -- --watch · Practice: local autopilot).',
+  lastAction: 'Standby — arm AI Admiral to auto-sign on-chain orders within your caps (no terminal required).',
   lastIdleKey: '',
   lastLedger: 0,
   log: [] as string[],
@@ -162,13 +168,7 @@ function updateAdmiralHud(): void {
 function runAdmiralKeeperTick(): void {
   if (!doctrine.active || mode !== 'play') return;
   if (gameKind === 'persistent') {
-    const postureName = POSTURE_NAMES[doctrine.posture] || 'Defensive';
-    const msg = `On-Chain Doctrine ARMED (${postureName}) · Waiting for delegated CLI agent (pnpm agent -- --watch) to execute signed Soroban orders`;
-    if (doctrine.lastAction !== msg) {
-      recordAdmiralActivity(msg, false, 'persistent-armed');
-    } else {
-      updateAdmiralHud();
-    }
+    runPersistentAdmiralTick();
     return;
   }
   const owner = myAddr();
@@ -466,6 +466,397 @@ function runAdmiralKeeperTick(): void {
       );
     }
   }
+}
+
+interface DelegatedOrderPlan {
+  actionKind: 0 | 1 | 2;
+  fromPlanet: number;
+  toPlanet: number;
+  ships: number;
+  summary: string;
+  feedLabel: string;
+}
+
+function runPersistentAdmiralTick(): void {
+  if (stellar.status.mode !== 'contract') {
+    if (doctrine.lastIdleKey !== 'no-contract') {
+      recordAdmiralActivity('Waiting for Soroban contract connection…', false, 'no-contract');
+    }
+    return;
+  }
+
+  if (doctrine.expiresLedger > 0 && sim.ledger > doctrine.expiresLedger) {
+    if (doctrine.lastIdleKey !== 'expired') {
+      recordAdmiralActivity(
+        `Doctrine expired at L#${doctrine.expiresLedger.toLocaleString()} — open AI Admiral to re-arm.`,
+        false,
+        'expired',
+      );
+    }
+    return;
+  }
+
+  const browserAgent = stellar.delegatedAgentAddress;
+  if (!doctrine.delegateAgent || !browserAgent || doctrine.delegateAgent !== browserAgent) {
+    const extLabel = doctrine.delegateAgent ? shortAddr(doctrine.delegateAgent) : 'Unset';
+    const extKey = `external-cli:${doctrine.delegateAgent}`;
+    if (doctrine.lastIdleKey !== extKey) {
+      recordAdmiralActivity(
+        `External CLI Agent (${extLabel}) authorized — waiting for CLI TXs`,
+        false,
+        extKey,
+      );
+    } else {
+      updateAdmiralHud();
+    }
+    return;
+  }
+
+  if (admiralBusy) return;
+  if (lastAdmiralTxLedger > 0 && sim.ledger - lastAdmiralTxLedger < 3) return;
+
+  const owner = myAddr();
+  const cmd = sim.commanders.get(owner);
+  const owned = sim.planets.filter((p) => p.owner === owner);
+  if (!owned.length) {
+    if (doctrine.lastIdleKey !== 'persistent-none') {
+      recordAdmiralActivity('No controlled worlds under on-chain command.', false, 'persistent-none');
+    }
+    return;
+  }
+
+  const hostilesTo = (pid: number): number =>
+    sim.fleets
+      .filter((f) => f.toPlanet === pid && f.owner !== owner && f.mission === 0)
+      .reduce((s, f) => s + (f.isStealth && !f.revealed ? Math.max(15, f.ships) : f.ships), 0);
+
+  const routeSafe = (a: PlanetSim, b: PlanetSim, maxLoss = 0.25): boolean => {
+    const hz = checkBlackHoleHazard(a.def.x, a.def.z, b.def.x, b.def.z, sim.blackHoles);
+    return !hz.hit || hz.lossFraction <= maxLoss;
+  };
+
+  const epochShipCap = doctrine.autoDefendRatio * 2;
+  const remainingShipBudget = Math.max(0, epochShipCap - doctrine.shipsDispatched);
+
+  // Strictly mirrors Soroban execute_doctrine_order garrison floor (10 ships) & auto_defend_ratio cap
+  const calcContractSend = (origin: PlanetSim): number => {
+    const availAboveFloor = Math.max(0, origin.ships - 10);
+    const ratioCap = Math.floor((Math.max(0, origin.ships - 1) * doctrine.autoDefendRatio) / 100);
+    return Math.min(ratioCap, availAboveFloor, remainingShipBudget);
+  };
+
+  const canUpgradeShield = (p: PlanetSim): number => {
+    if (p.shield >= 3) return 0;
+    const costA = 30 * (p.shield + 1);
+    if (doctrine.alloySpent + costA > doctrine.maxAlloySpend) return 0;
+    if (!cmd || cmd.alloy < costA) return 0;
+    return costA;
+  };
+
+  let order: DelegatedOrderPlan | null = null;
+  let threatsSeen = 0;
+
+  // Priority 1 (All Postures): Defend threatened owned worlds (Emergency $ASTRAL drop -> Scramble -> Shield)
+  for (const p of owned) {
+    const incomingThreat = hostilesTo(p.id);
+    if (incomingThreat <= p.ships) continue;
+    threatsSeen++;
+
+    if (cmd && cmd.astral >= 25 && doctrine.astralSpent + 25 <= doctrine.maxAstralSpend) {
+      order = {
+        actionKind: 1,
+        fromPlanet: p.id,
+        toPlanet: p.id,
+        ships: 15,
+        summary: `Emergency +15 Vanguard drop at ${p.def.name} (-25 $ASTRAL)`,
+        feedLabel: `AI Admiral: +15 Vanguard drop → ${p.def.name}`,
+      };
+      break;
+    }
+
+    const helper = owned
+      .filter(
+        (h) =>
+          h.id !== p.id &&
+          hostilesTo(h.id) === 0 &&
+          calcContractSend(h) >= 3 &&
+          routeSafe(h, p, 0.35) &&
+          !sim.fleets.some((f) => f.fromPlanet === h.id && f.toPlanet === p.id && f.owner === owner),
+      )
+      .sort(
+        (a, b) =>
+          Math.hypot(a.def.x - p.def.x, a.def.z - p.def.z) -
+          Math.hypot(b.def.x - p.def.x, b.def.z - p.def.z),
+      )[0];
+
+    if (helper) {
+      const send = calcContractSend(helper);
+      if (send >= 3) {
+        order = {
+          actionKind: 0,
+          fromPlanet: helper.id,
+          toPlanet: p.id,
+          ships: send,
+          summary: `Scrambled ${send} ships → ${p.def.name}`,
+          feedLabel: `AI Admiral: Scrambled ${send} ships → ${p.def.name}`,
+        };
+        break;
+      }
+    }
+
+    const shieldCost = canUpgradeShield(p);
+    if (shieldCost > 0) {
+      order = {
+        actionKind: 2,
+        fromPlanet: p.id,
+        toPlanet: p.id,
+        ships: 0,
+        summary: `Upgraded Aegis Shield T${p.shield + 1} on ${p.def.name} (-${shieldCost}A)`,
+        feedLabel: `AI Admiral: Aegis Shield T${p.shield + 1} on ${p.def.name}`,
+      };
+      break;
+    }
+  }
+
+  // Priority 2: Contract-enforced posture strategy
+  if (!order) {
+    const byCoreProx = [...owned].sort(
+      (a, b) => Math.hypot(a.def.x, a.def.z) - Math.hypot(b.def.x, b.def.z),
+    );
+    const byShips = [...owned].sort((a, b) => b.ships - a.ships);
+
+    if (doctrine.posture === 0) {
+      // Defensive: upgrade Aegis Shields within Alloy cap, or reinforce weakest owned world
+      for (const p of byCoreProx) {
+        const costA = canUpgradeShield(p);
+        if (costA > 0) {
+          order = {
+            actionKind: 2,
+            fromPlanet: p.id,
+            toPlanet: p.id,
+            ships: 0,
+            summary: `Upgraded Aegis Shield T${p.shield + 1} on ${p.def.name} (-${costA}A)`,
+            feedLabel: `AI Admiral: Aegis Shield T${p.shield + 1} on ${p.def.name}`,
+          };
+          break;
+        }
+      }
+      if (!order && owned.length >= 2) {
+        const donor = byShips.find((p) => hostilesTo(p.id) === 0 && calcContractSend(p) >= 5);
+        const weak = donor
+          ? [...owned]
+              .filter(
+                (p) =>
+                  p.id !== donor.id &&
+                  p.ships < 22 &&
+                  routeSafe(donor, p, 0.15) &&
+                  !sim.fleets.some((f) => f.toPlanet === p.id && f.owner === owner),
+              )
+              .sort((a, b) => a.ships - b.ships)[0]
+          : undefined;
+        if (donor && weak) {
+          const send = Math.min(14, calcContractSend(donor));
+          if (send >= 5) {
+            order = {
+              actionKind: 0,
+              fromPlanet: donor.id,
+              toPlanet: weak.id,
+              ships: send,
+              summary: `Reinforced ${weak.def.name} with ${send} ships`,
+              feedLabel: `AI Admiral: Reinforced ${weak.def.name} (+${send} ships)`,
+            };
+          }
+        }
+      }
+    } else if (doctrine.posture === 1) {
+      // Expansionist: colonize nearest weak neutral planet respecting 10-ship garrison floor
+      const atkSrc = byShips.find((p) => hostilesTo(p.id) === 0 && calcContractSend(p) >= 5);
+      if (atkSrc) {
+        const send = calcContractSend(atkSrc);
+        const neutralTarget = sim.planets
+          .filter((cand) => {
+            if (cand.owner !== null || !routeSafe(atkSrc, cand, 0.05)) return false;
+            const enRoute = sim.fleets
+              .filter((f) => f.toPlanet === cand.id && f.owner === owner && f.mission === 0)
+              .reduce((s, f) => s + f.ships, 0);
+            if (enRoute > 0) return false;
+            const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome);
+            return send >= Math.max(4, Math.ceil(need * 1.08));
+          })
+          .sort(
+            (a, b) =>
+              Math.hypot(a.def.x - atkSrc.def.x, a.def.z - atkSrc.def.z) -
+              Math.hypot(b.def.x - atkSrc.def.x, b.def.z - atkSrc.def.z),
+          )[0];
+        if (neutralTarget) {
+          order = {
+            actionKind: 0,
+            fromPlanet: atkSrc.id,
+            toPlanet: neutralTarget.id,
+            ships: send,
+            summary: `Dispatched ${send} ships → ${neutralTarget.def.name}`,
+            feedLabel: `AI Admiral: Dispatched ${send} ships → ${neutralTarget.def.name}`,
+          };
+        }
+      }
+      if (!order) {
+        for (const p of byCoreProx) {
+          const costA = canUpgradeShield(p);
+          if (costA > 0) {
+            order = {
+              actionKind: 2,
+              fromPlanet: p.id,
+              toPlanet: p.id,
+              ships: 0,
+              summary: `Upgraded Aegis Shield T${p.shield + 1} on ${p.def.name} (-${costA}A)`,
+              feedLabel: `AI Admiral: Aegis Shield T${p.shield + 1} on ${p.def.name}`,
+            };
+            break;
+          }
+        }
+      }
+    } else if (doctrine.posture === 2) {
+      // Relic Hunter: target Core/Inner Relic worlds (orbitRing <= 1 & contract dist <= 275)
+      const atkSrc = byShips.find((p) => hostilesTo(p.id) === 0 && calcContractSend(p) >= 6);
+      if (atkSrc) {
+        const send = calcContractSend(atkSrc);
+        const relicTarget = sim.planets
+          .filter((cand) => {
+            if (cand.owner === owner || cand.def.orbitRing > 1) return false;
+            const contractRingOk = cand.def.biome === 4 || Math.hypot(cand.def.x, cand.def.z) <= 275;
+            if (!contractRingOk || !routeSafe(atkSrc, cand, 0.25)) return false;
+            const enRoute = sim.fleets
+              .filter((f) => f.toPlanet === cand.id && f.owner === owner && f.mission === 0)
+              .reduce((s, f) => s + f.ships, 0);
+            if (enRoute > 0) return false;
+            const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome);
+            return send >= Math.max(5, Math.ceil(need * 1.05));
+          })
+          .sort((a, b) => {
+            const rA = (a.def.orbitRing === 0 ? 120 : 30) - effectiveDefense(a.ships, a.shield, a.def.biome);
+            const rB = (b.def.orbitRing === 0 ? 120 : 30) - effectiveDefense(b.ships, b.shield, b.def.biome);
+            return rB - rA;
+          })[0];
+        if (relicTarget) {
+          order = {
+            actionKind: 0,
+            fromPlanet: atkSrc.id,
+            toPlanet: relicTarget.id,
+            ships: send,
+            summary: `Dispatched ${send} ships → ${relicTarget.def.name}`,
+            feedLabel: `AI Admiral: Relic strike (${send} ships) → ${relicTarget.def.name}`,
+          };
+        }
+      }
+      if (!order) {
+        for (const p of byCoreProx) {
+          const costA = canUpgradeShield(p);
+          if (costA > 0) {
+            order = {
+              actionKind: 2,
+              fromPlanet: p.id,
+              toPlanet: p.id,
+              ships: 0,
+              summary: `Upgraded Aegis Shield T${p.shield + 1} on ${p.def.name} (-${costA}A)`,
+              feedLabel: `AI Admiral: Aegis Shield T${p.shield + 1} on ${p.def.name}`,
+            };
+            break;
+          }
+        }
+      }
+    } else if (doctrine.posture === 3) {
+      // Aggressive Raider: strike weak rival/neutral targets
+      const raidSrc = byShips.find((p) => hostilesTo(p.id) === 0 && calcContractSend(p) >= 6);
+      if (raidSrc) {
+        const send = calcContractSend(raidSrc);
+        const raidTarget = sim.planets
+          .filter((cand) => {
+            if (cand.owner === owner || !routeSafe(raidSrc, cand, 0.15)) return false;
+            const already = sim.fleets.some((f) => f.toPlanet === cand.id && f.owner === owner);
+            if (already) return false;
+            const need = effectiveDefense(cand.ships, cand.shield, cand.def.biome);
+            return send >= Math.max(5, Math.ceil(need * 1.06));
+          })
+          .sort((a, b) => {
+            const rivalBonusA = a.owner !== null ? 40 : 0;
+            const rivalBonusB = b.owner !== null ? 40 : 0;
+            const sA = rivalBonusA + a.def.richness * 16 - Math.hypot(a.def.x - raidSrc.def.x, a.def.z - raidSrc.def.z) * 0.35;
+            const sB = rivalBonusB + b.def.richness * 16 - Math.hypot(b.def.x - raidSrc.def.x, b.def.z - raidSrc.def.z) * 0.35;
+            return sB - sA;
+          })[0];
+        if (raidTarget) {
+          order = {
+            actionKind: 0,
+            fromPlanet: raidSrc.id,
+            toPlanet: raidTarget.id,
+            ships: send,
+            summary: `Dispatched ${send} ships → ${raidTarget.def.name}`,
+            feedLabel: `AI Admiral: Raided ${raidTarget.def.name} (${send} ships)`,
+          };
+        }
+      }
+      if (!order) {
+        for (const p of byCoreProx) {
+          const costA = canUpgradeShield(p);
+          if (costA > 0) {
+            order = {
+              actionKind: 2,
+              fromPlanet: p.id,
+              toPlanet: p.id,
+              ships: 0,
+              summary: `Upgraded Aegis Shield T${p.shield + 1} on ${p.def.name} (-${costA}A)`,
+              feedLabel: `AI Admiral: Aegis Shield T${p.shield + 1} on ${p.def.name}`,
+            };
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!order) {
+    const postureName = POSTURE_NAMES[doctrine.posture] || 'Defensive';
+    const idleKey = `p-onchain:${doctrine.posture}:${threatsSeen}:${owned.length}:${remainingShipBudget}`;
+    if (doctrine.lastIdleKey !== idleKey) {
+      recordAdmiralActivity(
+        threatsSeen > 0
+          ? `[${postureName}] Monitoring ${threatsSeen} threat(s) on-chain · awaiting garrison/budget`
+          : `[${postureName}] Delegated Agent (${shortAddr(browserAgent)}) watching ${owned.length} world${owned.length === 1 ? '' : 's'}`,
+        false,
+        idleKey,
+      );
+    }
+    return;
+  }
+
+  // Non-blocking background submission using the player's authorized browser Delegated Agent key
+  admiralBusy = true;
+  lastAdmiralTxLedger = sim.ledger;
+  recordAdmiralActivity(`Submitting on-chain order: ${order.summary}…`, false);
+
+  const submittedOrder = order;
+  void stellar
+    .executeDelegatedOrderOnChain(
+      submittedOrder.actionKind,
+      submittedOrder.fromPlanet,
+      submittedOrder.toPlanet,
+      submittedOrder.ships,
+      submittedOrder.feedLabel,
+    )
+    .then((res) => {
+      if (res.ok) {
+        lastAdmiralTxLedger = res.ledger || sim.ledger;
+        recordAdmiralActivity(`Confirmed: ${submittedOrder.summary}`, true);
+        void syncOnChainDoctrine();
+      } else {
+        const errShort = (res.error || 'Guardrail check').slice(0, 68);
+        recordAdmiralActivity(`On-chain guardrail: ${errShort}`, false);
+        void syncOnChainDoctrine();
+      }
+    })
+    .finally(() => {
+      admiralBusy = false;
+    });
 }
 
 const ptr = {
@@ -842,6 +1233,8 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
 
   snd.playing = true;
   paused = false;
+  admiralBusy = false;
+  lastAdmiralTxLedger = 0;
   mode = 'play';
   targetMode = 'none';
   selected.clear();
@@ -1685,24 +2078,44 @@ function showAdmiralModal(back: () => void): void {
   if (gameKind === 'persistent' && stellar.status.contractId) {
     void syncOnChainDoctrine();
   }
+  let agentSecretCache = '';
+  const initialBrowserAgent = stellar.delegatedAgentAddress;
   const card = el('div', 'card');
-  card.append(
-    el('h2', '', 'On-Chain AI Admiral Doctrine'),
-    el(
-      'p',
-      '',
-      gameKind === 'persistent'
-        ? 'In Persistent Mode, your signed on-chain doctrine authorizes `pnpm agent -- --watch` to submit real Stellar Testnet transactions (`execute_doctrine_order`) within your Alloy and $ASTRAL caps. No local in-browser mutations are made.'
-        : 'In Practice Mode, the local autopilot runs in-browser against AI bots using your selected posture and spending caps.',
-    ),
+  const introP = el(
+    'p',
+    '',
+    gameKind === 'persistent'
+      ? `Sign once to authorize your dedicated Delegated Agent wallet (${initialBrowserAgent ? shortAddr(initialBrowserAgent) : 'initializing…'}). It automatically signs & submits real Stellar Testnet transactions within your caps—no popups, no terminal required!`
+      : 'In Practice Mode, the local autopilot runs in-browser against AI bots using your selected posture and spending caps.',
   );
+  card.append(el('h2', '', 'On-Chain AI Admiral Doctrine'), introP);
+
+  const isExternalDelegate =
+    gameKind === 'persistent' &&
+    Boolean(doctrine.delegateAgent) &&
+    Boolean(initialBrowserAgent) &&
+    doctrine.delegateAgent !== initialBrowserAgent;
 
   const stat = el('div', 'status-box');
-  stat.innerHTML =
-    `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
-    `<b>Execution:</b> ${gameKind === 'persistent' ? 'Delegated Soroban CLI Agent (<code>pnpm agent -- --watch</code>)' : 'Local Practice Autopilot (in-browser)'}<br>` +
-    `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
-    `<b>Current Activity:</b> ${doctrine.lastAction}`;
+  const renderStat = (agentPub: string, fundingNote = '') => {
+    const ext =
+      gameKind === 'persistent' &&
+      Boolean(doctrine.delegateAgent) &&
+      Boolean(agentPub) &&
+      doctrine.delegateAgent !== agentPub;
+    const execDesc =
+      gameKind !== 'persistent'
+        ? 'Local Practice Autopilot (in-browser)'
+        : ext
+          ? `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`
+          : `Browser Delegated Agent (${agentPub ? shortAddr(agentPub) : 'preparing…'})${fundingNote}`;
+    stat.innerHTML =
+      `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
+      `<b>Execution:</b> ${execDesc}<br>` +
+      `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
+      `<b>Current Activity:</b> ${doctrine.lastAction}`;
+  };
+  renderStat(initialBrowserAgent, initialBrowserAgent ? '' : ' · funding…');
 
   const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
   const pLabel = el('span', 'field-label', 'Tactical Posture');
@@ -1745,18 +2158,53 @@ function showAdmiralModal(back: () => void): void {
   astralIn.placeholder = 'Max $ASTRAL';
   capRow.append(alloyIn, astralIn);
 
-  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet (optional G... address for pnpm agent)');
+  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet (auto-filled Browser Agent · paste custom G... for external CLI)');
   const agRow = el('div', 'row');
   const agIn = el('input') as HTMLInputElement;
-  agIn.placeholder = stellar.status.ownerAddress || 'G... (defaults to your Commander key)';
-  agIn.value = doctrine.delegateAgent;
-  agRow.append(agIn);
+  agIn.placeholder = 'Preparing dedicated Browser Delegated Agent (G…)';
+  // Default cleanly to Browser Delegated Agent key unless an explicit custom external agent is currently armed
+  agIn.value = isExternalDelegate ? doctrine.delegateAgent : initialBrowserAgent;
+  const copyCliBtn = el('button', 'btn small', 'Copy 24/7 Headless CLI Command') as HTMLButtonElement;
+  copyCliBtn.type = 'button';
+  copyCliBtn.title = 'Optional: run the same delegated agent 24/7 in a terminal after closing this tab';
+  copyCliBtn.onclick = async () => {
+    const key = await stellar.ensureDelegatedAgentKey();
+    agentSecretCache = key.secret;
+    const ownerStr = stellar.status.ownerAddress || '<YOUR_OWNER_G_ADDRESS>';
+    const cmdStr = `OWNER_ADDRESS=${ownerStr} AGENT_SECRET=${agentSecretCache} pnpm agent -- --watch`;
+    try {
+      await navigator.clipboard.writeText(cmdStr);
+      toast('Copied 24/7 Headless CLI command to clipboard!', 3.2);
+    } catch {
+      toast('Clipboard unavailable — check browser permissions.', 3);
+    }
+  };
+  agRow.append(agIn, copyCliBtn);
+
+  // Automatically initialize & Friendbot-fund the dedicated Browser Delegated Agent key
+  void stellar.ensureDelegatedAgentKey().then((key) => {
+    agentSecretCache = key.secret;
+    if (!agIn.value.trim() || agIn.value.trim() === stellar.status.ownerAddress) {
+      agIn.value = key.publicKey;
+    }
+    agIn.placeholder = `${key.publicKey} (Browser Delegated Agent)`;
+    if (gameKind === 'persistent') {
+      introP.textContent = `Sign once to authorize your dedicated Delegated Agent wallet (${shortAddr(key.publicKey)}). It automatically signs & submits real Stellar Testnet transactions within your caps—no popups, no terminal required!`;
+    }
+    renderStat(key.publicKey, key.funded ? ' · Funded on Testnet' : ' · Ready');
+  });
 
   const save = async (activate: boolean) => {
     const maxA = Math.max(0, Number(alloyIn.value) || 0);
     const maxS = Math.max(0, Number(astralIn.value) || 0);
+    let targetAgent = agIn.value.trim();
+    if (!targetAgent) {
+      const key = await stellar.ensureDelegatedAgentKey();
+      targetAgent = key.publicKey;
+      agIn.value = targetAgent;
+    }
     const res = await stellar.confirmAndSetDoctrine({
-      delegateAgent: agIn.value.trim(),
+      delegateAgent: targetAgent,
       active: activate,
       posture: draftPosture,
       autoDefendRatio: draftRatio,
@@ -1775,7 +2223,10 @@ function showAdmiralModal(back: () => void): void {
     doctrine.maxAstralSpend = maxS;
     doctrine.alloySpent = 0;
     doctrine.astralSpent = 0;
-    doctrine.delegateAgent = agIn.value.trim();
+    doctrine.shipsDispatched = 0;
+    doctrine.delegateAgent = targetAgent;
+    doctrine.expiresLedger = sim.ledger + 1000;
+    lastAdmiralTxLedger = 0;
     $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
     $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
     recordAdmiralActivity(
