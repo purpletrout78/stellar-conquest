@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stellar Conquest — Full Orbit</title>
+  <meta name="description" content="Real-time ledger-synchronized 3D galaxy strategy game on Stellar Soroban.">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+</head>
+<body>
+  <canvas id="c" aria-label="3D Galaxy Map"></canvas>
+
+  <div id="hud" hidden>
+    <!-- Top-Left: Resources & Stellar Ledger Clock -->
+    <div id="tl">
+      <div id="res">
+        <div class="res-pill alloy" title="Alloy — builds ships & structures"><i></i><b id="r-alloy">0</b><small id="ri-alloy">+0/L</small></div>
+        <div class="res-pill crystal" title="Crystal — powers shields & warp gates"><i></i><b id="r-crystal">0</b><small id="ri-crystal">+0/L</small></div>
+        <div class="res-pill flux" title="Astral Flux — fuels Overdrive & Relic tech"><i></i><b id="r-flux">0</b><small id="ri-flux">+0/L</small></div>
+      </div>
+      <button id="ledger-pill" type="button" title="Open Stellar Network & Wallet Panel">
+        <span class="dot"></span>
+        <span id="ledger-mode">TESTNET</span>
+        <b id="ledger-num">L#—</b>
+        <span id="ledger-bar"><i id="ledger-fill"></i></span>
+        <small id="ledger-sec">4.0s</small>
+      </button>
+    </div>
+
+    <!-- Top-Center: Galaxy Dominance & Relic Victory Tracker -->
+    <div id="tc">
+      <div id="dom-bar"></div>
+      <div id="dom-meta">
+        <span id="dom-score">Planets: 1 / 18</span>
+        <span id="relic-status">Pulsar Relics: 0 / 3</span>
+      </div>
+    </div>
+
+    <!-- Top-Right: Controls & Live Event / Stellar TX Feed -->
+    <div id="tr">
+      <div id="top-actions">
+        <button id="btn-home" type="button" title="Center camera on Homeworld (Space)">Home</button>
+        <button id="btn-wallet" type="button" title="Stellar Wallet & Soroban Contract">Wallet</button>
+        <button id="btn-mute" type="button" title="Toggle Audio (M)">Audio</button>
+        <button id="btn-pause" type="button" title="Menu / Pause (Esc)">Menu</button>
+      </div>
+      <div id="feed">
+        <div id="feed-head">Live Galaxy &amp; Stellar Feed</div>
+        <ul id="feed-list"></ul>
+      </div>
+    </div>
+
+    <!-- Projected 3D Labels (Planets & Moving Fleets) -->
+    <div id="labels"></div>
+    <div id="fleet-labels"></div>
+    <div id="route-tip" hidden></div>
+
+    <!-- Bottom Planetary Command Dock -->
+    <div id="dock" hidden>
+      <div id="dock-head">
+        <div>
+          <b id="p-name">Nova Terra</b>
+          <span id="p-biome">Terran Garden</span>
+          <span id="p-owner"></span>
+        </div>
+        <div id="p-stats">
+          <span id="p-ships">28 ships</span>
+          <span id="p-rates">+6A +5C +1F /L</span>
+          <span id="p-def">DEF 100%</span>
+        </div>
+      </div>
+
+      <div id="dock-controls">
+        <div id="ratio-bar">
+          <span>Dispatch:</span>
+          <button type="button" data-r="0.25">25%</button>
+          <button type="button" data-r="0.5" class="on">50%</button>
+          <button type="button" data-r="0.75">75%</button>
+          <button type="button" data-r="1">100%</button>
+          <button type="button" id="btn-target" class="target-btn">Send Fleet</button>
+        </div>
+        <div id="actions"></div>
+      </div>
+    </div>
+
+    <div id="hint">Left-click planet to select · Drag from your planet (or Right-click target) to launch fleet · Scroll to zoom · Right-drag to orbit</div>
+    <div id="banner"><b></b><span></span></div>
+    <div id="toast" role="status"></div>
+  </div>
+
+  <!-- Title / Pause / Wallet / Victory Overlay -->
+  <div id="menu"></div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
