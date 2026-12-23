@@ -46,13 +46,31 @@
         <button id="btn-crank" type="button" title="Settle arrived fleets on Stellar (wallet-confirmed)">Settle</button>
         <button id="btn-home" type="button" title="Center camera on Homeworld (Space)">Home</button>
         <button id="btn-wallet" type="button" title="Stellar Wallet & Soroban Contract">Wallet</button>
+        <button id="btn-help" type="button" title="How to Play & Controls">Help</button>
         <button id="btn-mute" type="button" title="Toggle Audio (M)">Audio</button>
         <button id="btn-pause" type="button" title="Menu / Pause (Esc)">Menu</button>
+      </div>
+      <div id="admiral-box" hidden>
+        <div id="admiral-head">
+          <span id="admiral-state">AI ADMIRAL · STANDBY</span>
+          <small id="admiral-budget">0/150A · 0/50 $ASTRAL</small>
+        </div>
+        <div id="admiral-act">Manual control — click AI Admiral to arm offline defense.</div>
       </div>
       <div id="feed">
         <div id="feed-head">Live Galaxy &amp; Stellar TX Feed</div>
         <ul id="feed-list"></ul>
       </div>
+    </div>
+
+    <!-- Spectator Mode Top Bar -->
+    <div id="spectate-bar" hidden>
+      <span class="spec-dot"></span>
+      <b>SPECTATING LIVE GALAXY</b>
+      <span id="spec-meta">Read-only view · Click any planet or double-click to land on its surface</span>
+      <button id="btn-spec-join" type="button" class="mini-btn gold-outline">Join Galaxy</button>
+      <button id="btn-spec-help" type="button" class="mini-btn">How to Play</button>
+      <button id="btn-spec-menu" type="button" class="mini-btn cyan-outline">Main Menu</button>
     </div>
 
     <!-- Surface View Overlay Pill -->

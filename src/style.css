@@ -117,20 +117,65 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   gap: 7px;
   pointer-events: auto;
 }
-#top-actions { display: flex; justify-content: flex-end; gap: 5px; }
+#top-actions { display: flex; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 #top-actions button {
   all: unset;
   cursor: pointer;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 5px 9px;
-  font-size: 11.5px;
+  padding: 5px 8px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text);
 }
 #top-actions button:hover { border-color: var(--gold); color: var(--gold); }
 #top-actions button.admiral-on { border-color: var(--mint); color: var(--mint); box-shadow: 0 0 10px rgba(74, 222, 128, 0.35); }
+
+#admiral-box {
+  background: rgba(8, 16, 40, 0.9);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--dim);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 11px;
+}
+#admiral-box.armed {
+  border-color: rgba(74, 222, 128, 0.45);
+  border-left-color: var(--mint);
+}
+#admiral-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; }
+#admiral-state { font: 700 10px 'Unbounded Variable', sans-serif; color: var(--dim); letter-spacing: 0.04em; }
+#admiral-box.armed #admiral-state { color: var(--mint); }
+#admiral-budget { color: var(--gold); font-size: 10px; font-weight: 600; }
+#admiral-act { color: #dbe7ff; line-height: 1.32; font-size: 11px; }
+
+#spectate-bar {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(8, 14, 36, 0.92);
+  border: 1.5px solid var(--cyan);
+  border-radius: 99px;
+  padding: 7px 14px;
+  pointer-events: auto;
+  z-index: 15;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+#spectate-bar .spec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 8px var(--mint);
+}
+#spectate-bar b { font: 700 11.5px 'Unbounded Variable', sans-serif; color: var(--gold); }
+#spectate-bar span { color: var(--dim); font-size: 11.5px; }
 
 #feed {
   background: var(--panel);
@@ -249,6 +294,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 .f-tag.poi { border-color: var(--gold); color: var(--gold); }
 .f-tag.troop { border-color: var(--mint); color: #bbf7d0; }
 .f-tag.ship { border-color: var(--cyan); color: #bae6fd; }
+.f-tag.wild { border-color: #f472b6; color: #fbcfe8; }
 
 #route-tip {
   position: fixed;
@@ -422,6 +468,60 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 .status-box { border-left: 3px solid var(--cyan); background: rgba(56, 189, 248, 0.08); padding: 9px 12px; border-radius: 0 10px 10px 0; margin: 11px 0 14px; font-size: 12.5px; line-height: 1.45; }
 .status-box b { color: var(--gold); }
 .status-box a { color: var(--cyan); font-weight: 600; }
+
+.wallet-panel {
+  background: rgba(12, 22, 54, 0.92);
+  border: 1.5px solid var(--line);
+  border-radius: 13px;
+  padding: 11px 13px;
+  margin: 10px 0 12px;
+}
+.wallet-panel.warn { border-color: rgba(251, 146, 60, 0.7); background: rgba(45, 22, 12, 0.55); }
+.wallet-panel.ok { border-color: rgba(74, 222, 128, 0.65); background: rgba(10, 36, 26, 0.52); }
+.wallet-panel.session { border-color: rgba(56, 189, 248, 0.65); background: rgba(10, 28, 48, 0.6); }
+.wp-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.wp-badge {
+  font: 700 10px 'Unbounded Variable', sans-serif;
+  padding: 3px 8px;
+  border-radius: 99px;
+  letter-spacing: 0.04em;
+  background: rgba(251, 146, 60, 0.2);
+  color: #fdba74;
+  border: 1px solid #fb923c;
+}
+.wallet-panel.ok .wp-badge { background: rgba(74, 222, 128, 0.18); color: #86efac; border-color: var(--mint); }
+.wallet-panel.session .wp-badge { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border-color: var(--cyan); }
+.wp-addr { font-size: 12px; color: #e2ecff; font-weight: 600; }
+.wp-sub { font-size: 11.5px; color: var(--dim); line-height: 1.38; margin-bottom: 8px; }
+.wp-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.wp-actions .btn { padding: 7px 11px; font-size: 12px; }
+
+.help-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 10px 0 12px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.help-sec {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+.help-sec h4 {
+  font: 700 11.5px 'Unbounded Variable', sans-serif;
+  color: var(--gold);
+  margin-bottom: 5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.help-sec ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #dbe7ff; line-height: 1.38; }
+.help-sec b { color: #fff; }
+.card.wide { width: min(760px, 96vw); }
+@media (max-width: 680px) { .help-grid { grid-template-columns: 1fr; } }
 
 .btns { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
 .btn {

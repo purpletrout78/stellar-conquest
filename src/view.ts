@@ -496,10 +496,14 @@ export class GalaxyView {
     this.surfaceScene.fly(fwd, right, dt);
   }
 
-  getSurfaceObjectLabels(sim: Sim): { label: string; kind: 'poi' | 'troop' | 'ship'; x: number; y: number }[] {
+  getSurfaceObjectLabels(sim: Sim): { label: string; kind: 'poi' | 'troop' | 'ship' | 'wild'; x: number; y: number }[] {
     if (this.surfacePlanetId < 0) return [];
     const p = sim.planets[this.surfacePlanetId];
     return p ? this.surfaceScene.getObjectLabels(p) : [];
+  }
+
+  getSurfaceDayPhase(): string {
+    return this.surfaceScene.getDayPhase();
   }
 
   exitSurfaceView(): void {
@@ -684,7 +688,7 @@ export class GalaxyView {
     }
   }
 
-  update(sim: Sim, dt: number, mode: 'title' | 'play', selectedIds: Set<number>, hoveredId: number): void {
+  update(sim: Sim, dt: number, mode: 'title' | 'spectate' | 'play', selectedIds: Set<number>, hoveredId: number): void {
     this.time += dt;
     const sky = this.scene.getObjectByName('sky') as T.Mesh | undefined;
     if (sky) {

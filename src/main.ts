@@ -44,7 +44,7 @@ const stellar = new StellarBridge();
 let sim = new Sim(2026, 6_394_500, 1);
 const view = new GalaxyView(canvas, sim);
 
-let mode: 'title' | 'play' = 'title';
+let mode: 'title' | 'spectate' | 'play' = 'title';
 let gameKind: 'persistent' | 'practice' = 'persistent';
 let paused = false;
 let signing = false;
@@ -56,6 +56,7 @@ let selected = new Set<number>();
 let hovered = -1;
 
 // On-Chain AI Admiral Doctrine state (stored in Soroban via set_admiral_doctrine)
+const POSTURE_NAMES = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
 const doctrine = {
   active: false,
   posture: 0, // 0=Defensive, 1=Expansionist, 2=RelicHunter, 3=StealthRaider
@@ -66,7 +67,36 @@ const doctrine = {
   astralSpent: 0,
   delegateAgent: '',
   ttlLedgers: 1000,
+  lastAction: 'Manual control — click AI Admiral to arm offline defense.',
+  lastLedger: 0,
+  log: [] as string[],
 };
+
+function recordAdmiralActivity(msg: string, addToLog = true): void {
+  doctrine.lastAction = msg;
+  doctrine.lastLedger = sim.ledger;
+  if (addToLog) {
+    doctrine.log.unshift(`L#${sim.ledger}: ${msg}`);
+    if (doctrine.log.length > 12) doctrine.log.length = 12;
+  }
+  updateAdmiralHud();
+}
+
+function updateAdmiralHud(): void {
+  const box = $('#admiral-box');
+  if (mode !== 'play') {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.classList.toggle('armed', doctrine.active);
+  $('#admiral-state').textContent = doctrine.active
+    ? `AI ADMIRAL · ARMED (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})`
+    : 'AI ADMIRAL · STANDBY';
+  $('#admiral-budget').textContent =
+    `${doctrine.alloySpent}/${doctrine.maxAlloySpend}A · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL`;
+  $('#admiral-act').textContent = doctrine.lastAction;
+}
 
 function runAdmiralKeeperTick(): void {
   if (!doctrine.active || mode !== 'play') return;
@@ -74,7 +104,13 @@ function runAdmiralKeeperTick(): void {
   const cmd = sim.commanders.get(owner);
   if (!cmd) return;
   const owned = sim.planets.filter((p) => p.owner === owner);
-  if (!owned.length) return;
+  if (!owned.length) {
+    recordAdmiralActivity('No controlled worlds to defend.', false);
+    return;
+  }
+
+  let acted = false;
+  let threatsSeen = 0;
 
   // 1. Auto-Defend threatened owned worlds within player's signed spending & scramble caps!
   for (const p of owned) {
@@ -82,13 +118,17 @@ function runAdmiralKeeperTick(): void {
       .filter((f) => f.toPlanet === p.id && f.owner !== owner && f.mission === 0)
       .reduce((s, f) => s + f.ships, 0);
     if (incomingThreat <= p.ships) continue;
+    threatsSeen++;
 
     // Emergency $ASTRAL drop if within cap
     if (cmd.astral >= 25 && doctrine.astralSpent + 25 <= doctrine.maxAstralSpend) {
       if (sim.spendAstralBoost(owner, p.id) === null) {
         doctrine.astralSpent += 25;
-        pushFeed(`AI Admiral: +15 ships drop at ${p.def.name} (25 $ASTRAL)`);
+        const msg = `Dropped +15 Vanguard ships at ${p.def.name} (-25 $ASTRAL)`;
+        pushFeed(`AI Admiral: ${msg}`);
+        recordAdmiralActivity(msg, true);
         drainSimEvents();
+        acted = true;
         continue;
       }
     }
@@ -102,25 +142,40 @@ function runAdmiralKeeperTick(): void {
       const already = sim.fleets.some((f) => f.fromPlanet === helper.id && f.toPlanet === p.id && f.owner === owner);
       if (!already && send >= 3) {
         sim.dispatchFleet(owner, helper.id, p.id, send, 0);
-        pushFeed(`AI Admiral scrambled ${send} ships → ${p.def.name}`);
+        const msg = `Scrambled ${send} ships from ${helper.def.name} → ${p.def.name}`;
+        pushFeed(`AI Admiral: ${msg}`);
+        recordAdmiralActivity(msg, true);
         drainSimEvents();
+        acted = true;
       }
     }
   }
 
   // 2. Auto-upgrade Shields on border worlds if within Alloy cap
-  if (sim.ledger % 4 === 0) {
+  if (!acted && sim.ledger % 4 === 0) {
     for (const p of owned) {
       if (p.shield < 2 && doctrine.alloySpent + 30 * (p.shield + 1) <= doctrine.maxAlloySpend) {
         const costA = 30 * (p.shield + 1);
         if (sim.upgradePlanet(owner, p.id, 2) === null) {
           doctrine.alloySpent += costA;
-          pushFeed(`AI Admiral built Aegis Shield T${p.shield} on ${p.def.name}`);
+          const msg = `Built Aegis Shield T${p.shield} on ${p.def.name} (-${costA} Alloy)`;
+          pushFeed(`AI Admiral: ${msg}`);
+          recordAdmiralActivity(msg, true);
           drainSimEvents();
+          acted = true;
           break;
         }
       }
     }
+  }
+
+  if (!acted) {
+    recordAdmiralActivity(
+      threatsSeen > 0
+        ? `Monitoring ${threatsSeen} threat(s) · waiting on ships/budget cap`
+        : `Scanning ${owned.length} world${owned.length === 1 ? '' : 's'} — all sectors secure (L#${sim.ledger})`,
+      false,
+    );
   }
 }
 
@@ -253,9 +308,10 @@ stellar.onTxUpdate = (tx: TxRecord) => {
 };
 
 stellar.onChainSnapshot = (snap) => {
-  if (mode === 'play' && gameKind === 'persistent' && stellar.status.mode === 'contract') {
+  // Always keep the live galaxy up to date in title, spectator, AND persistent play!
+  if (stellar.status.mode === 'contract' && (mode !== 'play' || gameKind === 'persistent')) {
     sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets);
-    if (snap.commander) {
+    if (snap.commander && mode === 'play') {
       const cmd = sim.commanders.get(myAddr());
       if (cmd) {
         cmd.alloy = snap.commander.alloy;
@@ -265,8 +321,12 @@ stellar.onChainSnapshot = (snap) => {
         cmd.shardId = snap.commander.shardId;
       }
     }
-    drainSimEvents();
-    updateDock();
+    if (mode === 'play') {
+      drainSimEvents();
+      updateDock();
+    } else {
+      sim.events.length = 0;
+    }
   }
 };
 
@@ -281,8 +341,36 @@ interface StealthSecret {
 const stealthSecrets: StealthSecret[] = [];
 
 // ---- Match Lifecycle ----
+function enterSpectatorMode(): void {
+  snd.start();
+  mode = 'spectate';
+  gameKind = 'persistent';
+  stellar.practiceLocalOnly = false;
+  paused = false;
+  targetMode = 'none';
+  selected.clear();
+  closeMenu();
+  hud.hidden = false;
+  $('#tl').hidden = true;
+  $('#tr').hidden = true;
+  $('#tc').hidden = true;
+  $('#spectate-bar').hidden = false;
+  $('#hint').textContent =
+    'Spectator Mode · Left-drag Pan · Right-drag Orbit · Scroll Zoom · Click planet to inspect · Double-click for Surface View';
+  if (stellar.status.contractId) void stellar.fetchContractGalaxy();
+  updateDock();
+}
+
 async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Promise<void> {
   snd.start();
+  // Prevent accidental entry into the live Persistent Galaxy without an explicit wallet choice!
+  if (kind === 'persistent' && stellar.status.walletKind === 'none') {
+    toast('Connect Varial Wallet or explicitly choose Instant Testnet Key first!', 4);
+    const wp = menu.querySelector('.wallet-panel');
+    if (wp) wp.classList.add('warn');
+    return;
+  }
+
   gameKind = kind;
   stellar.practiceLocalOnly = kind === 'practice';
   const startL = stellar.status.latestLedger || 6_394_500;
@@ -304,6 +392,13 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   targetMode = 'none';
   selected.clear();
   feedItems.length = 0;
+
+  $('#tl').hidden = false;
+  $('#tr').hidden = false;
+  $('#tc').hidden = false;
+  $('#spectate-bar').hidden = true;
+  $('#hint').textContent =
+    'Left-click planet · Drag or Right-click to dispatch · Scroll in closely (or Double-click) to land on Surface View · Every action confirms in Wallet';
 
   const addr = myAddr();
   const cmdName =
@@ -331,6 +426,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   hud.hidden = false;
   closeMenu();
   updateLedgerHud();
+  updateAdmiralHud();
   updateDock();
   pushFeed(
     kind === 'persistent'
@@ -351,11 +447,14 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
 function returnToTitle(): void {
   view.exitSurfaceView();
   mode = 'title';
+  stellar.practiceLocalOnly = false;
   paused = false;
   snd.playing = false;
   hud.hidden = true;
+  $('#spectate-bar').hidden = true;
   selected.clear();
   showTitleMenu();
+  if (stellar.status.contractId) void stellar.fetchContractGalaxy();
 }
 
 // ---- Wallet-Confirmed Player Actions ----
@@ -635,34 +734,68 @@ function closeMenu(): void {
   menu.replaceChildren();
 }
 
-function buildStatusSummary(): string {
-  const st = stellar.status;
-  const netLabel =
-    st.mode === 'contract'
-      ? `Soroban Contract Live (${shortAddr(st.contractId)})`
-      : st.mode === 'testnet-live'
-        ? `Stellar Testnet Live · Ledger #${st.latestLedger.toLocaleString()}`
-        : 'Local Ledger Simulator (4.2s/block)';
-  const walLabel =
-    st.walletKind === 'varial'
-      ? `Varial Wallet ${shortAddr(st.ownerAddress)} (${st.xlmBalance} XLM)`
-      : st.walletKind === 'session'
-        ? `Testnet Keypair ${shortAddr(st.ownerAddress)} (${st.xlmBalance} XLM)`
-        : 'No wallet yet — click Stellar Wallet to connect Varial or fund via Friendbot';
-  return `<b>${netLabel}</b><br>${walLabel}`;
-}
 function refreshTitleStatus(): void {
-  const box = menu.querySelector('.status-box');
-  if (box) box.innerHTML = buildStatusSummary();
+  if (mode === 'title' && menu.classList.contains('on') && !menu.classList.contains('mid')) {
+    showTitleMenu();
+  }
 }
 
 function showTitleMenu(): void {
+  const st = stellar.status;
   const card = el('div', 'card');
   const h1 = el('h1', '', 'Stellar Conquest');
-  h1.append(el('em', '', '48-World Spiral Galaxy · On-Chain RTS'));
+  h1.append(el('em', '', '42-World Spiral Galaxy · On-Chain Soroban RTS'));
 
-  const statusBox = el('div', 'status-box');
-  statusBox.innerHTML = buildStatusSummary();
+  // Prominent Wallet Connection Panel (so players NEVER accidentally use Instant Testnet Key)
+  const wp = el(
+    'div',
+    `wallet-panel ${st.walletKind === 'varial' ? 'ok' : st.walletKind === 'session' ? 'session' : 'warn'}`,
+  );
+  const wpTop = el('div', 'wp-top');
+  const badgeText =
+    st.walletKind === 'varial'
+      ? 'VARIAL WALLET CONNECTED'
+      : st.walletKind === 'session'
+        ? 'INSTANT TESTNET KEY'
+        : 'WALLET NOT CONNECTED';
+  wpTop.append(
+    el('span', 'wp-badge', badgeText),
+    el(
+      'span',
+      'wp-addr',
+      st.ownerAddress ? `${shortAddr(st.ownerAddress)} · ${st.xlmBalance} XLM` : 'Choose a wallet below',
+    ),
+  );
+  const wpSub = el(
+    'div',
+    'wp-sub',
+    st.walletKind === 'varial'
+      ? `Connected to ${st.contractId ? `Soroban ${shortAddr(st.contractId)}` : 'Stellar Testnet'} · L#${st.latestLedger.toLocaleString()}`
+      : st.walletKind === 'session'
+        ? `Using browser Friendbot keypair on Stellar Testnet · L#${st.latestLedger.toLocaleString()}. Switch to Varial anytime.`
+        : 'Connect your Varial Wallet extension, or explicitly create a Friendbot-funded Instant Testnet Key to join the persistent galaxy.',
+  );
+  const wpActs = el('div', 'wp-actions');
+  const vBtn = el('button', st.walletKind === 'varial' ? 'btn small' : 'btn small go', st.walletKind === 'varial' ? 'Reconnect Varial' : 'Connect Varial Wallet');
+  vBtn.onclick = async () => {
+    vBtn.textContent = 'Connecting…';
+    const res = await stellar.connectVarial();
+    if (res.error) toast(res.error, 4);
+    else toast(`Connected Varial: ${shortAddr(res.address!)}`);
+    showTitleMenu();
+  };
+  const sBtn = el('button', 'btn small', st.walletKind === 'session' ? 'Refresh Testnet Key' : 'Use Instant Testnet Key');
+  sBtn.onclick = async () => {
+    sBtn.textContent = 'Funding…';
+    const res = await stellar.ensureTestnetSession(true);
+    if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
+    else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
+    showTitleMenu();
+  };
+  const cBtn = el('button', 'btn small', 'Contract & TX Log');
+  cBtn.onclick = () => showWalletModal(() => showTitleMenu());
+  wpActs.append(vBtn, sBtn, cBtn);
+  wp.append(wpTop, wpSub, wpActs);
 
   const facLabel = el('span', 'field-label', 'Choose Empire Faction');
   const facSeg = el('div', 'seg');
@@ -677,7 +810,50 @@ function showTitleMenu(): void {
     facSeg.append(b);
   });
 
-  const diffLabel = el('span', 'field-label', 'AI Rival Intensity');
+  const joinLabel =
+    st.walletKind === 'varial'
+      ? 'Enter Persistent Galaxy (Varial)'
+      : st.walletKind === 'session'
+        ? 'Enter Persistent Galaxy (Testnet Key)'
+        : 'Enter Persistent Galaxy (Connect Wallet First)';
+  const playBtn = el('button', 'btn go', joinLabel);
+  playBtn.onclick = () => void startNewMatch('persistent');
+
+  const specBtn = el('button', 'btn', 'Spectate Live Galaxy');
+  specBtn.onclick = () => enterSpectatorMode();
+
+  const practiceBtn = el('button', 'btn', 'Practice vs AI Bots');
+  practiceBtn.onclick = () => showPracticeModal(() => showTitleMenu());
+
+  const helpBtn = el('button', 'btn', 'How to Play');
+  helpBtn.onclick = () => showHowToPlayModal(() => showTitleMenu());
+
+  const btns = el('div', 'btns');
+  btns.append(playBtn, specBtn, practiceBtn, helpBtn);
+
+  card.append(
+    h1,
+    el('p', '', 'One single persistent galaxy on the Stellar blockchain that never stops — even while you are offline. Spectate live battles or connect your wallet to command an empire.'),
+    wp,
+    facLabel,
+    facSeg,
+    btns,
+  );
+  openMenu(false, card);
+}
+
+function showPracticeModal(back: () => void): void {
+  const card = el('div', 'card');
+  card.append(
+    el('h2', '', 'Practice vs AI Bots (Offline Sandbox)'),
+    el(
+      'p',
+      '',
+      'Test fleet tactics, upgrades, and planet invasions against 3 local AI empires. Practice mode runs completely locally and NEVER sends transactions to the shared Stellar Testnet galaxy.',
+    ),
+  );
+
+  const diffLabel = el('span', 'field-label', 'AI Rival Intensity (Practice Mode Only)');
   const diffSeg = el('div', 'seg');
   DIFFICULTIES.forEach((d) => {
     const b = el('button', d.id === difficulty ? 'on' : '', d.name);
@@ -690,27 +866,100 @@ function showTitleMenu(): void {
     diffSeg.append(b);
   });
 
-  const playBtn = el('button', 'btn go', 'Enter Persistent Galaxy');
-  playBtn.onclick = () => void startNewMatch('persistent');
-  const practiceBtn = el('button', 'btn', 'Practice vs AI Bots');
-  practiceBtn.onclick = () => void startNewMatch('practice');
-  const walletBtn = el('button', 'btn', 'Stellar Wallet & Contract');
-  walletBtn.onclick = () => showWalletModal(() => showTitleMenu());
+  const btns = el('div', 'btns');
+  const goBtn = el('button', 'btn go', 'Launch Practice Match');
+  goBtn.onclick = () => void startNewMatch('practice');
+  const backBtn = el('button', 'btn', 'Back');
+  backBtn.onclick = back;
+  btns.append(goBtn, backBtn);
+
+  card.append(diffLabel, diffSeg, btns);
+  openMenu(true, card);
+}
+
+function showHowToPlayModal(back: () => void): void {
+  const card = el('div', 'card wide');
+  card.append(
+    el('h2', '', 'How to Play — Stellar Conquest'),
+    el('p', '', 'Command a multi-system empire in a persistent 42-world spiral galaxy anchored to Stellar Soroban ledgers.'),
+  );
+
+  const grid = el('div', 'help-grid');
+  const sections: [string, string[]][] = [
+    [
+      '1. Victory & Persistent Galaxy',
+      [
+        '<b>Supremacy:</b> Control over 55% of the 42 orbiting worlds.',
+        '<b>Core Relics:</b> Capture and hold all 4 central Core Pulsar Relics.',
+        '<b>Never Stops:</b> In Persistent Mode, fleets and yields advance on every Stellar ledger (~4–5s) even while you are offline.',
+        '<b>Spectate:</b> Watch live empires and land on planets without a wallet.',
+      ],
+    ],
+    [
+      '2. Resources & $ASTRAL',
+      [
+        '<b>Alloy (Orange):</b> Builds shipyards, extractors, and ships.',
+        '<b>Crystal (Cyan):</b> Powers Aegis Shields and Warp Gates.',
+        '<b>Flux (Yellow):</b> Fuels Overdrive surges and high-tier tech.',
+        '<b>$ASTRAL (Violet):</b> Start with 40 $ASTRAL; earn more from captures & relics. Click <b>Claim $ASTRAL</b> or burn <b>25 $ASTRAL</b> for an instant +15 Vanguard ship drop.',
+      ],
+    ],
+    [
+      '3. Fleets, Exploration & Black Holes',
+      [
+        '<b>Send Fleet:</b> Left-drag from your planet to any target (or select → Right-click target).',
+        '<b>Explore Planet:</b> Sends a fast scout to survey unclaimed worlds for bonus resources.',
+        '<b>Black Holes (4):</b> Routes passing through a Black Hole gravity well suffer heavy ship attrition—watch the red warning arc!',
+        '<b>Settle:</b> Arrived fleets resolve automatically on snapshot, or click <b>Settle</b> to write settlement on-chain.',
+      ],
+    ],
+    [
+      '4. Escrowed Stealth Fleets',
+      [
+        '<b>Stealth Ambush:</b> Commits a SHA-256 hash of your fleet size on-chain while escrowing decoy ships from origin.',
+        '<b>Hidden in Transit:</b> Rivals only see <code>◈ ??? stealth</code> until arrival.',
+        '<b>◈ Reveal:</b> Once arrived, click the glowing top-right <b>◈ Reveal</b> button to prove the hash, launch the assault, and refund decoy ships.',
+      ],
+    ],
+    [
+      '5. Planetary Upgrades (Keys 1–6)',
+      [
+        '<b>1 · Extractor:</b> Boosts Alloy, Crystal & Flux mined per ledger.',
+        '<b>2 · Shipyard:</b> Increases automatic ship production & garrison cap.',
+        '<b>3 · Aegis Shield:</b> Adds +28% defensive armor per tier.',
+        '<b>4 · Warp Gate:</b> Doubles fleet travel speed from this world.',
+        '<b>5 · Fleet Surge / 6 · Overdrive:</b> Instant +12 or +20 ships.',
+      ],
+    ],
+    [
+      '6. AI Admiral & Planet Surface View',
+      [
+        '<b>AI Admiral:</b> Sign once to store an on-chain defense policy with hard Alloy & $ASTRAL caps. Watch the top-right <b>AI Admiral</b> panel to see every scan, scramble, and upgrade live.',
+        '<b>Surface View:</b> Double-click any planet (or zoom all the way in) to fly over its 3D surface! Use <b>W A S D</b> to fly around the globe—fly to the dark side opposite the Sun to see the starry night sky, Milky Way, articulated troopers, and alien wildlife.',
+      ],
+    ],
+  ];
+
+  for (const [title, bullets] of sections) {
+    const sec = el('div', 'help-sec');
+    sec.append(el('h4', '', title));
+    const ul = el('ul');
+    for (const b of bullets) {
+      const li = el('li');
+      li.innerHTML = b;
+      ul.append(li);
+    }
+    sec.append(ul);
+    grid.append(sec);
+  }
 
   const btns = el('div', 'btns');
-  btns.append(playBtn, practiceBtn, walletBtn);
+  const closeBtn = el('button', 'btn go', 'Got It');
+  closeBtn.onclick = back;
+  btns.append(closeBtn);
 
-  card.append(
-    h1,
-    el('p', '', 'One single persistent galaxy on the Stellar blockchain that never stops — even while you are offline. Every order is confirmed by your wallet.'),
-    statusBox,
-    facLabel,
-    facSeg,
-    diffLabel,
-    diffSeg,
-    btns,
-  );
-  openMenu(false, card);
+  card.append(grid, btns);
+  openMenu(true, card);
 }
 
 function showPauseMenu(): void {
@@ -825,8 +1074,9 @@ function showAdmiralModal(back: () => void): void {
 
   const stat = el('div', 'status-box');
   stat.innerHTML =
-    `<b>Status:</b> ${doctrine.active ? 'ACTIVE (Autopilot Armed)' : 'STANDBY (Manual Only)'}<br>` +
-    `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL`;
+    `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
+    `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
+    `<b>Current Activity:</b> ${doctrine.lastAction}`;
 
   const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Stealth Raider'];
   const pLabel = el('span', 'field-label', 'Tactical Posture');
@@ -902,9 +1152,25 @@ function showAdmiralModal(back: () => void): void {
     doctrine.delegateAgent = agIn.value.trim();
     $('#btn-admiral').classList.toggle('admiral-on', doctrine.active);
     $('#btn-admiral').textContent = doctrine.active ? 'AI: ON' : 'AI Admiral';
+    recordAdmiralActivity(
+      activate
+        ? `Armed (${POSTURE_NAMES[draftPosture]} · ${draftRatio}% scramble · ${maxA}A / ${maxS} $ASTRAL cap)`
+        : 'Disarmed — returned to manual command.',
+      true,
+    );
     toast(activate ? 'On-Chain AI Admiral Doctrine ARMED!' : 'AI Admiral set to Standby.', 3);
     back();
   };
+
+  const logLabel = el('span', 'field-label', `AI Admiral Activity Log (${doctrine.log.length})`);
+  const logList = el('div', 'tx-list');
+  if (!doctrine.log.length) {
+    logList.append(el('div', 'tx-item', 'No AI Admiral orders executed yet. Arm doctrine to monitor & defend automatically.'));
+  } else {
+    for (const entry of doctrine.log) {
+      logList.append(el('div', 'tx-item', entry));
+    }
+  }
 
   const btns = el('div', 'btns');
   const armBtn = el('button', 'btn go', 'Sign & Arm AI Admiral');
@@ -915,7 +1181,7 @@ function showAdmiralModal(back: () => void): void {
   backBtn.onclick = back;
   btns.append(armBtn, offBtn, backBtn);
 
-  card.append(stat, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, btns);
+  card.append(stat, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, logLabel, logList, btns);
   openMenu(true, card);
 }
 
@@ -977,7 +1243,7 @@ function buildActionButtons(): void {
 function updateDock(): void {
   const dock = $('#dock');
   const pid = [...selected][0];
-  if (pid === undefined || mode !== 'play') {
+  if (pid === undefined || (mode !== 'play' && mode !== 'spectate')) {
     dock.hidden = true;
     return;
   }
@@ -987,7 +1253,7 @@ function updateDock(): void {
 
   const b = BIOMES[p.def.biome];
   const rates = sim.planetRates(p);
-  const isMine = p.owner === myAddr();
+  const isMine = mode === 'play' && p.owner === myAddr();
 
   $('#p-name').textContent = p.def.name;
   const pBiome = $('#p-biome');
@@ -1095,7 +1361,7 @@ function updateHudFrame(): void {
     rEl.classList.remove('hot');
   }
 
-  // Surface View banner toggle
+  // Surface View banner toggle (shows real Day / Twilight / Night side of the planet!)
   const sBar = $('#surface-bar');
   if (view.surfacePlanetId >= 0) {
     const sp = sim.planets[view.surfacePlanetId];
@@ -1103,12 +1369,17 @@ function updateHudFrame(): void {
     const fighting =
       sp.contestedLedger >= sim.ledger - 2 ||
       sim.fleets.some((f) => f.toPlanet === sp.id && f.owner !== sp.owner && f.mission === 0);
-    $('#surf-name').textContent = sp.def.name;
+    const phase = view.getSurfaceDayPhase();
+    $('#surf-name').textContent = `${sp.def.name} · ${phase}`;
     $('#surf-meta').textContent = fighting
-      ? '⚔ BATTLE OVERHEAD · Aerial Flight · Drag 360° · W A S D move · Scroll altitude'
-      : 'Aerial Recon · Drag 360° · W A S D fly around planet · Scroll altitude';
+      ? '⚔ BATTLE OVERHEAD · Drag 360° · W A S D fly to day/night side · Scroll altitude'
+      : 'Aerial Recon · Drag 360° · W A S D fly to opposite side for Night Sky · Scroll altitude';
   } else {
     sBar.hidden = true;
+  }
+  if (mode === 'spectate') {
+    const activeFleets = sim.fleets.length;
+    $('#spec-meta').textContent = `L#${sim.ledger.toLocaleString()} · ${activeFleets} active fleet${activeFleets === 1 ? '' : 's'} · Click planet or double-click for Surface View`;
   }
 
   // Group incoming fleets per planet so players see resources & active exploration BEFORE clicking!
@@ -1262,7 +1533,7 @@ function updateHudFrame(): void {
 // ---- Pointer & Keyboard Input ----
 canvas.addEventListener('pointerdown', (e) => {
   snd.start();
-  if (mode !== 'play' || paused || signing) return;
+  if ((mode !== 'play' && mode !== 'spectate') || paused || signing) return;
   ptr.down = true;
   ptr.button = e.button;
   ptr.sx = ptr.x = e.clientX;
@@ -1271,7 +1542,7 @@ canvas.addEventListener('pointerdown', (e) => {
   ptr.dragOriginPlanet = -1;
 
   const hit = view.pickPlanet(e.clientX, e.clientY);
-  if (e.button === 0 && hit >= 0 && sim.planets[hit]?.owner === myAddr() && targetMode === 'none') {
+  if (mode === 'play' && e.button === 0 && hit >= 0 && sim.planets[hit]?.owner === myAddr() && targetMode === 'none') {
     ptr.dragOriginPlanet = hit;
   }
 });
@@ -1281,7 +1552,7 @@ addEventListener('pointermove', (e) => {
   const dy = e.clientY - ptr.y;
   ptr.x = e.clientX;
   ptr.y = e.clientY;
-  if (mode !== 'play' || paused || signing) return;
+  if ((mode !== 'play' && mode !== 'spectate') || paused || signing) return;
   hovered = view.pickPlanet(e.clientX, e.clientY);
   canvas.style.cursor = hovered >= 0 ? 'pointer' : ptr.down ? 'grabbing' : 'grab';
   if (!ptr.down) return;
@@ -1297,19 +1568,19 @@ addEventListener('pointerup', (e) => {
   const btn = ptr.button;
   ptr.down = false;
   ptr.dragOriginPlanet = -1;
-  if (mode !== 'play' || paused || signing) return;
+  if ((mode !== 'play' && mode !== 'spectate') || paused || signing) return;
 
   const hit = view.pickPlanet(e.clientX, e.clientY);
-  if (btn === 0 && dragOrigin >= 0 && hit >= 0 && hit !== dragOrigin) {
+  if (mode === 'play' && btn === 0 && dragOrigin >= 0 && hit >= 0 && hit !== dragOrigin) {
     void issueDispatch([dragOrigin], hit, 0);
     return;
   }
-  if (btn === 2 && !wasMoved && hit >= 0 && selected.size > 0) {
+  if (mode === 'play' && btn === 2 && !wasMoved && hit >= 0 && selected.size > 0) {
     void issueDispatch([...selected], hit, 0);
     return;
   }
   if (btn === 0 && !wasMoved) {
-    if (targetMode !== 'none' && hit >= 0 && selected.size > 0) {
+    if (mode === 'play' && targetMode !== 'none' && hit >= 0 && selected.size > 0) {
       const m: FleetMission = targetMode === 'scout' ? 1 : 0;
       const isStealth = targetMode === 'stealth';
       targetMode = 'none';
@@ -1331,7 +1602,7 @@ addEventListener('pointerup', (e) => {
 });
 
 canvas.addEventListener('dblclick', (e) => {
-  if (mode !== 'play' || paused || signing) return;
+  if ((mode !== 'play' && mode !== 'spectate') || paused || signing) return;
   const hit = view.pickPlanet(e.clientX, e.clientY);
   if (hit >= 0) {
     selected.clear();
@@ -1344,31 +1615,32 @@ canvas.addEventListener('dblclick', (e) => {
 canvas.addEventListener(
   'wheel',
   (e) => {
-    if (mode !== 'play' || paused || signing) return;
+    if ((mode !== 'play' && mode !== 'spectate') || paused || signing) return;
     e.preventDefault();
     view.zoomCamera(e.deltaY, sim, [...selected][0] ?? -1);
   },
   { passive: false },
 );
 
-addEventListener('contextmenu', (e) => { if (mode === 'play') e.preventDefault(); });
+addEventListener('contextmenu', (e) => { if (mode === 'play' || mode === 'spectate') e.preventDefault(); });
 
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || signing) return;
   if (e.code === 'Escape') {
     if (view.surfacePlanetId >= 0) { view.exitSurfaceView(); updateDock(); }
     else if (targetMode !== 'none') { targetMode = 'none'; updateDock(); }
+    else if (mode === 'spectate') { returnToTitle(); }
     else if (mode === 'play') {
       if (paused) { paused = false; closeMenu(); }
       else showPauseMenu();
     }
     return;
   }
-  if (mode !== 'play' || paused) return;
+  if ((mode !== 'play' && mode !== 'spectate') || paused) return;
   keys.add(e.code);
   if (e.code === 'Space') { e.preventDefault(); view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190); }
   else if (e.code === 'KeyM') { snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; }
-  else if (e.code.startsWith('Digit')) {
+  else if (mode === 'play' && e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
     const pid = [...selected][0];
     if (n >= 1 && n <= 6 && pid !== undefined) void issueUpgrade(pid, (n - 1) as UpgradeKind);
@@ -1411,6 +1683,10 @@ $('#btn-admiral').onclick = () => {
 $('#btn-crank').onclick = () => void issueCrankArrivals();
 $('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 195);
 $('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
+$('#btn-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
+$('#btn-spec-join').onclick = () => returnToTitle();
+$('#btn-spec-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
+$('#btn-spec-menu').onclick = () => returnToTitle();
 $('#ledger-pill').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
 $('#btn-mute').onclick = () => { snd.start(); snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; };
 $('#btn-pause').onclick = () => showPauseMenu();
@@ -1422,8 +1698,8 @@ function frame(now: number): void {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
   lastNow = now;
 
-  // In persistent galaxy mode, the universe NEVER stops even when menu is open!
-  if (mode === 'play' && (gameKind === 'persistent' || (!paused && !signing))) {
+  // In persistent galaxy or spectator mode, the universe NEVER stops!
+  if ((mode === 'play' || mode === 'spectate') && (gameKind === 'persistent' || (!paused && !signing))) {
     if (!paused && !signing) {
       if (view.surfacePlanetId >= 0) {
         let wf = 0;
@@ -1445,9 +1721,13 @@ function frame(now: number): void {
     }
 
     const autoLedger = !stellar.status.rpcConnected;
-    if (sim.stepWallClock(dt, autoLedger, gameKind === 'practice')) {
-      runAdmiralKeeperTick();
-      drainSimEvents();
+    if (sim.stepWallClock(dt, autoLedger, mode === 'play' && gameKind === 'practice')) {
+      if (mode === 'play') {
+        runAdmiralKeeperTick();
+        drainSimEvents();
+      } else {
+        sim.events.length = 0;
+      }
     }
   }
 
@@ -1462,7 +1742,7 @@ function frame(now: number): void {
   }
 
   view.update(sim, dt, mode, selected, hovered);
-  if (mode === 'play') updateHudFrame();
+  if (mode === 'play' || mode === 'spectate') updateHudFrame();
 }
 
 (window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
