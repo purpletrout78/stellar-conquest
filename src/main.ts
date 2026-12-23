@@ -2140,13 +2140,24 @@ function showPauseMenu(): void {
   const btns = el('div', 'btns');
   const resume = el('button', 'btn go', 'Resume');
   resume.onclick = () => { paused = false; closeMenu(); };
+  const settle = el('button', 'btn', 'Settle Arrived Fleets');
+  settle.onclick = () => { paused = false; closeMenu(); void issueCrankArrivals(); };
+  const claim = el('button', 'btn', 'Claim $ASTRAL');
+  claim.onclick = () => { paused = false; closeMenu(); void issueClaimAstral(); };
+  const audio = el('button', 'btn', snd.muted ? 'Audio: Muted' : 'Audio: On');
+  audio.onclick = () => {
+    snd.start();
+    snd.muted = !snd.muted;
+    snd.applyLevels();
+    audio.textContent = snd.muted ? 'Audio: Muted' : 'Audio: On';
+  };
   const wallet = el('button', 'btn', 'Contract & TX Log');
   wallet.onclick = () => showWalletModal(() => showPauseMenu());
   const practice = el('button', 'btn', 'Practice vs AI Bots');
   practice.onclick = () => void startNewMatch('practice');
   const quit = el('button', 'btn', 'Title Screen');
   quit.onclick = () => returnToTitle();
-  btns.append(resume, wallet, practice, quit);
+  btns.append(resume, settle, claim, audio, wallet, practice, quit);
   card.append(btns);
   openMenu(true, card);
 }
@@ -3102,7 +3113,11 @@ addEventListener('keydown', (e) => {
     if (mode === 'play') focusHomeOrSelectedOwned();
     else view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190);
   }
-  else if (e.code === 'KeyM') { snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; }
+  else if (e.code === 'KeyM') {
+    snd.muted = !snd.muted;
+    snd.applyLevels();
+    toast(snd.muted ? 'Audio Muted (M)' : 'Audio Unmuted (M)', 1.4);
+  }
   else if (e.code === 'KeyL') { toggleLabels(); }
   else if (e.code === 'KeyH') { toggleHudUi(); }
   else if (mode === 'play' && e.code.startsWith('Digit')) {
@@ -3136,8 +3151,25 @@ $('#btn-surface').onclick = () => {
   updateDock();
 };
 $('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+const astralPill = document.querySelector<HTMLElement>('.res-pill.astral');
+if (astralPill) astralPill.onclick = () => void issueClaimAstral();
+
+function bindPanelCollapse(btnSelector: string, panelSelector: string): void {
+  const btn = document.querySelector<HTMLButtonElement>(btnSelector);
+  const panel = document.querySelector<HTMLElement>(panelSelector);
+  if (!btn || !panel) return;
+  btn.onclick = () => {
+    const collapsed = panel.classList.toggle('collapsed');
+    btn.textContent = collapsed ? '▸' : '▾';
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    snd.fx('ui');
+  };
+}
+bindPanelCollapse('#btn-toggle-worlds', '#my-worlds');
+bindPanelCollapse('#btn-toggle-admiral', '#admiral-box');
+bindPanelCollapse('#btn-toggle-feed', '#feed');
+
 $('#btn-reveal').onclick = () => void issueRevealStealth();
-$('#btn-claim').onclick = () => void issueClaimAstral();
 $('#btn-admiral').onclick = () => {
   paused = true;
   showAdmiralModal(() => {
@@ -3145,15 +3177,10 @@ $('#btn-admiral').onclick = () => {
     closeMenu();
   });
 };
-$('#btn-crank').onclick = () => void issueCrankArrivals();
-$('#btn-home').onclick = () => focusHomeOrSelectedOwned();
 $('#btn-labels').onclick = () => toggleLabels();
 $('#btn-hide-ui').onclick = () => toggleHudUi();
 $('#btn-prev-world').onclick = () => cycleControlledPlanet(-1);
 $('#btn-next-world').onclick = () => cycleControlledPlanet(1);
-$('#btn-wallet').textContent = 'TX Log';
-$('#btn-wallet').title = 'Soroban Contract & Transaction Log';
-$('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
 $('#btn-help').onclick = () => { paused = true; showHowToPlayModal(() => { paused = false; closeMenu(); }); };
 $('#btn-spec-join').onclick = () => returnToTitle();
 $('#btn-spec-labels').onclick = () => toggleLabels();
@@ -3162,7 +3189,6 @@ $('#btn-spec-help').onclick = () => { paused = true; showHowToPlayModal(() => { 
 $('#btn-spec-menu').onclick = () => returnToTitle();
 $('#btn-show-ui').onclick = () => toggleHudUi();
 $('#ledger-pill').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
-$('#btn-mute').onclick = () => { snd.start(); snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; };
 $('#btn-pause').onclick = () => showPauseMenu();
 
 // Main loop

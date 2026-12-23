@@ -17,7 +17,7 @@
         <div class="res-pill alloy" title="Alloy — builds ships & structures"><i></i><b id="r-alloy">0</b><small id="ri-alloy">+0/L</small></div>
         <div class="res-pill crystal" title="Crystal — powers shields & warp gates"><i></i><b id="r-crystal">0</b><small id="ri-crystal">+0/L</small></div>
         <div class="res-pill flux" title="Astral Flux — fuels Overdrive & Relic tech"><i></i><b id="r-flux">0</b><small id="ri-flux">+0/L</small></div>
-        <div class="res-pill astral" title="On-Chain $ASTRAL Game Currency (earned on capture/explore)"><i></i><b id="r-astral">0</b><small>$ASTRAL</small></div>
+        <div class="res-pill astral" title="Click to Claim earned $ASTRAL rewards on-chain"><i></i><b id="r-astral">0</b><small>$ASTRAL</small></div>
       </div>
       <button id="ledger-pill" type="button" title="Open Stellar Network & Wallet Panel">
         <span class="dot"></span>
@@ -32,6 +32,7 @@
           <div id="my-worlds-nav">
             <button id="btn-prev-world" type="button" title="Cycle controlled planets (Tab / Shift+Tab)">‹</button>
             <button id="btn-next-world" type="button" title="Cycle controlled planets (Tab / Shift+Tab)">›</button>
+            <button id="btn-toggle-worlds" class="panel-collapse" type="button" title="Collapse/Expand My Worlds" aria-expanded="true">▾</button>
           </div>
         </div>
         <div id="my-worlds-list"></div>
@@ -51,26 +52,27 @@
     <div id="tr">
       <div id="top-actions">
         <button id="btn-reveal" type="button" hidden class="admiral-on" title="Reveal arrived Stealth Fleet on Soroban">◈ Reveal</button>
-        <button id="btn-claim" type="button" title="Claim earned $ASTRAL rewards on-chain">Claim $ASTRAL</button>
         <button id="btn-admiral" type="button" title="Configure On-Chain AI Admiral Doctrine (Offline Defense)">AI Admiral</button>
-        <button id="btn-crank" type="button" title="Settle arrived fleets on Stellar (wallet-confirmed)">Settle</button>
-        <button id="btn-home" type="button" title="Center camera on Homeworld (Space)">Home</button>
         <button id="btn-labels" type="button" title="Toggle Planet & Fleet Labels (L)">Labels</button>
         <button id="btn-hide-ui" type="button" title="Hide HUD for Clean View (H)">Hide UI</button>
-        <button id="btn-wallet" type="button" title="Stellar Wallet & Soroban Contract">Wallet</button>
-        <button id="btn-help" type="button" title="How to Play & Controls">Help</button>
-        <button id="btn-mute" type="button" title="Toggle Audio (M)">Audio</button>
-        <button id="btn-pause" type="button" title="Menu / Pause (Esc)">Menu</button>
+        <button id="btn-help" type="button" title="How to Play">?</button>
+        <button id="btn-pause" type="button" title="Menu / Audio / TX Log / Settle (Esc)">☰ Menu</button>
       </div>
       <div id="admiral-box" hidden>
         <div id="admiral-head">
           <span id="admiral-state">AI ADMIRAL · STANDBY</span>
-          <small id="admiral-budget">0/150A · 0/50 $ASTRAL</small>
+          <div class="head-right">
+            <small id="admiral-budget">0/150A · 0/50 $ASTRAL</small>
+            <button id="btn-toggle-admiral" class="panel-collapse" type="button" title="Collapse/Expand AI Admiral" aria-expanded="true">▾</button>
+          </div>
         </div>
         <div id="admiral-act">Manual control — click AI Admiral to arm offline defense.</div>
       </div>
       <div id="feed">
-        <div id="feed-head">Live Galaxy &amp; Stellar TX Feed</div>
+        <div id="feed-head">
+          <span>Live Galaxy &amp; Stellar TX Feed</span>
+          <button id="btn-toggle-feed" class="panel-collapse" type="button" title="Collapse/Expand Feed" aria-expanded="true">▾</button>
+        </div>
         <ul id="feed-list"></ul>
       </div>
     </div>
