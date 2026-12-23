@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BIOMES, FACTIONS } from './defs';
 import {
   GALAXY_RADIUS,
+  getBlackHoleOrbitPos,
   getPlanetOrbitPos,
   getSystemOrbitPos,
   samplePlanetTerrain,
@@ -1304,9 +1305,11 @@ export class PlanetSurfaceScene {
       this.celestialGroup.add(pGrp);
     }
 
-    // 5. Real Supermassive Core Black Hole + 3 Rogue Black Holes at their TRUE galactic directions!
+    // 5. Real Supermassive Core Black Hole + 3 Rogue Black Holes at their TRUE live galactic directions!
+    const bhPos = { x: 0, y: 0, z: 0 };
     for (const bh of sim.blackHoles) {
-      rel.set(bh.x - myPos.x, bh.y - myPos.y, bh.z - myPos.z);
+      getBlackHoleOrbitPos(bh, galaxyTime, bhPos);
+      rel.set(bhPos.x - myPos.x, bhPos.y - myPos.y, bhPos.z - myPos.z);
       const dist = rel.length();
       if (dist < 1e-3) continue;
       rel.divideScalar(dist).applyQuaternion(galToSkyQuat);

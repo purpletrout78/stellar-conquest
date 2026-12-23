@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { FACTIONS } from './defs';
-import { GALAXY_RADIUS, getPlanetOrbitPos, getSystemOrbitPos } from './galaxy';
+import { GALAXY_RADIUS, getBlackHoleOrbitPos, getPlanetOrbitPos, getSystemOrbitPos } from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
 import type { FleetSim, Sim, SimEvent } from './sim';
@@ -31,6 +31,7 @@ interface ShockRing {
 }
 
 interface BlackHoleVis {
+  group: T.Group;
   disk: T.Mesh;
   halo: T.Mesh;
 }
@@ -369,7 +370,7 @@ export class GalaxyView {
       );
       grp.add(danger);
 
-      this.blackHoleVis.push({ disk, halo: lensing });
+      this.blackHoleVis.push({ group: grp, disk, halo: lensing });
       this.scene.add(grp);
     }
 
@@ -736,8 +737,9 @@ export class GalaxyView {
     } else if (ev.type === 'blackhole') {
       const bh = sim.blackHoles[ev.bhId];
       if (bh) {
-        this.spawnRing(bh.x, bh.y, bh.z, bh.dangerRadius, 0xf43f5e, 1.0);
-        this.spawnBurst(bh.x, bh.y, bh.z, 30, 0xf43f5e, 18, 0.9);
+        getBlackHoleOrbitPos(bh, this.time, v1);
+        this.spawnRing(v1.x, v1.y, v1.z, bh.dangerRadius, 0xf43f5e, 1.0);
+        this.spawnBurst(v1.x, v1.y, v1.z, 30, 0xf43f5e, 18, 0.9);
       }
       if (!this.calm) this.shake = Math.min(1, this.shake + 0.45);
     } else if (ev.type === 'battle') {
@@ -767,10 +769,15 @@ export class GalaxyView {
       sky.position.copy(this.cam.position);
     }
 
-    // Subtle galactic background spin + swirling Black Hole accretion disks
+    // Subtle galactic background spin + orbiting minor Black Holes & swirling accretion disks
     this.galaxyStars.rotation.y += dt * 0.002;
     this.nebulaGroup.rotation.y += dt * 0.0015;
-    for (const bhv of this.blackHoleVis) {
+    for (let i = 0; i < this.blackHoleVis.length; i++) {
+      const bhv = this.blackHoleVis[i];
+      const bh = sim.blackHoles[i];
+      if (bh) {
+        getBlackHoleOrbitPos(bh, this.time, bhv.group.position);
+      }
       (bhv.disk.material as T.ShaderMaterial).uniforms.uTime.value = this.time;
       bhv.halo.quaternion.copy(this.cam.quaternion);
     }
@@ -788,7 +795,8 @@ export class GalaxyView {
       const posAttr = this.bhOrbitStars.geometry.attributes.position as T.BufferAttribute;
       for (let i = 0; i < this.bhStarOrbits.length; i++) {
         const st = this.bhStarOrbits[i];
-        const bh = sim.blackHoles[st.bhIdx];
+        const bhPos = this.blackHoleVis[st.bhIdx]?.group.position;
+        if (!bhPos) continue;
         const M = st.m0 + this.time * st.n;
         // 2-step Newton solver for Kepler's Equation E - e*sin(E) = M (stars accelerate at periapsis!)
         let E = M + st.e * Math.sin(M);
@@ -817,7 +825,7 @@ export class GalaxyView {
         const wx = rx * cosL - iz * sinL;
         const wz = rx * sinL + iz * cosL;
 
-        posAttr.setXYZ(i, bh.x + wx, bh.y + iy, bh.z + wz);
+        posAttr.setXYZ(i, bhPos.x + wx, bhPos.y + iy, bhPos.z + wz);
       }
       posAttr.needsUpdate = true;
     }

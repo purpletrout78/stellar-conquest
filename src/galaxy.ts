@@ -331,6 +331,31 @@ export function getSystemOrbitPos(
   out.z = Math.sin(ang) * r;
 }
 
+/**
+ * Live galactic orbital position of a Black Hole around the Supermassive Core Black Hole (0, 0, 0).
+ * The Supermassive Core remains anchored at (0, 0, 0), while minor (rogue) Black Holes revolve
+ * with the same Keplerian differential angular velocity (ω ∝ 1 / r^1.15) as Star Systems.
+ */
+export function getBlackHoleOrbitPos(
+  bh: BlackHoleBlueprint,
+  tSec: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const r = Math.hypot(bh.x, bh.z);
+  if (bh.isSupermassive || r < 8) {
+    out.x = bh.x;
+    out.y = bh.y;
+    out.z = bh.z;
+    return;
+  }
+  const ang0 = Math.atan2(bh.z, bh.x);
+  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const ang = ang0 + tSec * omega;
+  out.x = Math.cos(ang) * r;
+  out.y = bh.y;
+  out.z = Math.sin(ang) * r;
+}
+
 /** Live orbital world position of a planet around its moving parent Sun at elapsed time `tSec`. */
 export function getPlanetOrbitPos(
   bp: PlanetBlueprint,

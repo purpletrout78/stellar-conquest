@@ -529,6 +529,102 @@ function myHomePlanetId(): number {
   return mine ? mine.id : sim.homeworldForFaction(playerFaction);
 }
 
+let lastMyWorldsSig = '';
+
+/** Return all planets owned by the active player, with homeworld first then ascending ID. */
+function getMyOwnedPlanets() {
+  const addr = myAddr();
+  const homeId = sim.homeworldForFaction(playerFaction);
+  return sim.planets
+    .filter((p) => p.owner === addr)
+    .sort((a, b) => (a.id === homeId ? -1 : b.id === homeId ? 1 : a.id - b.id));
+}
+
+/** Select a planet, exit Surface View if active, smoothly center camera on it, and refresh dock. */
+function selectAndFocusPlanet(planetId: number, zoomDist = 135): void {
+  selected.clear();
+  selected.add(planetId);
+  if (view.surfacePlanetId >= 0) view.exitSurfaceView();
+  view.focusPlanet(sim, planetId, zoomDist);
+  snd.fx('select');
+  updateDock();
+}
+
+/** Cycle through controlled planets in order (+1 next, -1 prev). */
+function cycleControlledPlanet(dir: 1 | -1): void {
+  if (mode !== 'play') return;
+  const owned = getMyOwnedPlanets();
+  if (owned.length === 0) return;
+  const curId = [...selected][0];
+  const idx = owned.findIndex((p) => p.id === curId);
+  const nextIdx = idx === -1 ? (dir === 1 ? 0 : owned.length - 1) : (idx + dir + owned.length) % owned.length;
+  selectAndFocusPlanet(owned[nextIdx].id, 135);
+}
+
+/** Focus the currently selected owned planet, or the first owned planet if none is selected. */
+function focusHomeOrSelectedOwned(): void {
+  const owned = getMyOwnedPlanets();
+  if (owned.length === 0) {
+    view.focusPlanet(sim, myHomePlanetId(), 135);
+    return;
+  }
+  const curId = [...selected][0];
+  const curOwned = owned.find((p) => p.id === curId);
+  selectAndFocusPlanet((curOwned ?? owned[0]).id, 135);
+}
+
+/** Update the compact My Worlds navigator panel only when its signature changes. */
+function updateMyWorldsPanel(): void {
+  const panel = $('#my-worlds');
+  if (mode !== 'play') {
+    panel.hidden = true;
+    lastMyWorldsSig = '';
+    return;
+  }
+  const owned = getMyOwnedPlanets();
+  if (owned.length === 0) {
+    panel.hidden = true;
+    lastMyWorldsSig = '';
+    return;
+  }
+  panel.hidden = false;
+
+  const addr = myAddr();
+  const threatened = new Set<number>();
+  for (const f of sim.fleets) {
+    if (f.owner !== addr && f.mission === 0 && (!f.isStealth || f.revealed)) {
+      threatened.add(f.toPlanet);
+    }
+  }
+
+  const curSel = [...selected][0] ?? -1;
+  const sig = owned
+    .map((p) => `${p.id}:${p.ships}:${p.id === curSel ? 1 : 0}:${threatened.has(p.id) ? 1 : 0}`)
+    .join('|');
+  if (sig === lastMyWorldsSig) return;
+  lastMyWorldsSig = sig;
+
+  $('#my-worlds-title').textContent = `MY WORLDS (${owned.length})`;
+  const list = $('#my-worlds-list');
+  list.replaceChildren(
+    ...owned.map((p) => {
+      const btn = el('button', p.id === curSel ? 'world-pill active' : 'world-pill') as HTMLButtonElement;
+      btn.type = 'button';
+      const name = el('span', 'world-name', p.def.name);
+      const meta = el('span', 'world-meta');
+      if (threatened.has(p.id)) {
+        const threat = el('span', 'world-threat', '⚔');
+        threat.title = 'Enemy fleet incoming!';
+        meta.append(threat);
+      }
+      meta.append(el('span', 'world-ships', `🛡 ${p.ships}`));
+      btn.append(name, meta);
+      btn.onclick = () => selectAndFocusPlanet(p.id, 135);
+      return btn;
+    }),
+  );
+}
+
 // ---- Mandatory Wallet Confirmation Popup ----
 stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
   new Promise<boolean>((resolve) => {
@@ -1844,6 +1940,7 @@ function updateHudFrame(): void {
   }
 
   ensurePlanetTags();
+  updateMyWorldsPanel();
   for (let i = 0; i < sim.planets.length; i++) {
     const p = sim.planets[i];
     const tag = planetTags[i];
@@ -2097,8 +2194,17 @@ addEventListener('keydown', (e) => {
     return;
   }
   if ((mode !== 'play' && mode !== 'spectate') || paused) return;
+  if (e.code === 'Tab' && mode === 'play') {
+    e.preventDefault();
+    cycleControlledPlanet(e.shiftKey ? -1 : 1);
+    return;
+  }
   keys.add(e.code);
-  if (e.code === 'Space') { e.preventDefault(); view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190); }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (mode === 'play') focusHomeOrSelectedOwned();
+    else view.focusPlanet(sim, [...selected][0] ?? myHomePlanetId(), 190);
+  }
   else if (e.code === 'KeyM') { snd.muted = !snd.muted; snd.applyLevels(); $('#btn-mute').textContent = snd.muted ? 'Muted' : 'Audio'; }
   else if (mode === 'play' && e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
@@ -2141,7 +2247,9 @@ $('#btn-admiral').onclick = () => {
   });
 };
 $('#btn-crank').onclick = () => void issueCrankArrivals();
-$('#btn-home').onclick = () => view.focusPlanet(sim, myHomePlanetId(), 195);
+$('#btn-home').onclick = () => focusHomeOrSelectedOwned();
+$('#btn-prev-world').onclick = () => cycleControlledPlanet(-1);
+$('#btn-next-world').onclick = () => cycleControlledPlanet(1);
 $('#btn-wallet').textContent = 'TX Log';
 $('#btn-wallet').title = 'Soroban Contract & Transaction Log';
 $('#btn-wallet').onclick = () => { paused = true; showWalletModal(() => { paused = false; closeMenu(); }); };
