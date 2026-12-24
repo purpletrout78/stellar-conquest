@@ -14,12 +14,12 @@
     <!-- Top-Left: Resources & Stellar Ledger Clock -->
     <div id="tl">
       <div id="res">
-        <div class="res-pill alloy" title="Alloy — builds ships & structures"><i></i><b id="r-alloy">0</b><small id="ri-alloy">+0/L</small></div>
-        <div class="res-pill crystal" title="Crystal — powers shields & warp gates"><i></i><b id="r-crystal">0</b><small id="ri-crystal">+0/L</small></div>
-        <div class="res-pill flux" title="Astral Flux — fuels Overdrive & Relic tech"><i></i><b id="r-flux">0</b><small id="ri-flux">+0/L</small></div>
-        <div class="res-pill astral" title="Click to Claim earned $ASTRAL rewards on-chain"><i></i><b id="r-astral">0</b><small>$ASTRAL</small></div>
+        <div class="res-pill alloy" data-tip="Alloy — builds ships, orbital stations &amp; structures"><i></i><b id="r-alloy">0</b><small id="ri-alloy">+0/L</small></div>
+        <div class="res-pill crystal" data-tip="Crystal — powers Aegis shields &amp; warp gates"><i></i><b id="r-crystal">0</b><small id="ri-crystal">+0/L</small></div>
+        <div class="res-pill flux" data-tip="Astral Flux — fuels Overdrive &amp; Relic tech"><i></i><b id="r-flux">0</b><small id="ri-flux">+0/L</small></div>
+        <div class="res-pill astral" data-tip="Claimable $ASTRAL — click to mint earned rewards on-chain" tabindex="0"><i></i><b id="r-astral">0</b><small>$ASTRAL</small></div>
       </div>
-      <button id="ledger-pill" type="button" title="Open Stellar Network & Wallet Panel">
+      <button id="ledger-pill" type="button" data-tip="Stellar Ledger Clock — click to open Network &amp; Wallet panel">
         <span class="dot"></span>
         <span id="ledger-mode">TESTNET</span>
         <b id="ledger-num">L#—</b>
@@ -30,9 +30,9 @@
         <div id="my-worlds-head">
           <span id="my-worlds-title">MY WORLDS (0)</span>
           <div id="my-worlds-nav">
-            <button id="btn-prev-world" type="button" title="Cycle controlled planets (Tab / Shift+Tab)">‹</button>
-            <button id="btn-next-world" type="button" title="Cycle controlled planets (Tab / Shift+Tab)">›</button>
-            <button id="btn-toggle-worlds" class="panel-collapse" type="button" title="Collapse/Expand My Worlds" aria-expanded="true">▾</button>
+            <button id="btn-prev-world" type="button" data-tip="Previous controlled world (Shift+Tab)">‹</button>
+            <button id="btn-next-world" type="button" data-tip="Next controlled world (Tab)">›</button>
+            <button id="btn-toggle-worlds" class="panel-collapse" type="button" data-tip="Collapse or expand My Worlds" aria-expanded="true">▾</button>
           </div>
         </div>
         <div id="my-worlds-list"></div>
@@ -51,19 +51,19 @@
     <!-- Top-Right: Controls & Live Stellar TX Feed -->
     <div id="tr">
       <div id="top-actions">
-        <button id="btn-reveal" type="button" hidden class="admiral-on" title="Reveal arrived Stealth Fleet on Soroban">◈ Reveal</button>
-        <button id="btn-admiral" type="button" title="Configure On-Chain AI Admiral Doctrine (Offline Defense)">AI Admiral</button>
-        <button id="btn-labels" type="button" title="Toggle Planet & Fleet Labels (L)">Labels</button>
-        <button id="btn-hide-ui" type="button" title="Hide HUD for Clean View (H)">Hide UI</button>
-        <button id="btn-help" type="button" title="How to Play">?</button>
-        <button id="btn-pause" type="button" title="Menu / Audio / TX Log / Settle (Esc)">☰ Menu</button>
+        <button id="btn-reveal" type="button" hidden class="admiral-on" data-tip="Reveal arrived Stealth Fleet on Soroban">◈ Reveal</button>
+        <button id="btn-admiral" type="button" data-tip="Configure On-Chain AI Admiral Doctrine (Offline Defense)">AI Admiral</button>
+        <button id="btn-labels" type="button" data-tip="Toggle Planet &amp; Fleet Labels (L)">Labels</button>
+        <button id="btn-hide-ui" type="button" data-tip="Hide HUD for Clean View (H)">Hide UI</button>
+        <button id="btn-help" type="button" data-tip="How to Play &amp; Controls">?</button>
+        <button id="btn-pause" type="button" data-tip="Menu, Audio, TX Log &amp; Settle (Esc)">☰ Menu</button>
       </div>
       <div id="admiral-box" hidden>
         <div id="admiral-head">
           <span id="admiral-state">AI ADMIRAL · STANDBY</span>
           <div class="head-right">
             <small id="admiral-budget">0/150A · 0/50 $ASTRAL</small>
-            <button id="btn-toggle-admiral" class="panel-collapse" type="button" title="Collapse/Expand AI Admiral" aria-expanded="true">▾</button>
+            <button id="btn-toggle-admiral" class="panel-collapse" type="button" data-tip="Collapse or expand AI Admiral" aria-expanded="true">▾</button>
           </div>
         </div>
         <div id="admiral-act">Manual control — click AI Admiral to arm offline defense.</div>
@@ -71,7 +71,7 @@
       <div id="feed">
         <div id="feed-head">
           <span>Live Galaxy &amp; Stellar TX Feed</span>
-          <button id="btn-toggle-feed" class="panel-collapse" type="button" title="Collapse/Expand Feed" aria-expanded="true">▾</button>
+          <button id="btn-toggle-feed" class="panel-collapse" type="button" data-tip="Collapse or expand Feed" aria-expanded="true">▾</button>
         </div>
         <ul id="feed-list"></ul>
       </div>
@@ -123,35 +123,38 @@
     <!-- Bottom Planetary Command Dock -->
     <div id="dock" hidden>
       <div id="dock-head">
-        <div>
+        <div class="dock-planet">
           <b id="p-name">Nova Terra</b>
           <span id="p-biome">Terran Garden</span>
-          <span id="p-rich"></span>
+          <span id="p-rich" data-tip="Planet resource richness rating"></span>
           <span id="p-owner"></span>
         </div>
         <div id="p-stats">
-          <span id="p-ships">30 ships</span>
-          <span id="p-rates">+6A +5C +1F /L</span>
-          <span id="p-def">DEF 100%</span>
-          <button id="btn-surface" type="button" class="mini-btn">Surface View</button>
-          <button id="btn-follow" type="button" class="mini-btn" title="Lock camera to track this planet's orbit (F)">◎ Follow</button>
-          <button id="btn-toggle-dock" type="button" class="panel-toggle" aria-expanded="true" title="Collapse or expand planet command bar">▾</button>
+          <span id="p-ships" data-tip="Current garrison ships and maximum capacity">30 ships</span>
+          <span id="p-rates" data-tip="Per-ledger Alloy, Crystal &amp; Flux income from this world">+6A +5C +1F /L</span>
+          <span id="p-def" data-tip="Planetary armor multiplier from biome &amp; Aegis Shields">DEF 100%</span>
+          <button id="btn-surface" type="button" class="mini-btn" data-tip="Land in 3D Orbital Horizon Surface View (or double-click planet)">🌍 Surface</button>
+          <button id="btn-follow" type="button" class="mini-btn" data-tip="Lock camera to track this planet's orbit (F)">◎ Follow</button>
+          <button id="btn-toggle-dock" type="button" class="panel-toggle" aria-expanded="true" data-tip="Collapse or expand planet command bar">▾</button>
         </div>
       </div>
 
       <div id="dock-controls">
         <div id="ratio-bar">
-          <span>Fleet:</span>
-          <button type="button" data-r="0.25">25%</button>
-          <button type="button" data-r="0.5" class="on">50%</button>
-          <button type="button" data-r="0.75">75%</button>
-          <button type="button" data-r="1">100%</button>
-          <button type="button" id="btn-harvest" class="mini-btn gold-outline">Harvest Yield</button>
-          <button type="button" id="btn-astral-boost" class="mini-btn astral-outline" title="Burn 25 $ASTRAL for +15 ships">+15 (25 $ASTRAL)</button>
-          <button type="button" id="btn-scout" class="mini-btn cyan-outline">Explore Planet</button>
-          <button type="button" id="btn-stealth" class="mini-btn violet-outline">Stealth Ambush</button>
-          <button type="button" id="btn-station" class="mini-btn cyan-outline" title="Deploy Deep-Space Defense Station (120A · 90C · 25F)">+ Station</button>
-          <button type="button" id="btn-target" class="target-btn">Send Fleet</button>
+          <div class="ratio-seg" data-tip="Percentage of garrison ships to dispatch">
+            <button type="button" data-r="0.25">25%</button>
+            <button type="button" data-r="0.5" class="on">50%</button>
+            <button type="button" data-r="0.75">75%</button>
+            <button type="button" data-r="1">100%</button>
+          </div>
+          <button type="button" id="btn-target" class="target-btn" data-tip="Send attack or reinforcement fleet — click a target world or drag from planet">🚀 Send</button>
+          <div class="dock-ops">
+            <button type="button" id="btn-harvest" class="mini-btn gold-outline" data-tip="Collect accrued ledger resources + orbital survey bonus (+5 $ASTRAL)">⛏ Harvest</button>
+            <button type="button" id="btn-astral-boost" class="mini-btn astral-outline" data-tip="Burn 25 $ASTRAL for an instant +15 Vanguard ship drop">✦ +15</button>
+            <button type="button" id="btn-scout" class="mini-btn cyan-outline" data-tip="Send fast exploration scout to uncover resource caches">🔭 Scout</button>
+            <button type="button" id="btn-stealth" class="mini-btn violet-outline" data-tip="Launch SHA-256 commit-reveal cloaked ambush (hides fleet strength until arrival)">◈ Stealth</button>
+            <button type="button" id="btn-station" class="mini-btn cyan-outline" data-tip="Deploy orbiting Space Defense Station within cyan perimeter (240A·180C·55F · 1 per 2 worlds)">🛰 Base</button>
+          </div>
         </div>
         <div id="actions"></div>
       </div>

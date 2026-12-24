@@ -1,4 +1,5 @@
 import {
+  Account,
   Address,
   BASE_FEE,
   Contract,
@@ -534,8 +535,9 @@ export class StellarBridge {
     if (this.practiceLocalOnly || !this.contractId || !this.rpcConnected) return;
     try {
       const sourcePub = this.ownerAddress || Keypair.random().publicKey();
-      const sourceAccount = await this.rpcServer.getAccount(sourcePub).catch(() => null);
-      if (!sourceAccount) return;
+      const sourceAccount = this.ownerAddress
+        ? (await this.rpcServer.getAccount(sourcePub).catch(() => null)) ?? new Account(sourcePub, '0')
+        : new Account(sourcePub, '0');
       const contract = new Contract(this.contractId);
       const tx = new TransactionBuilder(sourceAccount, {
         fee: BASE_FEE,
@@ -683,8 +685,8 @@ export class StellarBridge {
     const addr = ownerAddr || this.ownerAddress;
     if (!addr || !this.contractId || !this.rpcConnected) return null;
     try {
-      const sourceAccount = await this.rpcServer.getAccount(addr).catch(() => null);
-      if (!sourceAccount) return null;
+      const sourceAccount =
+        (await this.rpcServer.getAccount(addr).catch(() => null)) ?? new Account(addr, '0');
       const contract = new Contract(this.contractId);
       const tx = new TransactionBuilder(sourceAccount, {
         fee: BASE_FEE,
@@ -729,8 +731,8 @@ export class StellarBridge {
     const addr = ownerAddr || this.ownerAddress;
     if (!addr || !this.contractId || !this.rpcConnected) return null;
     try {
-      const sourceAccount = await this.rpcServer.getAccount(addr).catch(() => null);
-      if (!sourceAccount) return null;
+      const sourceAccount =
+        (await this.rpcServer.getAccount(addr).catch(() => null)) ?? new Account(addr, '0');
       const contract = new Contract(this.contractId);
       const tx = new TransactionBuilder(sourceAccount, {
         fee: BASE_FEE,

@@ -711,12 +711,17 @@ function getMyOwnedPlanets() {
     .sort((a, b) => (a.id === homeId ? -1 : b.id === homeId ? 1 : a.id - b.id));
 }
 
+/** Smoothly focus the camera on a planet without changing selection. */
+function focusPlanet(planetId: number, zoomDist = 135): void {
+  view.focusPlanet(sim, planetId, zoomDist);
+}
+
 /** Select a planet, exit Surface View if active, smoothly center camera on it, and refresh dock. */
 function selectAndFocusPlanet(planetId: number, zoomDist = 135): void {
   selected.clear();
   selected.add(planetId);
   if (view.surfacePlanetId >= 0) view.exitSurfaceView();
-  view.focusPlanet(sim, planetId, zoomDist);
+  focusPlanet(planetId, zoomDist);
   snd.fx('select');
   updateDock();
 }
@@ -1326,6 +1331,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
 }
 
 function returnToTitle(): void {
+  (view as { exitShipCam?: () => void }).exitShipCam?.();
   view.exitSurfaceView();
   mode = 'title';
   stellar.practiceLocalOnly = false;
@@ -1333,7 +1339,8 @@ function returnToTitle(): void {
   snd.playing = false;
   setHudUiHidden(false);
   hud.hidden = true;
-  hud.classList.remove('spectating');
+  hud.classList.remove('spectating', 'ship-cam', 'surface-cam');
+  $('#ship-cam-bar').hidden = true;
   $('#spectate-bar').hidden = true;
   selected.clear();
   showTitleMenu();
@@ -1784,7 +1791,25 @@ async function issueCrankArrivals(): Promise<void> {
 
 function drainSimEvents(): void {
   const evs = sim.events.splice(0, sim.events.length);
-  for (const ev of evs) handleEvent(ev);
+  const canAutoFocus =
+    mode === 'play' &&
+    view.surfacePlanetId < 0 &&
+    ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) < 0;
+  let arrivalPlanetId = -1;
+  for (const ev of evs) {
+    handleEvent(ev);
+    if (!canAutoFocus) continue;
+    if (ev.type === 'battle' && (ev.attackerOwner === myAddr() || ev.attackerFaction === playerFaction)) {
+      arrivalPlanetId = ev.planetId;
+    } else if (ev.type === 'reinforce' && ev.faction === playerFaction) {
+      arrivalPlanetId = ev.planetId;
+    } else if (ev.type === 'explore' && (ev.owner === myAddr() || ev.faction === playerFaction)) {
+      arrivalPlanetId = ev.planetId;
+    }
+  }
+  if (arrivalPlanetId >= 0) {
+    focusPlanet(arrivalPlanetId);
+  }
 }
 
 function handleEvent(ev: SimEvent): void {
@@ -2546,20 +2571,27 @@ function updateLedgerHud(): void {
   $('#ledger-sec').textContent = `+${elapsedMs}ms`;
 }
 
+const ACTION_ICONS = ['⛏', '🏭', '🛡', '🌀', '⚡', '🔥'] as const;
+
 function buildActionButtons(): void {
   const wrap = $('#actions');
   wrap.replaceChildren();
-  for (const act of ACTIONS) {
+  ACTIONS.forEach((act) => {
     const btn = el('button', 'act-btn') as HTMLButtonElement;
     btn.dataset.kind = String(act.kind);
-    btn.title = act.desc;
-    btn.innerHTML = `<div class="act-top"><span>${act.name}</span><kbd>${act.key}</kbd></div><div class="act-cost"></div><div class="act-lvl"></div>`;
+    btn.dataset.tip = `${act.desc} (Hotkey: ${act.key})`;
+    btn.innerHTML =
+      `<div class="act-top">` +
+      `<span class="act-name"><span class="act-ico">${ACTION_ICONS[act.kind]}</span>${act.name}</span>` +
+      `<kbd>${act.key}</kbd>` +
+      `</div>` +
+      `<div class="act-meta"><span class="act-cost"></span><span class="act-lvl"></span></div>`;
     btn.onclick = () => {
       const pid = [...selected][0];
       if (pid !== undefined) void issueUpgrade(pid, act.kind);
     };
     wrap.append(btn);
-  }
+  });
 }
 
 type FollowView = { followPlanetId?: number; setFollowPlanet?: (id: number) => void };
@@ -2582,6 +2614,7 @@ function toggleFollowSelectedPlanet(): void {
 }
 
 function updateDock(): void {
+  hud.classList.toggle('surface-cam', view.surfacePlanetId >= 0);
   const selectedId = [...selected][0];
   (view as { setStationBuildMode?: (active: boolean, ownerAddr: string, originPlanetId?: number) => void }).setStationBuildMode?.(
     mode === 'play' && targetMode === 'station',
@@ -2614,17 +2647,17 @@ function updateDock(): void {
 
   const defStatus =
     p.ships <= 0
-      ? '0 troops · UNDEFENDED'
+      ? '0 troops · OPEN'
       : isMine
-        ? `🛡 ${p.ships} / ${sim.planetCap(p)} friendly`
+        ? `🛡 ${p.ships}/${sim.planetCap(p)}`
         : p.faction === 0
-          ? `⚔ ${p.ships} neutral guards`
-          : `⚔ ${p.ships} enemy defenders`;
+          ? `⚔ ${p.ships} neutral`
+          : `⚔ ${p.ships} enemy`;
   $('#p-ships').textContent = defStatus;
   $('#p-rates').textContent = `+${rates.alloy}A +${rates.crystal}C +${rates.flux}F /L`;
   $('#p-def').textContent = `ARMOR ${100 + p.shield * 28 + b.defenseBonus}%`;
 
-  $('#btn-surface').textContent = view.surfacePlanetId === p.id ? 'Exit Surface' : 'Surface View';
+  $('#btn-surface').textContent = view.surfacePlanetId === p.id ? 'Exit Surface' : '🌍 Surface';
   syncFollowButton(p.id);
 
   const controls = $('#dock-controls');
@@ -2632,11 +2665,11 @@ function updateDock(): void {
   if (!isMine) return;
 
   $('#btn-target').classList.toggle('armed', targetMode === 'attack');
-  $('#btn-target').textContent = targetMode === 'attack' ? 'Click Target…' : 'Send Fleet';
+  $('#btn-target').textContent = targetMode === 'attack' ? 'Click Target…' : '🚀 Send';
   $('#btn-scout').classList.toggle('armed', targetMode === 'scout');
-  $('#btn-scout').textContent = targetMode === 'scout' ? 'Click to Explore…' : 'Explore Planet';
+  $('#btn-scout').textContent = targetMode === 'scout' ? 'Click Target…' : '🔭 Scout';
   $('#btn-stealth').classList.toggle('armed', targetMode === 'stealth');
-  $('#btn-stealth').textContent = targetMode === 'stealth' ? 'Click Stealth Target…' : 'Stealth Ambush';
+  $('#btn-stealth').textContent = targetMode === 'stealth' ? 'Click Target…' : '◈ Stealth';
   const btnStation = document.querySelector<HTMLButtonElement>('#btn-station');
   if (btnStation) {
     const owner = myAddr();
@@ -2644,8 +2677,8 @@ function updateDock(): void {
     const maxStations = maxStationsForPlanets(ownedCount);
     const liveStations = sim.stations.filter((st) => st.owner === owner && st.hp > 0).length;
     btnStation.classList.toggle('armed', targetMode === 'station');
-    btnStation.textContent = targetMode === 'station' ? 'Click in Range…' : `+ Station (${liveStations}/${maxStations})`;
-    btnStation.title = `Deploy Space Defense Station · ${STATION_COST.alloy}A · ${STATION_COST.crystal}C · ${STATION_COST.flux}F · Within ${STATION_MAX_RANGE}u of owned planet · Cap: 1 per 2 worlds (max 6)`;
+    btnStation.textContent = targetMode === 'station' ? '🛰 Click Ring…' : `🛰 Base (${liveStations}/${maxStations})`;
+    btnStation.dataset.tip = `Deploy orbiting Space Defense Station within cyan perimeter (${STATION_COST.alloy}A·${STATION_COST.crystal}C·${STATION_COST.flux}F · ${liveStations}/${maxStations} active, 1 per 2 worlds)`;
   }
 
   const cmd = sim.commanders.get(myAddr());
@@ -2656,10 +2689,16 @@ function updateDock(): void {
     const maxed = act.maxLvl > 0 && lvl >= act.maxLvl;
     const cost = upgradeCost(kind, lvl);
     btn.disabled = !cmd || maxed || cmd.alloy < cost.alloy || cmd.crystal < cost.crystal || cmd.flux < cost.flux;
+    btn.classList.toggle('is-maxed', maxed);
     btn.querySelector('.act-cost')!.textContent = maxed
       ? 'MAXED'
-      : [cost.alloy ? `${cost.alloy}A` : '', cost.crystal ? `${cost.crystal}C` : '', cost.flux ? `${cost.flux}F` : ''].filter(Boolean).join(' · ');
-    btn.querySelector('.act-lvl')!.textContent = act.maxLvl > 0 ? `Tier ${lvl}/${act.maxLvl}` : kind === 4 ? '+12 Ships' : '+20 Ships';
+      : [cost.alloy ? `${cost.alloy}A` : '', cost.crystal ? `${cost.crystal}C` : '', cost.flux ? `${cost.flux}F` : ''].filter(Boolean).join('·');
+    btn.querySelector('.act-lvl')!.textContent =
+      act.maxLvl > 0
+        ? '●'.repeat(lvl) + '○'.repeat(Math.max(0, act.maxLvl - lvl))
+        : kind === 4
+          ? '+12'
+          : '+20';
   });
 }
 
@@ -2759,6 +2798,8 @@ function updateNomadBar(): void {
 
 function enterShipBridge(fleetId: number): void {
   (view as { enterShipCam?: (id: number) => void }).enterShipCam?.(fleetId);
+  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  hud.classList.toggle('ship-cam', inShipCam);
   snd.fx('select');
   updateDock();
   updateShipCamHud();
@@ -2766,6 +2807,8 @@ function enterShipBridge(fleetId: number): void {
 
 function exitShipBridge(): void {
   (view as { exitShipCam?: () => void }).exitShipCam?.();
+  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  hud.classList.toggle('ship-cam', inShipCam);
   $('#ship-cam-bar').hidden = true;
   updateDock();
 }
@@ -2773,15 +2816,10 @@ function exitShipBridge(): void {
 function updateShipCamHud(): void {
   const bar = $('#ship-cam-bar');
   const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
-  if (fid < 0) {
-    if (!bar.hidden) {
-      bar.hidden = true;
-      updateDock();
-    }
-    return;
-  }
-  const f = sim.fleets.find((fl) => fl.id === fid);
-  if (!f) {
+  const f = fid >= 0 ? sim.fleets.find((fl) => fl.id === fid) : undefined;
+  const inShipCam = fid >= 0 && Boolean(f);
+  hud.classList.toggle('ship-cam', inShipCam);
+  if (!inShipCam || !f) {
     if (!bar.hidden) {
       bar.hidden = true;
       updateDock();
@@ -2803,6 +2841,7 @@ function updateShipCamHud(): void {
 }
 
 function updateHudFrame(): void {
+  hud.classList.toggle('surface-cam', view.surfacePlanetId >= 0);
   updateNomadBar();
   updateShipCamHud();
   const cmd = sim.commanders.get(myAddr());
