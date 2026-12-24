@@ -1943,6 +1943,66 @@ function handleEvent(ev: SimEvent): void {
 }
 
 // ---- Menus ----
+const FACTION_META: Record<1 | 2 | 3 | 4, { icon: string; motto: string }> = {
+  1: { icon: '🛡', motto: 'Azure Starfleet — disciplined inner-spiral defenders' },
+  2: { icon: '⚜', motto: 'Aurelian Guild — wealthy industrial & trade barons' },
+  3: { icon: '⚔', motto: 'Crimson Raiders — relentless deep-space shock fleets' },
+  4: { icon: '◈', motto: 'Nebula Order — psionic explorers & stealth vanguard' },
+};
+
+const DIFFICULTY_META: Record<number, { icon: string; tip: string }> = {
+  0: { icon: '🟢', tip: 'Cadet: AI acts every 4 ledgers · 72% aggression · +0 starting ships (relaxed)' },
+  1: { icon: '🟡', tip: 'Commander: AI acts every 3 ledgers · 100% aggression · +4 starting ships (balanced)' },
+  2: { icon: '🔴', tip: 'Admiral: AI acts every 2 ledgers · 125% aggression · +10 starting ships (ruthless)' },
+};
+
+const POSTURE_ITEMS: Array<{ icon: string; name: string; tip: string }> = [
+  { icon: '🛡', name: 'Defensive', tip: 'Fortifies threatened worlds & intercepts incoming raids before expanding' },
+  { icon: '🚀', name: 'Expansionist', tip: 'Prioritizes unclaimed frontier planets & shipyard upgrades to grow fast' },
+  { icon: '✦', name: 'Relic Hunter', tip: 'Focuses fleets on capturing and holding the 4 Core Pulsar Relics' },
+  { icon: '⚔', name: 'Aggressive Raider', tip: 'Launches frequent offensive strikes on rival empires' },
+];
+
+function tipBtn(cls: string, label: string, tip: string, onClick?: () => void): HTMLButtonElement {
+  const b = el('button', cls, label) as HTMLButtonElement;
+  b.type = 'button';
+  if (tip) b.setAttribute('data-tip', tip);
+  if (onClick) b.onclick = onClick;
+  return b;
+}
+
+function buildFactionPicker(locked: boolean): HTMLElement {
+  const grid = el('div', 'faction-grid');
+  FACTIONS.slice(1).forEach((f) => {
+    const meta = FACTION_META[f.id as 1 | 2 | 3 | 4];
+    const b = el('button', `faction-card${f.id === playerFaction ? ' on' : ''}`) as HTMLButtonElement;
+    b.type = 'button';
+    b.style.setProperty('--fac-color', f.color);
+    const tip = locked
+      ? `${f.name} — ${meta.motto} (Locked to your enrolled wallet)`
+      : `${f.name} — ${meta.motto}`;
+    b.setAttribute('data-tip', tip);
+
+    const ico = el('span', 'faction-ico', locked && f.id === playerFaction ? '🔒' : meta.icon);
+    const nameRow = el('span', 'faction-name');
+    nameRow.append(el('i', 'faction-dot'), document.createTextNode(f.short));
+    b.append(ico, nameRow);
+
+    if (locked) {
+      b.disabled = true;
+    } else {
+      b.onclick = () => {
+        snd.start();
+        snd.fx('ui');
+        playerFaction = f.id;
+        [...grid.children].forEach((c, idx) => c.classList.toggle('on', idx + 1 === playerFaction));
+      };
+    }
+    grid.append(b);
+  });
+  return grid;
+}
+
 function openMenu(mid: boolean, card: HTMLElement): void {
   hud.classList.remove('spectating');
   menu.className = mid ? 'on mid' : 'on';
@@ -1965,6 +2025,12 @@ function showTitleMenu(): void {
   const h1 = el('h1', '', 'Stellar Conquest');
   h1.append(el('em', '', '42-World Spiral Galaxy · On-Chain Soroban RTS'));
 
+  const sub = el(
+    'p',
+    'card-sub',
+    'Live Stellar blockchain universe that never stops — enter persistent space, spectate, or practice offline.',
+  );
+
   // Prominent Wallet Connection Panel (so players NEVER accidentally use Instant Testnet Key)
   const wp = el(
     'div',
@@ -1973,148 +2039,191 @@ function showTitleMenu(): void {
   const wpTop = el('div', 'wp-top');
   const badgeText =
     st.walletKind === 'varial'
-      ? 'VARIAL WALLET CONNECTED'
+      ? '🔐 VARIAL WALLET CONNECTED'
       : st.walletKind === 'session'
-        ? 'INSTANT TESTNET KEY'
-        : 'WALLET NOT CONNECTED';
+        ? '⚡ INSTANT TESTNET KEY'
+        : '⚠ WALLET NOT CONNECTED';
+  const wpBadge = el('span', 'wp-badge', badgeText);
+  wpBadge.setAttribute(
+    'data-tip',
+    st.walletKind === 'varial'
+      ? 'Signed via your Varial browser wallet extension'
+      : st.walletKind === 'session'
+        ? 'Auto-funded browser Friendbot keypair for instant Testnet play'
+        : 'Choose Varial Wallet or Instant Testnet Key to join the live galaxy',
+  );
   wpTop.append(
-    el('span', 'wp-badge', badgeText),
+    wpBadge,
     el(
       'span',
       'wp-addr',
-      st.ownerAddress ? `${shortAddr(st.ownerAddress)} · ${st.xlmBalance} XLM` : 'Choose a wallet below',
+      st.ownerAddress ? `${shortAddr(st.ownerAddress)} · ${st.xlmBalance} XLM` : 'No wallet selected',
     ),
   );
   const wpSub = el(
     'div',
     'wp-sub',
     st.walletKind === 'varial'
-      ? `Connected to ${st.contractId ? `Soroban ${shortAddr(st.contractId)}` : 'Stellar Testnet'} · L#${st.latestLedger.toLocaleString()}`
+      ? `${st.contractId ? `Soroban ${shortAddr(st.contractId)}` : 'Stellar Testnet'} · Ledger #${st.latestLedger.toLocaleString()}`
       : st.walletKind === 'session'
-        ? `Using browser Friendbot keypair on Stellar Testnet · L#${st.latestLedger.toLocaleString()}. Switch to Varial anytime.`
-        : 'Connect your Varial Wallet extension, or explicitly create a Friendbot-funded Instant Testnet Key to join the persistent galaxy.',
+        ? `Friendbot Testnet keypair · Ledger #${st.latestLedger.toLocaleString()}`
+        : 'Connect Varial Wallet or generate a Friendbot-funded Instant Testnet Key.',
   );
   const wpActs = el('div', 'wp-actions');
-  const vBtn = el('button', st.walletKind === 'varial' ? 'btn small' : 'btn small go', st.walletKind === 'varial' ? 'Reconnect Varial' : 'Connect Varial Wallet');
-  vBtn.onclick = async () => {
-    vBtn.textContent = 'Connecting…';
-    const res = await stellar.connectVarial();
-    if (res.error) toast(res.error, 4);
-    else {
-      toast(`Connected Varial: ${shortAddr(res.address!)}`);
+  const vBtn = tipBtn(
+    st.walletKind === 'varial' ? 'btn small' : 'btn small go',
+    st.walletKind === 'varial' ? '🔐 Reconnect Varial' : '🔐 Varial Wallet',
+    'Browser wallet extension — sign Soroban transactions directly with your Varial key',
+    async () => {
+      vBtn.textContent = '⏳ Connecting…';
+      const res = await stellar.connectVarial();
+      if (res.error) toast(res.error, 4);
+      else {
+        toast(`Connected Varial: ${shortAddr(res.address!)}`);
+        await syncEnrolledCommander();
+      }
+      showTitleMenu();
+    },
+  );
+  const sBtn = tipBtn(
+    'btn small',
+    st.walletKind === 'session' ? '⚡ Refresh Testnet Key' : '⚡ Instant Testnet Key',
+    'One-click auto-funded Friendbot keypair on Stellar Testnet for instant play',
+    async () => {
+      sBtn.textContent = '⏳ Funding…';
+      const res = await stellar.ensureTestnetSession(true);
+      if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
+      else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
       await syncEnrolledCommander();
-    }
-    showTitleMenu();
-  };
-  const sBtn = el('button', 'btn small', st.walletKind === 'session' ? 'Refresh Testnet Key' : 'Use Instant Testnet Key');
-  sBtn.onclick = async () => {
-    sBtn.textContent = 'Funding…';
-    const res = await stellar.ensureTestnetSession(true);
-    if (res.error) toast(`Key ready (offline): ${shortAddr(res.address)}`, 3);
-    else toast(`Funded ${shortAddr(res.address)} with 10,000 Testnet XLM!`, 3.5);
-    await syncEnrolledCommander();
-    showTitleMenu();
-  };
-  const cBtn = el('button', 'btn small', 'Contract & TX Log');
-  cBtn.onclick = () => showWalletModal(() => showTitleMenu());
+      showTitleMenu();
+    },
+  );
+  const cBtn = tipBtn(
+    'btn small',
+    '📜 TX & Contract',
+    'Inspect Soroban Contract ID, network status & signed transactions',
+    () => showWalletModal(() => showTitleMenu()),
+  );
   wpActs.append(vBtn, sBtn, cBtn);
   wp.append(wpTop, wpSub, wpActs);
 
   const isFactionLocked = enrolledFaction !== 0;
   if (isFactionLocked) playerFaction = enrolledFaction as FactionId;
 
-  const facLabel = el('span', 'field-label', isFactionLocked ? 'Enrolled Empire Faction (Locked On-Chain)' : 'Choose Empire Faction');
-  const facSeg = el('div', 'seg');
-  FACTIONS.slice(1).forEach((f) => {
-    const b = el('button', f.id === playerFaction ? 'on' : '', f.short) as HTMLButtonElement;
-    if (isFactionLocked) {
-      b.disabled = true;
-    } else {
-      b.onclick = () => {
-        snd.start();
-        snd.fx('ui');
-        playerFaction = f.id;
-        [...facSeg.children].forEach((c, idx) => c.classList.toggle('on', idx + 1 === playerFaction));
-      };
-    }
-    facSeg.append(b);
-  });
-
-  const joinLabel = isFactionLocked
-    ? `Resume Persistent Galaxy (${FACTIONS[enrolledFaction as FactionId].short})`
-    : st.walletKind === 'varial'
-      ? 'Enter Persistent Galaxy (Varial)'
-      : st.walletKind === 'session'
-        ? 'Enter Persistent Galaxy (Testnet Key)'
-        : 'Enter Persistent Galaxy (Connect Wallet First)';
-  const playBtn = el('button', 'btn go', joinLabel);
-  playBtn.onclick = () => void startNewMatch('persistent');
-
-  const specBtn = el('button', 'btn', 'Spectate Live Galaxy');
-  specBtn.onclick = () => enterSpectatorMode();
-
-  const practiceBtn = el('button', 'btn', 'Practice vs AI Bots');
-  practiceBtn.onclick = () => showPracticeModal(() => showTitleMenu());
-
-  const helpBtn = el('button', 'btn', 'How to Play');
-  helpBtn.onclick = () => showHowToPlayModal(() => showTitleMenu());
-
-  const btns = el('div', 'btns');
-  btns.append(playBtn, specBtn, practiceBtn, helpBtn);
+  const facLabel = el(
+    'span',
+    'field-label',
+    isFactionLocked ? 'Enrolled Empire Faction (Locked On-Chain)' : 'Choose Empire Faction',
+  );
+  const facGrid = buildFactionPicker(isFactionLocked);
 
   const lockedNotice = isFactionLocked
     ? el(
         'div',
-        'wp-sub',
-        `Enrolled on-chain as ${FACTIONS[enrolledFaction as FactionId].name} — faction is locked for this wallet`,
+        'locked-pill',
+        `🔒 Enrolled On-Chain · ${FACTIONS[enrolledFaction as FactionId].name}`,
       )
     : null;
-  if (lockedNotice) lockedNotice.style.marginTop = '-4px';
+  if (lockedNotice) {
+    lockedNotice.setAttribute(
+      'data-tip',
+      'Your wallet is already enrolled in this faction on the Soroban smart contract',
+    );
+  }
+
+  const joinLabel = isFactionLocked
+    ? `🌌 Resume Persistent Galaxy (${FACTIONS[enrolledFaction as FactionId].short})`
+    : '🌌 Enter Persistent Galaxy';
+  const playBtn = tipBtn(
+    'btn go btn-full',
+    joinLabel,
+    'Live 42-world Stellar Testnet multiplayer — fleets, harvests & battles never stop',
+    () => void startNewMatch('persistent'),
+  );
+
+  const practiceBtn = tipBtn(
+    'btn',
+    '🤖 Practice vs AI Bots',
+    'Isolated local sandbox against 3 AI empires — zero wallet signatures or Testnet TXs',
+    () => showPracticeModal(() => showTitleMenu()),
+  );
+  const specBtn = tipBtn(
+    'btn',
+    '👁 Spectate Live Galaxy',
+    'Read-only live view of the persistent Stellar galaxy — zero wallet needed',
+    () => enterSpectatorMode(),
+  );
+  const helpBtn = tipBtn(
+    'btn',
+    '📖 How to Play',
+    'Visual guide to controls, resources, fleet routes, upgrades & AI Admiral',
+    () => showHowToPlayModal(() => showTitleMenu()),
+  );
+
+  const btnsPrimary = el('div', 'btns');
+  btnsPrimary.append(playBtn);
+  const btnsGrid = el('div', 'btns-grid');
+  btnsGrid.append(practiceBtn, specBtn, helpBtn);
 
   card.append(
     h1,
-    el('p', '', 'One single persistent galaxy on the Stellar blockchain that never stops — even while you are offline. Spectate live battles or connect your wallet to command an empire.'),
+    sub,
     wp,
     facLabel,
-    facSeg,
+    facGrid,
     ...(lockedNotice ? [lockedNotice] : []),
-    btns,
+    btnsPrimary,
+    btnsGrid,
   );
   openMenu(false, card);
 }
 
 function showPracticeModal(back: () => void): void {
   const card = el('div', 'card');
+  const head = el('div', 'modal-head');
+  const tag = el('span', 'modal-tag mint', 'LOCAL SANDBOX');
+  tag.setAttribute('data-tip', 'Runs 100% in-browser — never sends transactions to Stellar Testnet');
+  head.append(el('h2', '', '🤖 Practice vs AI Bots'), tag);
+
   card.append(
-    el('h2', '', 'Practice vs AI Bots (Offline Sandbox)'),
-    el(
-      'p',
-      '',
-      'Test fleet tactics, upgrades, and planet invasions against 3 local AI empires. Practice mode runs completely locally and NEVER sends transactions to the shared Stellar Testnet galaxy.',
-    ),
+    head,
+    el('p', 'card-sub', 'Isolated local match against 3 AI empires — zero wallet popups or Testnet TXs.'),
   );
 
-  const diffLabel = el('span', 'field-label', 'AI Rival Intensity (Practice Mode Only)');
-  const diffSeg = el('div', 'seg');
+  const diffLabel = el('span', 'field-label', 'AI Rival Difficulty');
+  const diffGrid = el('div', 'diff-grid');
   DIFFICULTIES.forEach((d) => {
-    const b = el('button', d.id === difficulty ? 'on' : '', d.name);
+    const meta = DIFFICULTY_META[d.id] || DIFFICULTY_META[1];
+    const b = el('button', `diff-card${d.id === difficulty ? ' on' : ''}`) as HTMLButtonElement;
+    b.type = 'button';
+    b.setAttribute('data-tip', meta.tip);
+    b.append(
+      el('span', 'diff-title', `${meta.icon} ${d.name}`),
+      el('span', 'diff-meta', `Every ${d.aiInterval}L · ${Math.round(d.aggression * 100)}% aggro`),
+    );
     b.onclick = () => {
       snd.start();
       snd.fx('ui');
       difficulty = d.id;
-      [...diffSeg.children].forEach((c, idx) => c.classList.toggle('on', idx === difficulty));
+      [...diffGrid.children].forEach((c, idx) => c.classList.toggle('on', idx === difficulty));
     };
-    diffSeg.append(b);
+    diffGrid.append(b);
   });
 
+  const facLabel = el('span', 'field-label', 'Choose Sandbox Empire');
+  const facGrid = buildFactionPicker(false);
+
   const btns = el('div', 'btns');
-  const goBtn = el('button', 'btn go', 'Launch Practice Match');
-  goBtn.onclick = () => void startNewMatch('practice');
-  const backBtn = el('button', 'btn', 'Back');
-  backBtn.onclick = back;
+  const goBtn = tipBtn(
+    'btn go',
+    '🚀 Launch Practice Match',
+    'Start an offline match against 3 AI empires with the selected difficulty & faction',
+    () => void startNewMatch('practice'),
+  );
+  const backBtn = tipBtn('btn', '← Back', 'Return to Main Menu', back);
   btns.append(goBtn, backBtn);
 
-  card.append(diffLabel, diffSeg, btns);
+  card.append(diffLabel, diffGrid, facLabel, facGrid, btns);
   openMenu(true, card);
 }
 
@@ -2124,112 +2233,289 @@ function showHowToPlayModal(back: () => void): void {
 
 function showPauseMenu(): void {
   paused = true;
+  document.body.classList.toggle('calm', view.calm);
   const card = el('div', 'card');
+
+  const head = el('div', 'modal-head');
+  const modeTag = el(
+    'span',
+    `modal-tag ${gameKind === 'persistent' ? 'mint' : 'gold'}`,
+    gameKind === 'persistent' ? 'LIVE UNIVERSE' : 'PAUSED',
+  );
+  modeTag.setAttribute(
+    'data-tip',
+    gameKind === 'persistent'
+      ? 'Persistent Stellar galaxy keeps running on-chain even while this menu is open'
+      : 'Local Practice simulation is paused',
+  );
+  head.append(
+    el('h2', '', gameKind === 'persistent' ? '☰ Galaxy Menu' : '☰ Practice Paused'),
+    modeTag,
+  );
+
   card.append(
-    el('h2', '', gameKind === 'persistent' ? 'Galaxy Menu (World Keeps Running)' : 'Practice Paused'),
+    head,
     el(
       'p',
-      '',
+      'card-sub',
       gameKind === 'persistent'
-        ? 'The persistent Stellar galaxy never stops — real players, ledger clocks, and fleets continue advancing even while this menu is open.'
-        : 'Practice mode against AI bots is paused.',
+        ? 'Live Stellar galaxy keeps advancing — fleets and ledger clocks never stop.'
+        : 'Practice match against AI bots is paused.',
     ),
   );
-  const btns = el('div', 'btns');
-  const resume = el('button', 'btn go', 'Resume');
-  resume.onclick = () => { paused = false; closeMenu(); };
-  const settle = el('button', 'btn', 'Settle Arrived Fleets');
-  settle.onclick = () => { paused = false; closeMenu(); void issueCrankArrivals(); };
-  const claim = el('button', 'btn', 'Claim $ASTRAL');
-  claim.onclick = () => { paused = false; closeMenu(); void issueClaimAstral(); };
-  const audio = el('button', 'btn', snd.muted ? 'Audio: Muted' : 'Audio: On');
-  audio.onclick = () => {
-    snd.start();
-    snd.muted = !snd.muted;
-    snd.applyLevels();
-    audio.textContent = snd.muted ? 'Audio: Muted' : 'Audio: On';
-  };
-  const wallet = el('button', 'btn', 'Contract & TX Log');
-  wallet.onclick = () => showWalletModal(() => showPauseMenu());
-  const practice = el('button', 'btn', 'Practice vs AI Bots');
-  practice.onclick = () => void startNewMatch('practice');
-  const quit = el('button', 'btn', 'Title Screen');
-  quit.onclick = () => returnToTitle();
-  btns.append(resume, settle, claim, audio, wallet, practice, quit);
-  card.append(btns);
+
+  const grid = el('div', 'menu-grid');
+  const resume = tipBtn('btn go', '▶ Resume', 'Return to active galaxy view (Esc)', () => {
+    paused = false;
+    closeMenu();
+  });
+  const admiralBtn = tipBtn(
+    'btn',
+    '🤖 AI Admiral',
+    'Configure On-Chain Soroban Neural Admiral & offline defense guardrails',
+    () => showAdmiralModal(() => showPauseMenu()),
+  );
+  const txBtn = tipBtn(
+    'btn',
+    '📜 TX & Contract',
+    'Inspect live Soroban Contract ID, network status & signed transactions',
+    () => showWalletModal(() => showPauseMenu()),
+  );
+  const helpBtn = tipBtn(
+    'btn',
+    '📖 How to Play',
+    'Open visual guide to controls, resources, fleet routes & upgrades',
+    () => showHowToPlayModal(() => showPauseMenu()),
+  );
+  const specBtn = tipBtn(
+    'btn',
+    '👁 Spectate',
+    'Switch to read-only Spectator Mode across the live galaxy',
+    () => enterSpectatorMode(),
+  );
+  const settleBtn = tipBtn(
+    'btn',
+    '🛰 Settle Fleets',
+    'Crank arrived fleets on-chain to resolve pending battles & reinforcements',
+    () => {
+      paused = false;
+      closeMenu();
+      void issueCrankArrivals();
+    },
+  );
+  const claimBtn = tipBtn(
+    'btn',
+    '✦ Claim $ASTRAL',
+    'Mint earned claimable $ASTRAL rewards to your on-chain balance',
+    () => {
+      paused = false;
+      closeMenu();
+      void issueClaimAstral();
+    },
+  );
+  const quitBtn = tipBtn(
+    'btn',
+    '🏠 Main Menu',
+    'Exit to Title Screen & wallet selector',
+    () => returnToTitle(),
+  );
+  grid.append(resume, admiralBtn, txBtn, helpBtn, specBtn, settleBtn, claimBtn, quitBtn);
+
+  // Quick Preference Toggle Pills (Audio, Calm Mode, Labels)
+  const toggles = el('div', 'toggle-pills');
+
+  const audioPill = tipBtn(
+    `toggle-pill${snd.muted ? '' : ' on'}`,
+    snd.muted ? '🔇 Audio: Muted' : '🔊 Audio: On',
+    'Toggle procedural space soundtrack & combat SFX (M)',
+    () => {
+      snd.start();
+      snd.muted = !snd.muted;
+      snd.applyLevels();
+      audioPill.textContent = snd.muted ? '🔇 Audio: Muted' : '🔊 Audio: On';
+      audioPill.classList.toggle('on', !snd.muted);
+    },
+  );
+
+  const calmPill = tipBtn(
+    `toggle-pill${view.calm ? ' on' : ''}`,
+    view.calm ? '🌊 Calm Mode: On' : '🌊 Calm Mode: Off',
+    'Reduced motion — disables camera shake & slows ambient surface animation',
+    () => {
+      snd.start();
+      snd.fx('ui');
+      view.calm = !view.calm;
+      document.body.classList.toggle('calm', view.calm);
+      calmPill.textContent = view.calm ? '🌊 Calm Mode: On' : '🌊 Calm Mode: Off';
+      calmPill.classList.toggle('on', view.calm);
+    },
+  );
+
+  const labelsPill = tipBtn(
+    `toggle-pill${hideLabels ? '' : ' on'}`,
+    hideLabels ? '🏷 Labels: Off' : '🏷 Labels: On',
+    'Show or hide 3D planet & fleet nameplates (L)',
+    () => {
+      toggleLabels();
+      labelsPill.textContent = hideLabels ? '🏷 Labels: Off' : '🏷 Labels: On';
+      labelsPill.classList.toggle('on', !hideLabels);
+    },
+  );
+
+  toggles.append(audioPill, calmPill, labelsPill);
+  card.append(grid, toggles);
   openMenu(true, card);
 }
 
 function showWalletModal(back: () => void): void {
   const st = stellar.status;
   const card = el('div', 'card');
+  const head = el('div', 'modal-head');
+  const netTag = el(
+    'span',
+    `modal-tag ${st.rpcConnected ? 'mint' : 'warn'}`,
+    st.rpcConnected ? `🟢 TESTNET P${st.protocolVersion}` : '🟡 LOCAL EMULATOR',
+  );
+  netTag.setAttribute(
+    'data-tip',
+    st.rpcConnected
+      ? `Live Stellar Testnet RPC · Protocol ${st.protocolVersion} · Ledger #${st.latestLedger.toLocaleString()}`
+      : 'Running against local simulator — connect Testnet RPC for live ledger proofs',
+  );
+  head.append(el('h2', '', '📜 Contract & TX Log'), netTag);
+
   card.append(
-    el('h2', '', 'Soroban Contract & Transaction Log'),
-    el(
-      'p',
-      '',
-      'Inspect live Protocol 30 network status, configure the active Soroban Contract ID, and verify your signed Stellar Testnet transactions.',
-    ),
+    head,
+    el('p', 'card-sub', 'Verify Soroban smart contract connection, wallet signer & signed Testnet transactions.'),
   );
 
   const cmd = sim.commanders.get(myAddr());
-  const shardLabel = cmd ? `Commander Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : 'Commander Shard unassigned';
   const walletModeLabel =
     st.walletKind === 'varial'
-      ? 'Varial Wallet'
+      ? 'Varial'
       : st.walletKind === 'session'
-        ? 'Instant Testnet Key'
-        : 'Unconnected';
-  const box = el('div', 'status-box');
-  box.innerHTML =
-    `<b>Network:</b> ${st.rpcConnected ? `Stellar Testnet Live · P${st.protocolVersion} Bell (L#${st.latestLedger.toLocaleString()})` : 'Offline / Local Emulator'}<br>` +
-    `<b>Active Wallet:</b> ${st.ownerAddress ? `<a href="${explorerAccountUrl(st.ownerAddress)}" target="_blank" rel="noopener">${shortAddr(st.ownerAddress)} ↗</a> · ${walletModeLabel} (${st.xlmBalance} XLM)` : 'Not connected'} <small style="opacity:0.76">(Switch wallets from the Main Menu)</small><br>` +
-    `<b>Shard:</b> ${shardLabel}<br>` +
-    `<b>Contract:</b> ${st.contractId ? `<a href="${explorerContractUrl(st.contractId)}" target="_blank" rel="noopener">${shortAddr(st.contractId)} · View on Stellar.Expert ↗</a>` : 'Not deployed yet — real Testnet TX proofs active when funded'}`;
+        ? 'Testnet Key'
+        : 'None';
 
-  const cidLabel = el('span', 'field-label', 'Soroban Contract ID (from scripts/deploy-testnet.sh)');
+  const badges = el('div', 'modal-badges');
+
+  const wPill = el('span', 'info-pill');
+  wPill.setAttribute('data-tip', 'Active wallet signer & Stellar Testnet XLM balance');
+  if (st.ownerAddress) {
+    wPill.append(document.createTextNode(`🔐 ${walletModeLabel}: `));
+    const wa = el('a', '', `${shortAddr(st.ownerAddress)} ↗`) as HTMLAnchorElement;
+    wa.href = explorerAccountUrl(st.ownerAddress);
+    wa.target = '_blank';
+    wa.rel = 'noopener noreferrer';
+    wPill.append(wa, document.createTextNode(` · ${st.xlmBalance} XLM`));
+  } else {
+    wPill.textContent = '🔐 Wallet: Not Connected';
+  }
+
+  const sPill = el(
+    'span',
+    'info-pill',
+    cmd ? `◈ Shard #${cmd.shardId} · ${cmd.astral} $ASTRAL` : '◈ Shard Unassigned',
+  );
+  sPill.setAttribute('data-tip', 'Your on-chain Commander Shard ID & claimable $ASTRAL balance');
+
+  badges.append(wPill, sPill);
+
+  if (st.contractId) {
+    const cPill = el('span', 'info-pill');
+    cPill.setAttribute('data-tip', 'Active Soroban contract ID — copy or inspect on Stellar.Expert');
+    cPill.append(document.createTextNode('📦 '));
+    const ca = el('a', '', `${shortAddr(st.contractId)} ↗`) as HTMLAnchorElement;
+    ca.href = explorerContractUrl(st.contractId);
+    ca.target = '_blank';
+    ca.rel = 'noopener noreferrer';
+    const copyCid = el('button', 'mini-copy', '📋') as HTMLButtonElement;
+    copyCid.type = 'button';
+    copyCid.setAttribute('data-tip', 'Copy full Contract ID');
+    copyCid.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(st.contractId);
+        toast('Contract ID copied!', 2);
+      } catch {
+        toast('Clipboard unavailable', 2);
+      }
+    };
+    cPill.append(ca, copyCid);
+    badges.append(cPill);
+  }
+
+  const cidLabel = el('span', 'field-label', 'Soroban Contract ID');
   const row = el('div', 'row');
   const input = el('input') as HTMLInputElement;
   input.placeholder = 'C... (56-char Contract ID)';
   input.value = st.contractId;
-  const saveCid = el('button', 'btn small', 'Apply');
-  saveCid.onclick = () => {
-    const err = stellar.setContractId(input.value);
-    if (err) toast(err, 3);
-    else { toast(input.value.trim() ? 'Contract connected!' : 'Cleared contract ID'); showWalletModal(back); }
-  };
+  input.setAttribute('data-tip', 'Paste a deployed Stellar Testnet Soroban Contract ID (C…)');
+  const saveCid = tipBtn(
+    'btn small',
+    '✓ Apply',
+    'Bind this Soroban Contract ID to the client',
+    () => {
+      const err = stellar.setContractId(input.value);
+      if (err) toast(err, 3);
+      else {
+        toast(input.value.trim() ? 'Contract connected!' : 'Cleared contract ID');
+        showWalletModal(back);
+      }
+    },
+  );
   row.append(input, saveCid);
   if (st.contractId) {
-    const expLink = el('a', 'btn small', 'Stellar.Expert ↗') as HTMLAnchorElement;
+    const expLink = el('a', 'btn small', '↗ Explorer') as HTMLAnchorElement;
     expLink.href = explorerContractUrl(st.contractId);
     expLink.target = '_blank';
     expLink.rel = 'noopener noreferrer';
+    expLink.setAttribute('data-tip', 'Open contract in Stellar.Expert Testnet Explorer');
     row.append(expLink);
   }
 
   const txHead = el('span', 'field-label', `Signed Transaction History (${stellar.txLog.length})`);
   const txList = el('div', 'tx-list');
   if (!stellar.txLog.length) {
-    txList.append(el('div', 'tx-item', 'No signed transactions yet.'));
+    txList.append(el('div', 'tx-item', 'No signed transactions yet — actions signed in your wallet appear here.'));
   } else {
     for (const tx of stellar.txLog.slice(0, 12)) {
       const item = el('div', 'tx-item');
-      item.append(el('span', '', `${tx.action} · ${tx.status}`));
+      const main = el('div', 'tx-item-main');
+      main.append(
+        el('span', 'tx-item-act', tx.action),
+        el('span', 'tx-item-ledger', `L#${tx.ledger.toLocaleString()}`),
+      );
+
+      const right = el('div', 'tx-item-right');
+      const statusMeta =
+        tx.status === 'confirmed'
+          ? { cls: 'ok', text: '✅ Confirmed', tip: 'Finalized on Stellar Testnet ledger' }
+          : tx.status === 'pending'
+            ? { cls: 'wait', text: '⏳ Pending', tip: 'Submitted to Stellar RPC — awaiting ledger close' }
+            : tx.status === 'rejected'
+              ? { cls: 'bad', text: '✖ Rejected', tip: 'Cancelled in wallet before signing' }
+              : { cls: 'bad', text: '⚠ Failed', tip: tx.error || 'Transaction failed during simulation or broadcast' };
+      const pill = el('span', `tx-pill ${statusMeta.cls}`, statusMeta.text);
+      pill.setAttribute('data-tip', statusMeta.tip);
+      right.append(pill);
+
       if (tx.url) {
         const a = el('a', '', `${tx.hash.slice(0, 8)}… ↗`) as HTMLAnchorElement;
-        a.href = tx.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-        item.append(a);
+        a.href = tx.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.setAttribute('data-tip', 'Inspect signed transaction on Stellar.Expert');
+        right.append(a);
       }
+      item.append(main, right);
       txList.append(item);
     }
   }
 
-  const backBtn = el('button', 'btn', 'Back');
-  backBtn.onclick = back;
   const backRow = el('div', 'btns');
-  backRow.append(backBtn);
+  backRow.append(tipBtn('btn', '← Back', 'Return to previous menu', back));
 
-  card.append(box, cidLabel, row, txHead, txList, backRow);
+  card.append(badges, cidLabel, row, txHead, txList, backRow);
   openMenu(true, card);
 }
 
@@ -2264,111 +2550,161 @@ function showAdmiralModal(back: () => void): void {
   }
 
   const card = el('div', 'card');
+  const head = el('div', 'modal-head');
+  const mlpTag = el('span', 'modal-tag', '🧠 8→8→4 INTEGER MLP');
+  mlpTag.setAttribute(
+    'data-tip',
+    'Deterministic 8→8→4 integer neural network running 100% inside the Soroban smart contract — zero external API keys',
+  );
+  head.append(el('h2', '', '🤖 AI Admiral'), mlpTag);
+
   const introP = el(
     'p',
-    '',
+    'card-sub',
     gameKind === 'persistent'
-      ? 'On-Chain Soroban Neural Admiral (8→8→4 Integer MLP) — runs 100% inside the Stellar smart contract with zero external API keys! Cloud 24/7 Keeper cranks it even when your tab is closed.'
-      : 'In Practice Mode, the local autopilot runs in-browser against AI bots using your selected posture and spending caps.',
+      ? 'On-chain Soroban neural autopilot — defends & expands using hard budget guardrails.'
+      : 'Local Practice autopilot — defends & expands using your posture and spending caps.',
   );
-  card.append(el('h2', '', 'On-Chain Soroban Neural Admiral'), introP);
+  card.append(head, introP);
 
   const stat = el('div', 'status-box');
   const renderStat = () => {
     let execDesc = 'Local Practice Autopilot (in-browser)';
     if (gameKind === 'persistent') {
       if (doctrine.active && cloudAddr && doctrine.delegateAgent === cloudAddr) {
-        execDesc = `Cloud 24/7 Keeper (${shortAddr(cloudAddr)}) · Offline Autopilot`;
+        execDesc = `☁ Cloud 24/7 Keeper (${shortAddr(cloudAddr)})`;
       } else if (doctrine.active && doctrine.delegateAgent && browserAgentPub && doctrine.delegateAgent !== browserAgentPub) {
-        execDesc = `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
+        execDesc = `⌨ External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
       } else if (execMode === 'cloud' && cloudAddr) {
-        execDesc = `Cloud 24/7 Keeper (${shortAddr(cloudAddr)})`;
+        execDesc = `☁ Cloud 24/7 Keeper (${shortAddr(cloudAddr)})`;
       } else if (execMode === 'cli' && doctrine.delegateAgent && doctrine.delegateAgent !== browserAgentPub) {
-        execDesc = `External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
+        execDesc = `⌨ External CLI Agent (${shortAddr(doctrine.delegateAgent)})`;
       } else {
-        execDesc = `Browser Delegated Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'})${fundingSuffix}`;
+        execDesc = `🖥 Browser Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'})${fundingSuffix}`;
       }
     }
+    const activePosture = POSTURE_ITEMS[doctrine.posture] || POSTURE_ITEMS[0];
     stat.innerHTML =
-      `<b>Status:</b> ${doctrine.active ? `ACTIVE (${POSTURE_NAMES[doctrine.posture] || 'Defensive'})` : 'STANDBY (Manual Only)'}<br>` +
+      `<b>Status:</b> ${doctrine.active ? `🟢 ARMED (${activePosture.icon} ${activePosture.name})` : '⚪ STANDBY (Manual Control)'}<br>` +
       `<b>Execution:</b> ${execDesc}<br>` +
-      `<b>Spent This Epoch:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
-      `<b>Current Activity:</b> ${doctrine.lastAction}`;
+      `<b>Epoch Spent:</b> ${doctrine.alloySpent}/${doctrine.maxAlloySpend} Alloy · ${doctrine.astralSpent}/${doctrine.maxAstralSpend} $ASTRAL<br>` +
+      `<b>Last Order:</b> ${doctrine.lastAction}`;
   };
   renderStat();
 
-  const postures = ['Defensive', 'Expansionist', 'Relic Hunter', 'Aggressive Raider'];
   const pLabel = el('span', 'field-label', 'Tactical Posture');
   const pSeg = el('div', 'seg');
   let draftPosture = doctrine.posture;
-  postures.forEach((name, idx) => {
-    const b = el('button', idx === draftPosture ? 'on' : '', name);
-    b.onclick = () => {
+  POSTURE_ITEMS.forEach((p, idx) => {
+    const b = tipBtn(idx === draftPosture ? 'on' : '', `${p.icon} ${p.name}`, p.tip, () => {
       draftPosture = idx;
       [...pSeg.children].forEach((c, i) => c.classList.toggle('on', i === draftPosture));
-    };
+    });
     pSeg.append(b);
   });
 
-  const rLabel = el('span', 'field-label', 'Auto-Defend Garrison Scramble Cap');
+  const rLabel = el('span', 'field-label', 'Auto-Defend Garrison Scramble');
   const rSeg = el('div', 'seg');
   let draftRatio = doctrine.autoDefendRatio;
   [25, 50, 75].forEach((pct) => {
-    const b = el('button', pct === draftRatio ? 'on' : '', `${pct}%`);
-    b.onclick = () => {
-      draftRatio = pct;
-      [...rSeg.children].forEach((c) => c.classList.toggle('on', c.textContent === `${draftRatio}%`));
-    };
+    const b = tipBtn(
+      pct === draftRatio ? 'on' : '',
+      `${pct}%`,
+      `Allow AI Admiral to scramble up to ${pct}% of a world's garrison per order`,
+      () => {
+        draftRatio = pct;
+        [...rSeg.children].forEach((c) => c.classList.toggle('on', c.textContent === `${draftRatio}%`));
+      },
+    );
     rSeg.append(b);
   });
 
-  const capLabel = el('span', 'field-label', 'On-Chain Spending Caps (Alloy / $ASTRAL)');
-  const capRow = el('div', 'row');
+  const capLabel = el('span', 'field-label', 'On-Chain Guardrails');
+  const guardGrid = el('div', 'guardrail-grid');
+
+  const alloyWrap = el('label', 'guard-field');
+  alloyWrap.setAttribute(
+    'data-tip',
+    'Hard Soroban epoch budget: max Alloy the AI Admiral may spend on upgrades',
+  );
   const alloyIn = el('input') as HTMLInputElement;
   alloyIn.type = 'number';
   alloyIn.min = '0';
   alloyIn.max = '2000';
   alloyIn.value = String(doctrine.maxAlloySpend);
   alloyIn.placeholder = 'Max Alloy';
+  alloyWrap.append(el('span', '', '⚙ Alloy Cap'), alloyIn);
+
+  const astralWrap = el('label', 'guard-field');
+  astralWrap.setAttribute(
+    'data-tip',
+    'Hard Soroban epoch budget: max $ASTRAL tokens the AI Admiral may spend',
+  );
   const astralIn = el('input') as HTMLInputElement;
   astralIn.type = 'number';
   astralIn.min = '0';
   astralIn.max = '500';
   astralIn.value = String(doctrine.maxAstralSpend);
   astralIn.placeholder = 'Max $ASTRAL';
-  capRow.append(alloyIn, astralIn);
+  astralWrap.append(el('span', '', '✦ $ASTRAL Cap'), astralIn);
+
+  const ttlPill = el('span', 'ttl-pill', '⏱ TTL: 1,000L (~70m)');
+  ttlPill.setAttribute(
+    'data-tip',
+    'On-chain authorization expires automatically after 1,000 Stellar ledgers (~70 min)',
+  );
+
+  guardGrid.append(alloyWrap, astralWrap, ttlPill);
 
   const execLabel = el('span', 'field-label', 'Execution Mode');
   const execSeg = el('div', 'seg');
-  const execModes: Array<{ id: ExecMode; label: string }> = [
-    { id: 'cloud', label: 'Cloud 24/7 (Offline)' },
-    { id: 'browser', label: 'Browser Tab' },
-    { id: 'cli', label: 'External CLI' },
+  const execModes: Array<{ id: ExecMode; label: string; tip: string }> = [
+    {
+      id: 'cloud',
+      label: '☁ Cloud 24/7',
+      tip: 'Vercel Cloud Keeper executes your Soroban neural doctrine 24/7 even when this tab is closed',
+    },
+    {
+      id: 'browser',
+      label: '🖥 Browser Tab',
+      tip: 'Browser-held delegated keypair runs your doctrine automatically while this tab is open',
+    },
+    {
+      id: 'cli',
+      label: '⌨ External CLI',
+      tip: 'Authorize a custom G… keypair to run pnpm agent -- --watch headless in a terminal',
+    },
   ];
   const execNote = el('div', 'wp-sub');
   execNote.style.marginTop = '-4px';
   execNote.style.marginBottom = '6px';
 
-  const agLabel = el('span', 'field-label', 'Delegated AI Agent Wallet');
+  const agLabel = el('span', 'field-label', 'Delegated Agent Key');
   const agRow = el('div', 'row');
   const agIn = el('input') as HTMLInputElement;
+  agIn.setAttribute(
+    'data-tip',
+    'Stellar G… public key authorized to crank neural_admiral_tick (cannot withdraw funds)',
+  );
   let customCliCache = isCustomCliDelegate ? doctrine.delegateAgent : '';
 
-  const copyCliBtn = el('button', 'btn small', 'Copy 24/7 Headless CLI Command') as HTMLButtonElement;
-  copyCliBtn.type = 'button';
-  copyCliBtn.title = 'Optional: run the delegated agent 24/7 in a terminal via pnpm agent -- --watch';
-  copyCliBtn.onclick = async () => {
-    const key = await stellar.ensureDelegatedAgentKey();
-    agentSecretCache = key.secret;
-    const ownerStr = stellar.status.ownerAddress || '<YOUR_OWNER_G_ADDRESS>';
-    const cmdStr = `OWNER_ADDRESS=${ownerStr} AGENT_SECRET=${agentSecretCache} pnpm agent -- --watch`;
-    try {
-      await navigator.clipboard.writeText(cmdStr);
-      toast('Copied 24/7 Headless CLI command to clipboard!', 3.2);
-    } catch {
-      toast('Clipboard unavailable — check browser permissions.', 3);
-    }
-  };
+  const copyCliBtn = tipBtn(
+    'btn small',
+    '📋 Copy CLI Cmd',
+    'Copy ready-to-run pnpm agent -- --watch command with your Owner & Agent keys',
+    async () => {
+      const key = await stellar.ensureDelegatedAgentKey();
+      agentSecretCache = key.secret;
+      const ownerStr = stellar.status.ownerAddress || '<YOUR_OWNER_G_ADDRESS>';
+      const cmdStr = `OWNER_ADDRESS=${ownerStr} AGENT_SECRET=${agentSecretCache} pnpm agent -- --watch`;
+      try {
+        await navigator.clipboard.writeText(cmdStr);
+        toast('Copied 24/7 Headless CLI command to clipboard!', 3.2);
+      } catch {
+        toast('Clipboard unavailable — check browser permissions.', 3);
+      }
+    },
+  );
   agIn.oninput = () => {
     if (execMode === 'cli') {
       customCliCache = agIn.value.trim();
@@ -2386,8 +2722,8 @@ function showAdmiralModal(back: () => void): void {
         : 'Set VITE_KEEPER_PUBLIC_KEY + KEEPER_SECRET on Vercel';
       copyCliBtn.hidden = true;
       execNote.textContent = cloudAddr
-        ? `Vercel Cloud Keeper (${shortAddr(cloudAddr)}) — runs 24/7 on-chain even when you close this tab!`
-        : 'Set VITE_KEEPER_PUBLIC_KEY + KEEPER_SECRET in Vercel env vars to enable Cloud 24/7 (or choose Browser Tab).';
+        ? `Vercel Cloud Keeper (${shortAddr(cloudAddr)}) — runs 24/7 even when this tab closes.`
+        : 'Cloud Keeper not configured — set VITE_KEEPER_PUBLIC_KEY or choose Browser Tab.';
     } else if (execMode === 'browser') {
       agIn.readOnly = true;
       agIn.value = browserAgentPub;
@@ -2395,25 +2731,23 @@ function showAdmiralModal(back: () => void): void {
         ? `${browserAgentPub} (Browser Delegated Agent)`
         : 'Preparing dedicated Browser Delegated Agent (G…)';
       copyCliBtn.hidden = false;
-      execNote.textContent = `Browser Delegated Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'}) — executes automatically while this tab is open.`;
+      execNote.textContent = `Browser Agent (${browserAgentPub ? shortAddr(browserAgentPub) : 'preparing…'}) — executes automatically while tab is open.`;
     } else {
       agIn.readOnly = false;
       agIn.value = customCliCache || browserAgentPub;
       agIn.placeholder = 'Paste custom G… agent public key for pnpm agent -- --watch';
       copyCliBtn.hidden = false;
-      execNote.textContent = 'Authorize any custom G… agent key (or click Copy CLI Command) to run `pnpm agent -- --watch`.';
+      execNote.textContent = 'Authorize any custom G… agent key to run headless via `pnpm agent -- --watch`.';
     }
     renderStat();
   };
 
   execModes.forEach((m) => {
-    const b = el('button', m.id === execMode ? 'on' : '', m.label) as HTMLButtonElement;
-    b.type = 'button';
-    b.onclick = () => {
+    const b = tipBtn(m.id === execMode ? 'on' : '', m.label, m.tip, () => {
       if (execMode === 'cli') customCliCache = agIn.value.trim();
       execMode = m.id;
       syncExecModeUi();
-    };
+    });
     execSeg.append(b);
   });
   syncExecModeUi();
@@ -2428,7 +2762,7 @@ function showAdmiralModal(back: () => void): void {
       execMode = 'browser';
     }
     if (gameKind === 'persistent' && !cloudAddr) {
-      introP.textContent = `On-Chain Soroban Neural Admiral (8→8→4 Integer MLP) — runs 100% inside the Stellar smart contract with zero external API keys! Authorized Browser Agent: ${shortAddr(key.publicKey)}.`;
+      introP.textContent = `On-chain Soroban neural autopilot — authorized Browser Agent: ${shortAddr(key.publicKey)}.`;
     }
     syncExecModeUi();
   });
@@ -2512,7 +2846,7 @@ function showAdmiralModal(back: () => void): void {
   const logLabel = el('span', 'field-label', `AI Admiral Activity Log (${doctrine.log.length})`);
   const logList = el('div', 'tx-list');
   if (!doctrine.log.length) {
-    logList.append(el('div', 'tx-item', 'No AI Admiral orders executed yet. Arm doctrine to monitor & defend automatically.'));
+    logList.append(el('div', 'tx-item', 'No AI Admiral orders executed yet — arm doctrine to defend automatically.'));
   } else {
     for (const entry of doctrine.log) {
       logList.append(el('div', 'tx-item', entry));
@@ -2520,15 +2854,22 @@ function showAdmiralModal(back: () => void): void {
   }
 
   const btns = el('div', 'btns');
-  const armBtn = el('button', 'btn go', 'Sign & Arm AI Admiral');
-  armBtn.onclick = () => void save(true);
-  const offBtn = el('button', 'btn', 'Disarm (Standby)');
-  offBtn.onclick = () => void save(false);
-  const backBtn = el('button', 'btn', 'Close');
-  backBtn.onclick = back;
+  const armBtn = tipBtn(
+    'btn go',
+    '✍ Sign & Arm AI Admiral',
+    'Sign Soroban set_doctrine TX to arm AI Admiral with these guardrails',
+    () => void save(true),
+  );
+  const offBtn = tipBtn(
+    'btn',
+    '⏸ Disarm',
+    'Set AI Admiral to Standby and return to 100% manual control',
+    () => void save(false),
+  );
+  const backBtn = tipBtn('btn', '← Close', 'Close without changing on-chain doctrine', back);
   btns.append(armBtn, offBtn, backBtn);
 
-  card.append(stat, execLabel, execSeg, execNote, pLabel, pSeg, rLabel, rSeg, capLabel, capRow, agLabel, agRow, logLabel, logList, btns);
+  card.append(stat, execLabel, execSeg, execNote, pLabel, pSeg, rLabel, rSeg, capLabel, guardGrid, agLabel, agRow, logLabel, logList, btns);
   openMenu(true, card);
 }
 
@@ -2536,23 +2877,94 @@ function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics
   paused = true;
   const won = winnerFaction === playerFaction;
   const card = el('div', 'card');
-  card.append(
-    el('h2', '', won ? 'Galaxy Conquered!' : `${FACTIONS[winnerFaction].name} Prevails`),
-    el(
-      'p',
-      '',
-      reason === 'relics'
-        ? `${FACTIONS[winnerFaction].name} held all 4 Core Pulsar Relics for ${RELIC_HOLD_LEDGERS} ledgers.`
-        : `${FACTIONS[winnerFaction].name} dominated over 55% of the spiral galaxy by L#${sim.ledger.toLocaleString()}.`,
-    ),
+
+  const head = el('div', 'modal-head');
+  const reasonTag = el(
+    'span',
+    `modal-tag ${reason === 'relics' ? 'gold' : 'mint'}`,
+    reason === 'relics' ? '✦ RELIC SUPREMACY' : '🌌 55% DOMINANCE',
   );
+  reasonTag.setAttribute(
+    'data-tip',
+    reason === 'relics'
+      ? `Victory by holding all 4 Core Pulsar Relics for ${RELIC_HOLD_LEDGERS} ledgers`
+      : 'Victory by controlling over 55% of all worlds in the spiral galaxy',
+  );
+  head.append(
+    el('h2', '', won ? '🏆 Galaxy Conquered!' : `⚔ ${FACTIONS[winnerFaction].name} Prevails`),
+    reasonTag,
+  );
+
+  const summary = el(
+    'p',
+    'card-sub',
+    reason === 'relics'
+      ? `${FACTIONS[winnerFaction].name} held all 4 Core Pulsar Relics for ${RELIC_HOLD_LEDGERS} ledgers.`
+      : `${FACTIONS[winnerFaction].name} dominated over 55% of the spiral galaxy by L#${sim.ledger.toLocaleString()}.`,
+  );
+
+  const myWorlds = sim.planets.filter((p) => p.faction === playerFaction).length;
+  const cmd = sim.commanders.get(myAddr());
+  const stats = el('div', 'victory-stats');
+  const statItems = [
+    {
+      ico: '🌍',
+      val: `${myWorlds} / ${sim.planets.length}`,
+      lbl: 'Worlds Held',
+      tip: 'Planets controlled by your empire when victory was reached',
+    },
+    {
+      ico: '🚀',
+      val: `${cmd?.shipsLaunched ?? 0}`,
+      lbl: 'Ships Launched',
+      tip: 'Total starships dispatched by your command this match',
+    },
+    {
+      ico: '⚔',
+      val: `${cmd?.planetsCaptured ?? 0}`,
+      lbl: 'Worlds Captured',
+      tip: 'Neutral or rival worlds captured during this campaign',
+    },
+    {
+      ico: '⏱',
+      val: `L#${sim.ledger.toLocaleString()}`,
+      lbl: 'Final Ledger',
+      tip: 'Stellar ledger sequence at match completion',
+    },
+  ];
+  for (const s of statItems) {
+    const sc = el('div', 'vstat-card');
+    sc.setAttribute('data-tip', s.tip);
+    const txt = el('div');
+    txt.append(el('div', 'vstat-val', s.val), el('div', 'vstat-lbl', s.lbl));
+    sc.append(el('span', 'vstat-ico', s.ico), txt);
+    stats.append(sc);
+  }
+
   const btns = el('div', 'btns');
-  const again = el('button', 'btn go', 'Play Again');
-  again.onclick = () => void startNewMatch();
-  const title = el('button', 'btn', 'Title Screen');
-  title.onclick = () => returnToTitle();
-  btns.append(again, title);
-  card.append(btns);
+  const again = tipBtn(
+    'btn go',
+    '🔄 Play Again',
+    'Start a fresh campaign in the current mode',
+    () => void startNewMatch(gameKind),
+  );
+  const enterPersistent = tipBtn(
+    'btn',
+    '🌌 Enter Persistent Galaxy',
+    'Jump into the live 42-world Stellar Testnet multiplayer galaxy',
+    () => {
+      if (stellar.status.walletKind === 'none') {
+        returnToTitle();
+        toast('Choose Varial Wallet or Instant Testnet Key to enter the Persistent Galaxy!', 3.8);
+      } else {
+        void startNewMatch('persistent');
+      }
+    },
+  );
+  const title = tipBtn('btn', '🏠 Main Menu', 'Return to Title Screen & wallet selector', () => returnToTitle());
+  btns.append(again, enterPersistent, title);
+
+  card.append(head, summary, stats, btns);
   openMenu(true, card);
 }
 
@@ -3453,6 +3865,7 @@ setInterval(() => {
 
 (window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
 
+document.body.classList.toggle('calm', view.calm);
 buildActionButtons();
 stellar.startPolling(2500);
 showTitleMenu();

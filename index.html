@@ -173,20 +173,20 @@
   <div id="wallet-modal" hidden>
     <div class="wm-card">
       <div class="wm-head">
-        <span class="wm-badge">STELLAR TRANSACTION</span>
-        <span id="wm-net">Stellar Testnet</span>
+        <span class="wm-badge" data-tip="Every fleet order &amp; upgrade is verified and signed on Stellar before execution">🔐 STELLAR TRANSACTION</span>
+        <span id="wm-net" data-tip="Target Stellar network for this transaction">Stellar Testnet</span>
       </div>
       <h3 id="wm-title">Confirm Action</h3>
-      <div class="wm-op"><span>Operation</span><code id="wm-op-name">dispatch_fleet</code></div>
+      <div class="wm-op" data-tip="Soroban smart contract entrypoint invoked by this transaction"><span>⚡ Operation</span><code id="wm-op-name">dispatch_fleet</code></div>
       <ul id="wm-details"></ul>
       <div class="wm-meta">
-        <div><span>Signer</span><b id="wm-signer">G...</b></div>
-        <div><span>Est. Fee</span><b id="wm-fee">0.00001 XLM</b></div>
+        <div data-tip="Wallet address signing this Stellar transaction"><span>🔑 Signer</span><b id="wm-signer">G...</b></div>
+        <div data-tip="Estimated Stellar network fee in XLM (fraction of a cent)"><span>⛽ Est. Fee</span><b id="wm-fee">0.00001 XLM</b></div>
       </div>
       <p id="wm-note">Your action executes ONLY after you confirm and sign this transaction.</p>
       <div class="wm-btns">
-        <button id="wm-reject" type="button" class="btn">Reject</button>
-        <button id="wm-confirm" type="button" class="btn go">Sign &amp; Execute</button>
+        <button id="wm-reject" type="button" class="btn" data-tip="Cancel without signing — no ships or resources will be spent">✖ Reject</button>
+        <button id="wm-confirm" type="button" class="btn go" data-tip="Sign transaction and broadcast action to Stellar">✍ Sign &amp; Execute</button>
       </div>
     </div>
   </div>

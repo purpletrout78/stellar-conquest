@@ -114,6 +114,49 @@ const col = new T.Color();
 const BUILD_AMBER = new T.Color(0xf59e0b);
 const FACTION_COLS = FACTIONS.map((f) => new T.Color(f.hex));
 
+function mergeStaticGeos(geos: T.BufferGeometry[]): T.BufferGeometry {
+  const nonIndexed: T.BufferGeometry[] = [];
+  let totalVerts = 0;
+  for (const src of geos) {
+    const g = src.index ? src.toNonIndexed() : src;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    totalVerts += g.attributes.position.count;
+    nonIndexed.push(g);
+    if (g !== src) src.dispose();
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  let vOff = 0;
+  for (const g of nonIndexed) {
+    const posAttr = g.attributes.position as T.BufferAttribute;
+    const normAttr = g.attributes.normal as T.BufferAttribute;
+    const uvAttr = g.attributes.uv as T.BufferAttribute | undefined;
+    const count = posAttr.count;
+    for (let i = 0; i < count; i++) {
+      const i3 = (vOff + i) * 3;
+      positions[i3] = posAttr.getX(i);
+      positions[i3 + 1] = posAttr.getY(i);
+      positions[i3 + 2] = posAttr.getZ(i);
+      normals[i3] = normAttr.getX(i);
+      normals[i3 + 1] = normAttr.getY(i);
+      normals[i3 + 2] = normAttr.getZ(i);
+      if (uvAttr) {
+        const i2 = (vOff + i) * 2;
+        uvs[i2] = uvAttr.getX(i);
+        uvs[i2 + 1] = uvAttr.getY(i);
+      }
+    }
+    vOff += count;
+    g.dispose();
+  }
+  const merged = new T.BufferGeometry();
+  merged.setAttribute('position', new T.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new T.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new T.BufferAttribute(uvs, 2));
+  return merged;
+}
+
 export class GalaxyView {
   renderer: T.WebGLRenderer;
   scene = new T.Scene();
@@ -149,7 +192,10 @@ export class GalaxyView {
   private warpDustLines!: T.LineSegments;
   private warpDustData: { x: number; y: number; z: number; speed: number; len: number }[] = [];
   private bridgeHoloTrimMat!: T.MeshBasicMaterial;
+  private bridgeAmberTrimMat!: T.MeshBasicMaterial;
   private bridgeBeaconMat!: T.MeshBasicMaterial;
+  private bridgeRadarSweep!: T.Mesh;
+  private bridgeYokeGroup!: T.Group;
   private savedCamFov = 48;
   private savedCamNear = 0.25;
   private shipCamExitBlend = 0;
@@ -1052,22 +1098,424 @@ export class GalaxyView {
     return { group, hullMat, beaconRing, beaconMat, thrusterMat };
   }
 
+  private makeBridgeHullTex(): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 256;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#1b2638';
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Subtle brushed titanium horizontal micro-grain
+    for (let y = 0; y < 256; y += 2) {
+      const lum = ((y * 37) % 13) - 6;
+      ctx.fillStyle = lum >= 0 ? `rgba(148,184,225,${0.02 + lum * 0.004})` : `rgba(5,10,20,${0.04 - lum * 0.005})`;
+      ctx.fillRect(0, y, 256, 1);
+    }
+
+    // Armored titanium hull plate seams & bevel highlights
+    ctx.strokeStyle = '#09101d';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(2, 2, 252, 252);
+    ctx.beginPath();
+    ctx.moveTo(0, 128);
+    ctx.lineTo(256, 128);
+    ctx.moveTo(128, 0);
+    ctx.lineTo(128, 128);
+    ctx.moveTo(64, 128);
+    ctx.lineTo(64, 256);
+    ctx.moveTo(192, 128);
+    ctx.lineTo(192, 256);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(130, 178, 228, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(4, 5);
+    ctx.lineTo(252, 5);
+    ctx.moveTo(4, 131);
+    ctx.lineTo(252, 131);
+    ctx.stroke();
+
+    // Subtle recessed corner rivets
+    ctx.fillStyle = '#0d1626';
+    const rivets: [number, number][] = [
+      [12, 12], [116, 12], [140, 12], [244, 12],
+      [12, 116], [116, 116], [140, 116], [244, 116],
+      [12, 140], [52, 140], [76, 140], [180, 140], [204, 140], [244, 140],
+      [12, 244], [52, 244], [76, 244], [180, 244], [204, 244], [244, 244],
+    ];
+    for (const [rx, ry] of rivets) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(148, 197, 255, 0.25)';
+      ctx.fillRect(rx - 1, ry - 2, 2, 1);
+      ctx.fillStyle = '#0d1626';
+    }
+
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private makeBridgeFloorTex(): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 256;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#121b2b';
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Metallic deck grating ribs
+    ctx.fillStyle = '#1f2d44';
+    for (let y = 8; y < 256; y += 16) {
+      for (let x = 8; x < 256; x += 32) {
+        const off = ((y / 16) | 0) % 2 === 0 ? 0 : 16;
+        ctx.fillRect((x + off) % 256, y, 18, 5);
+      }
+    }
+
+    // Heavy deck plate joints
+    ctx.strokeStyle = '#070d18';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, 252, 252);
+    ctx.beginPath();
+    ctx.moveTo(0, 128);
+    ctx.lineTo(256, 128);
+    ctx.moveTo(128, 0);
+    ctx.lineTo(128, 256);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(6, 6, 116, 116);
+    ctx.strokeRect(134, 6, 116, 116);
+    ctx.strokeRect(6, 134, 116, 116);
+    ctx.strokeRect(134, 134, 116, 116);
+
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private makeBridgeCentralDisplayTex(): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+
+    // Deep holographic glass backdrop
+    const bg = ctx.createLinearGradient(0, 0, 0, 256);
+    bg.addColorStop(0, '#041224');
+    bg.addColorStop(0.5, '#071b33');
+    bg.addColorStop(1, '#04101f');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle scanlines
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.045)';
+    for (let y = 0; y < 256; y += 4) ctx.fillRect(0, y, 512, 1);
+
+    // Outer tactical bezel frame & section dividers
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(6, 6, 500, 244);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(186, 16);
+    ctx.lineTo(186, 240);
+    ctx.moveTo(334, 16);
+    ctx.lineTo(334, 240);
+    ctx.stroke();
+
+    // --- LEFT SECTION: TACTICAL STAR-RADAR (center 96, 134, radius 66) ---
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('STAR-RADAR // 360', 22, 28);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('LIVE', 146, 28);
+
+    const rcx = 96;
+    const rcy = 134;
+    const rMax = 66;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+    ctx.lineWidth = 1.2;
+    for (const frac of [0.33, 0.66, 1.0]) {
+      ctx.beginPath();
+      ctx.arc(rcx, rcy, rMax * frac, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(rcx - rMax - 6, rcy);
+    ctx.lineTo(rcx + rMax + 6, rcy);
+    ctx.moveTo(rcx, rcy - rMax - 6);
+    ctx.lineTo(rcx, rcy + rMax + 6);
+    ctx.stroke();
+
+    // Static radar blips (planets, core, fleets)
+    const blips: [number, number, string, number][] = [
+      [0, 0, '#ffffff', 3.2],
+      [26, -24, '#38bdf8', 3.5],
+      [-34, -18, '#38bdf8', 3.0],
+      [42, 16, '#f59e0b', 3.4],
+      [-22, 36, '#34d399', 2.8],
+      [14, -48, '#fb7185', 3.0],
+      [-46, 12, '#7dd3fc', 2.4],
+    ];
+    for (const [bx, by, bcol, br] of blips) {
+      ctx.fillStyle = bcol;
+      ctx.beginPath();
+      ctx.arc(rcx + bx, rcy + by, br, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.78)';
+    ctx.font = '10px monospace';
+    ctx.fillText('RNG 420 LY   HDG 000', 22, 234);
+
+    // --- CENTER SECTION: WARP-CORE & DRIVE HARMONICS ---
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('WARP CORE // LOCK', 198, 28);
+
+    // Circular warp flux ring
+    const wcx = 260;
+    const wcy = 96;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(wcx, wcy, 38, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(wcx, wcy, 38, -Math.PI * 0.72, Math.PI * 0.92);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(wcx, wcy, 29, -Math.PI * 0.45, Math.PI * 0.55);
+    ctx.stroke();
+
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('98.4%', wcx, wcy + 5);
+    ctx.textAlign = 'left';
+
+    // Plasma drive harmonic waveform
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = 198; x <= 322; x += 3) {
+      const t = (x - 198) / 124;
+      const y = 172 + Math.sin(t * Math.PI * 4) * 14 * Math.sin(t * Math.PI);
+      if (x === 198) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let x = 198; x <= 322; x += 3) {
+      const t = (x - 198) / 124;
+      const y = 172 + Math.cos(t * Math.PI * 6) * 9 * Math.sin(t * Math.PI);
+      if (x === 198) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Warp status bars
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '10px monospace';
+    ctx.fillText('FLUX NOMINAL  0.84c', 198, 212);
+    for (let i = 0; i < 10; i++) {
+      ctx.fillStyle = i < 8 ? '#38bdf8' : '#f59e0b';
+      ctx.fillRect(198 + i * 12, 220, 9, 12);
+    }
+
+    // --- RIGHT SECTION: HULL INTEGRITY & DEFLECTOR SHIELDS ---
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('HULL INTEGRITY', 350, 28);
+
+    // Top-down wireframe cruiser silhouette + cyan deflector arc
+    const scx = 420;
+    const scy = 104;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(scx, scy, 44, 54, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#e0f2fe';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(scx, scy - 40);
+    ctx.lineTo(scx + 14, scy - 4);
+    ctx.lineTo(scx + 30, scy + 22);
+    ctx.lineTo(scx + 12, scy + 26);
+    ctx.lineTo(scx + 10, scy + 38);
+    ctx.lineTo(scx - 10, scy + 38);
+    ctx.lineTo(scx - 12, scy + 26);
+    ctx.lineTo(scx - 30, scy + 22);
+    ctx.lineTo(scx - 14, scy - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Hull & Shield segmented bars
+    ctx.fillStyle = '#34d399';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillText('HULL 100%', 348, 184);
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(348 + i * 12, 190, 9, 10);
+    }
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('SHLD 100%', 348, 218);
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(348 + i * 12, 224, 9, 10);
+    }
+
+    const tex = new T.CanvasTexture(c);
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private makeBridgeSideDisplayTex(mode: 'throttle' | 'shields'): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+
+    ctx.fillStyle = '#051120';
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.04)';
+    for (let y = 0; y < 256; y += 4) ctx.fillRect(0, y, 256, 1);
+
+    ctx.strokeStyle = mode === 'throttle' ? '#f59e0b' : '#38bdf8';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(8, 8, 240, 240);
+
+    if (mode === 'throttle') {
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('THRUST // DRIVE', 22, 34);
+
+      // 6 segmented vertical thrust & reactor output bars
+      const levels = [9, 10, 8, 10, 9, 7];
+      for (let colIdx = 0; colIdx < 6; colIdx++) {
+        const bx = 26 + colIdx * 35;
+        for (let seg = 0; seg < 11; seg++) {
+          const by = 186 - seg * 12;
+          const lit = seg < levels[colIdx];
+          ctx.fillStyle = !lit
+            ? 'rgba(56, 189, 248, 0.12)'
+            : seg >= 8
+              ? '#f59e0b'
+              : '#38bdf8';
+          ctx.fillRect(bx, by, 24, 8);
+        }
+      }
+      ctx.fillStyle = '#e0f2fe';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('ION CORE  94%  TEMP OK', 22, 224);
+    } else {
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('DEFENSE // GRID', 22, 34);
+
+      // Quadrant shield emitter arc ring
+      const cx = 128;
+      const cy = 114;
+      const quads = [
+        [-Math.PI * 0.72, -Math.PI * 0.28, '#38bdf8'],
+        [-Math.PI * 0.22, Math.PI * 0.22, '#38bdf8'],
+        [Math.PI * 0.28, Math.PI * 0.72, '#38bdf8'],
+        [Math.PI * 0.78, Math.PI * 1.22, '#f59e0b'],
+      ] as const;
+      for (const [a0, a1, colHex] of quads) {
+        ctx.strokeStyle = colHex;
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 48, a0, a1);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#e0f2fe';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('SHIELD', cx, cy + 5);
+      ctx.textAlign = 'left';
+
+      // Weapons capacitor bars
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText('LASER CAP // ARMED', 24, 198);
+      for (let i = 0; i < 12; i++) {
+        ctx.fillStyle = i < 10 ? (i < 7 ? '#38bdf8' : '#f59e0b') : 'rgba(56,189,248,0.16)';
+        ctx.fillRect(24 + i * 17, 208, 13, 18);
+      }
+    }
+
+    const tex = new T.CanvasTexture(c);
+    tex.anisotropy = 4;
+    return tex;
+  }
+
   private buildShipBridge(): void {
     this.shipBridgeGroup = new T.Group();
     this.shipBridgeGroup.visible = false;
 
-    const frameMat = new T.MeshStandardMaterial({
-      color: 0x162032,
-      emissive: 0x071324,
-      emissiveIntensity: 0.55,
+    const hullTex = this.makeBridgeHullTex();
+    const floorTex = this.makeBridgeFloorTex();
+    const centralDisplayTex = this.makeBridgeCentralDisplayTex();
+    const leftThrottleTex = this.makeBridgeSideDisplayTex('throttle');
+    const rightShieldTex = this.makeBridgeSideDisplayTex('shields');
+
+    const hullPlateMat = new T.MeshStandardMaterial({
+      map: hullTex,
+      color: 0x3b4d68,
+      emissive: 0x162338,
+      emissiveMap: hullTex,
+      emissiveIntensity: 0.92,
+      roughness: 0.42,
+      metalness: 0.68,
+    });
+    const floorDeckMat = new T.MeshStandardMaterial({
+      map: floorTex,
+      color: 0x304056,
+      emissive: 0x121e31,
+      emissiveMap: floorTex,
+      emissiveIntensity: 0.95,
+      roughness: 0.48,
+      metalness: 0.62,
+    });
+    const ribFrameMat = new T.MeshStandardMaterial({
+      color: 0x26354c,
+      emissive: 0x111e33,
+      emissiveIntensity: 0.88,
       roughness: 0.34,
-      metalness: 0.82,
+      metalness: 0.78,
+      flatShading: true,
+    });
+    const consoleTrimMat = new T.MeshStandardMaterial({
+      color: 0x455a76,
+      emissive: 0x19283f,
+      emissiveIntensity: 0.85,
+      roughness: 0.3,
+      metalness: 0.74,
       flatShading: true,
     });
     const bowMat = new T.MeshStandardMaterial({
       color: 0x26354a,
-      emissive: 0x091628,
-      emissiveIntensity: 0.45,
+      emissive: 0x0b182c,
+      emissiveIntensity: 0.55,
       roughness: 0.3,
       metalness: 0.78,
       flatShading: true,
@@ -1075,14 +1523,21 @@ export class GalaxyView {
     this.bridgeHoloTrimMat = new T.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.bridgeAmberTrimMat = new T.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.88,
       depthWrite: false,
       toneMapped: false,
     });
     const holoGlassMat = new T.MeshBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.13,
       blending: T.AdditiveBlending,
       depthWrite: false,
       side: T.DoubleSide,
@@ -1093,137 +1548,366 @@ export class GalaxyView {
       toneMapped: false,
     });
 
-    // 1. Dark metallic curved canopy side struts (A-pillars + panoramic B-pillars + upper arch header)
-    const addStrut = (pts: [number, number, number][], radius: number, mat: T.Material = frameMat) => {
+    // Dedicated local cockpit interior lighting so metallic bevels, ribs & controls always shine cleanly in deep space
+    const consoleBounceLight = new T.PointLight(0x7dd3fc, 2.3, 4.6, 1.4);
+    consoleBounceLight.position.set(0, -0.15, -0.82);
+    this.shipBridgeGroup.add(consoleBounceLight);
+
+    const cabinFillLight = new T.PointLight(0xffb86b, 1.35, 4.6, 1.4);
+    cabinFillLight.position.set(0, 0.56, 0.55);
+    this.shipBridgeGroup.add(cabinFillLight);
+
+    // Geometry buckets merged per material for minimal draw calls and zero memory leaks
+    const hullGeos: T.BufferGeometry[] = [];
+    const floorGeos: T.BufferGeometry[] = [];
+    const ribGeos: T.BufferGeometry[] = [];
+    const trimGeos: T.BufferGeometry[] = [];
+    const cyanGeos: T.BufferGeometry[] = [];
+    const amberGeos: T.BufferGeometry[] = [];
+
+    const tmpEuler = new T.Euler(0, 0, 0, 'YXZ');
+    const tmpMat = new T.Matrix4();
+    const scaleUv = (g: T.BufferGeometry, su: number, sv: number): void => {
+      const uv = g.attributes.uv as T.BufferAttribute | undefined;
+      if (!uv) return;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+      }
+    };
+    const addBox = (
+      bucket: T.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      px: number,
+      py: number,
+      pz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0,
+      uvDensity = 0,
+    ) => {
+      const g = new T.BoxGeometry(w, h, d);
+      if (uvDensity > 0) scaleUv(g, Math.max(w, d) * uvDensity, Math.max(h, d) * uvDensity);
+      tmpEuler.set(rx, ry, rz, 'YXZ');
+      tmpMat.makeRotationFromEuler(tmpEuler);
+      tmpMat.setPosition(px, py, pz);
+      g.applyMatrix4(tmpMat);
+      bucket.push(g);
+    };
+    const addTube = (bucket: T.BufferGeometry[], pts: [number, number, number][], radius: number, tubularSegs = 12) => {
       const curve = new T.CatmullRomCurve3(pts.map(([x, y, z]) => new T.Vector3(x, y, z)));
-      const geo = new T.TubeGeometry(curve, 12, radius, 6, false);
-      this.shipBridgeGroup.add(new T.Mesh(geo, mat));
+      bucket.push(new T.TubeGeometry(curve, tubularSegs, radius, 6, false));
     };
 
+    // =========================================================================
+    // 1. SOLID METALLIC BRIDGE FLOOR DECK (y = -0.92, x: ±1.48, z: -1.96..+1.44)
+    // =========================================================================
+    addBox(floorGeos, 2.96, 0.08, 3.4, 0, -0.96, -0.26, 0, 0, 0, 1.35);
+    // Raised center walkway spine plate & angled commander footrest wedges
+    addBox(ribGeos, 0.72, 0.025, 2.25, 0, -0.908, 0.16);
     for (const side of [-1, 1]) {
-      // Forward curved A-pillar framing wide open center viewport (z = -1.6 to -2.2)
-      addStrut(
+      addBox(trimGeos, 0.24, 0.05, 0.22, side * 0.22, -0.875, -1.04, 0.42, 0, 0);
+      // Recessed glowing cyan floor guide rails
+      addBox(cyanGeos, 0.014, 0.008, 2.25, side * 0.44, -0.914, 0.16);
+    }
+
+    // =========================================================================
+    // 2. SOLID ARMORED SIDE WALLS & FRAMED SIDE OBSERVATION WINDOWS (x = ±1.35)
+    // =========================================================================
+    for (const side of [-1, 1]) {
+      // Lower solid dark-titanium side hull bulkhead (runs full length z = -1.94..+1.44)
+      addBox(hullGeos, 0.08, 0.56, 3.38, side * 1.39, -0.68, -0.25, 0, 0, 0, 0.9);
+      // Upper solid dark-titanium side hull cantrail (runs full length z = -1.74..+1.44)
+      addBox(hullGeos, 0.08, 0.42, 3.18, side * 1.39, 0.76, -0.15, 0, 0, 0, 0.9);
+      // Rear full-height solid side hull wall behind aft side window (z = +0.18..+1.44)
+      addBox(hullGeos, 0.08, 1.94, 1.26, side * 1.39, 0.0, 0.81, 0, 0, 0, 0.9);
+
+      // Angled inner lower side armor skirt & armrest console ledge (z = -0.82..+1.32)
+      addBox(ribGeos, 0.24, 0.46, 2.14, side * 1.26, -0.7, 0.25);
+      addBox(trimGeos, 0.22, 0.04, 2.08, side * 1.24, -0.465, 0.25, 0, 0, side * 0.12);
+      // Side armrest status conduits (cyan + amber telemetry pips)
+      addBox(cyanGeos, 0.012, 0.012, 1.65, side * 1.15, -0.455, 0.05);
+      addBox(amberGeos, 0.014, 0.012, 0.26, side * 1.15, -0.455, -0.58);
+      addBox(amberGeos, 0.014, 0.012, 0.22, side * 1.15, -0.455, 0.68);
+
+      // Heavy Front Corner A-Pillar (completely seals corner between front viewport & side window)
+      addBox(ribGeos, 0.18, 1.48, 0.26, side * 1.33, 0.21, -1.73);
+      // Sculpted inner raked A-pillar strut & glowing cyan edge conduit
+      addTube(
+        ribGeos,
         [
-          [side * 1.48, -0.78, -1.86],
-          [side * 1.42, -0.1, -1.78],
-          [side * 1.32, 0.5, -1.7],
-          [side * 1.12, 0.9, -1.62],
+          [side * 1.28, -0.54, -1.68],
+          [side * 1.27, 0.08, -1.66],
+          [side * 1.24, 0.56, -1.64],
+          [side * 1.15, 0.9, -1.61],
         ],
-        0.048,
+        0.046,
       );
-      // Thin cyan inner highlight conduit along A-pillar
-      addStrut(
+      addTube(
+        cyanGeos,
         [
-          [side * 1.43, -0.66, -1.84],
-          [side * 1.37, -0.06, -1.76],
-          [side * 1.28, 0.48, -1.68],
-          [side * 1.1, 0.85, -1.61],
+          [side * 1.23, -0.48, -1.65],
+          [side * 1.22, 0.08, -1.63],
+          [side * 1.19, 0.54, -1.61],
+          [side * 1.12, 0.86, -1.59],
         ],
         0.008,
-        this.bridgeHoloTrimMat,
       );
-      // Mid-side panoramic B-pillar (visible when looking left/right out the bridge windows)
-      addStrut(
-        [
-          [side * 1.72, -0.66, -0.78],
-          [side * 1.66, 0.12, -0.74],
-          [side * 1.44, 0.94, -0.68],
-        ],
-        0.044,
-      );
-      // Upper longitudinal side canopy rail connecting front arch back past the commander's seat
-      addStrut(
-        [
-          [side * 1.12, 0.9, -1.62],
-          [side * 1.44, 0.94, -0.68],
-          [side * 1.5, 0.86, 0.35],
-        ],
-        0.036,
-      );
-      // Lower side window sill / bridge armrest rail
-      addStrut(
-        [
-          [side * 1.48, -0.72, -1.84],
-          [side * 1.72, -0.66, -0.78],
-          [side * 1.74, -0.64, 0.3],
-        ],
-        0.055,
-      );
+
+      // Mid Side Observation Window B-Pillar (z = -0.74) & Rear C-Pillar (z = +0.20)
+      addBox(ribGeos, 0.14, 1.9, 0.14, side * 1.33, 0.0, -0.74);
+      addBox(cyanGeos, 0.014, 0.94, 0.016, side * 1.255, 0.06, -0.74);
+      addBox(amberGeos, 0.014, 0.14, 0.018, side * 1.255, -0.34, -0.74);
+
+      addBox(ribGeos, 0.14, 1.9, 0.15, side * 1.33, 0.0, 0.2);
+      addBox(cyanGeos, 0.014, 0.94, 0.016, side * 1.255, 0.06, 0.2);
+
+      // Side observation window horizontal sill & header trim frames + octagonal corner chamfers
+      addBox(trimGeos, 0.12, 0.055, 1.88, side * 1.32, -0.425, -0.72);
+      addBox(trimGeos, 0.12, 0.055, 1.88, side * 1.32, 0.565, -0.72);
+      addBox(cyanGeos, 0.01, 0.01, 1.82, side * 1.26, 0.545, -0.72);
+      // Angled corner chamfers on both side window bays for iconic starship viewport geometry
+      for (const [cz, rotX] of [
+        [-1.53, 0.72],
+        [-0.86, -0.72],
+        [-0.62, 0.72],
+        [0.08, -0.72],
+      ] as [number, number][]) {
+        addBox(ribGeos, 0.11, 0.055, 0.24, side * 1.32, 0.5, cz, rotX, 0, 0);
+      }
+
+      // Vertical structural ribs along solid rear side bulkheads (z = +0.62, +1.02)
+      for (const rz of [0.62, 1.02]) {
+        addBox(ribGeos, 0.1, 1.88, 0.09, side * 1.32, 0.0, rz);
+        addBox(amberGeos, 0.012, 0.28, 0.016, side * 1.265, 0.12, rz);
+      }
     }
 
-    // Curved upper windshield brow arch (kept high at y ~ +0.92 so center viewport stays completely open)
-    addStrut(
+    // =========================================================================
+    // 3. SOLID OVERHEAD CEILING HULL & SKYLIGHT RIBS (y = +0.88..+1.08)
+    // =========================================================================
+    // Solid overhead armored ceiling crown behind the forward skylight (z = -0.74..+1.44)
+    addBox(hullGeos, 1.8, 0.08, 2.18, 0, 1.05, 0.35, 0, 0, 0, 0.9);
+    // Left & right sloped ceiling shoulder plates (z = -1.74..+1.44, seamlessly sealing skylight sides & roof eaves)
+    for (const side of [-1, 1]) {
+      addBox(hullGeos, 0.68, 0.08, 3.18, side * 1.12, 0.96, -0.15, 0, 0, -side * 0.285, 0.9);
+      // Longitudinal skylight side frame beams
+      addBox(ribGeos, 0.08, 0.08, 1.02, side * 0.82, 0.99, -1.17);
+      addBox(cyanGeos, 0.012, 0.012, 0.92, side * 0.78, 0.96, -1.17);
+    }
+
+    // Solid Front Upper Windshield Brow Header (seals front top edge above panoramic viewport)
+    addBox(hullGeos, 2.94, 0.18, 0.22, 0, 0.99, -1.68, 0, 0, 0, 0.9);
+    addTube(
+      ribGeos,
       [
-        [-1.14, 0.89, -1.62],
-        [-0.58, 0.96, -1.66],
-        [0, 0.99, -1.68],
-        [0.58, 0.96, -1.66],
-        [1.14, 0.89, -1.62],
+        [-1.24, 0.86, -1.62],
+        [-0.62, 0.92, -1.65],
+        [0, 0.945, -1.66],
+        [0.62, 0.92, -1.65],
+        [1.24, 0.86, -1.62],
       ],
-      0.048,
+      0.044,
     );
-    // Subtle cyan upper brow indicator strip
-    addStrut(
+    addTube(
+      cyanGeos,
       [
-        [-0.72, 0.91, -1.65],
-        [0, 0.945, -1.67],
-        [0.72, 0.91, -1.65],
+        [-0.78, 0.895, -1.63],
+        [0, 0.915, -1.64],
+        [0.78, 0.895, -1.63],
       ],
       0.008,
-      this.bridgeHoloTrimMat,
     );
 
-    // 2. Lower windshield framing & sleek glowing cyan holographic bridge console trim (z = -1.7, y = -0.55)
-    addStrut(
-      [
-        [-1.5, -0.74, -1.86],
-        [-0.85, -0.68, -1.74],
-        [0, -0.65, -1.68],
-        [0.85, -0.68, -1.74],
-        [1.5, -0.74, -1.86],
-      ],
-      0.068,
-    );
+    // Slim transverse skylight structural rib (splits forward skylight cleanly)
+    addBox(ribGeos, 1.72, 0.045, 0.055, 0, 1.01, -1.16);
+    addBox(cyanGeos, 0.96, 0.008, 0.01, 0, 0.985, -1.16);
 
-    // Angled dark metallic lower console cowling skirt beneath the sill
-    const dashDeck = new T.Mesh(new T.BoxGeometry(2.75, 0.32, 0.56), frameMat);
-    dashDeck.position.set(0, -0.84, -1.62);
-    dashDeck.rotation.x = 0.24;
-    this.shipBridgeGroup.add(dashDeck);
-
-    // Primary glowing cyan holographic console trim rail right at z = -1.7, y = -0.55
-    addStrut(
-      [
-        [-1.12, -0.6, -1.76],
-        [-0.55, -0.56, -1.71],
-        [0, -0.55, -1.7],
-        [0.55, -0.56, -1.71],
-        [1.12, -0.6, -1.76],
-      ],
-      0.011,
-      this.bridgeHoloTrimMat,
-    );
-
-    // Twin angled holographic console telemetry glass wings on left & right lower console
-    const holoPanelGeo = new T.PlaneGeometry(0.46, 0.14);
-    const holoBarGeo = new T.BoxGeometry(0.42, 0.012, 0.008);
+    // Transverse structural ceiling arch ribs across the solid overhead canopy (z = -0.72..+0.96)
+    for (const rz of [-0.72, -0.16, 0.4, 0.96]) {
+      addBox(ribGeos, 1.74, 0.085, 0.095, 0, 0.98, rz);
+      for (const side of [-1, 1]) {
+        addBox(ribGeos, 0.56, 0.085, 0.095, side * 1.09, 0.9, rz, 0, 0, -side * 0.285);
+      }
+    }
+    // Overhead bridge status light strips & forward ceiling instrumentation pod (z = -0.72)
+    addBox(trimGeos, 0.72, 0.06, 0.14, 0, 0.945, -0.72, 0.2, 0, 0);
+    addBox(cyanGeos, 0.46, 0.012, 0.012, 0, 0.925, -0.78);
+    for (const ax of [-0.28, -0.22, 0.22, 0.28]) {
+      addBox(amberGeos, 0.032, 0.012, 0.012, ax, 0.925, -0.78);
+    }
+    // Subtle recessed ceiling strip lights along the overhead canopy spine
     for (const side of [-1, 1]) {
-      const panel = new T.Mesh(holoPanelGeo, holoGlassMat);
-      panel.position.set(side * 0.62, -0.61, -1.71);
-      panel.rotation.set(-0.28, -side * 0.22, -side * 0.04);
-      this.shipBridgeGroup.add(panel);
+      addBox(cyanGeos, 0.014, 0.01, 1.85, side * 0.42, 1.005, 0.26);
+    }
+    addBox(amberGeos, 0.36, 0.01, 0.014, 0, 0.935, -0.16);
+    addBox(cyanGeos, 0.44, 0.01, 0.014, 0, 0.935, 0.4);
 
-      const bar = new T.Mesh(holoBarGeo, this.bridgeHoloTrimMat);
-      bar.position.set(side * 0.62, -0.545, -1.7);
-      bar.rotation.set(-0.28, -side * 0.22, -side * 0.04);
-      this.shipBridgeGroup.add(bar);
+    // =========================================================================
+    // 4. REAR ARMORED BULKHEAD WALL & AIRLOCK/REACTOR STATUS BAR (z = +1.35)
+    // =========================================================================
+    addBox(hullGeos, 2.96, 2.12, 0.1, 0, 0.06, 1.4, 0, 0, 0, 0.85);
+    // Flanking rear structural bulkhead columns
+    for (const side of [-1, 1]) {
+      addBox(ribGeos, 0.14, 1.98, 0.1, side * 0.82, 0.04, 1.32);
+      addBox(cyanGeos, 0.014, 1.4, 0.014, side * 0.82, 0.0, 1.265);
+    }
+    // Central recessed bridge airlock blast door frame & center seam
+    addBox(trimGeos, 0.96, 1.62, 0.05, 0, -0.11, 1.34);
+    addBox(ribGeos, 0.025, 1.56, 0.065, 0, -0.11, 1.325);
+    addBox(ribGeos, 1.08, 0.1, 0.09, 0, 0.72, 1.32);
+    for (const side of [-1, 1]) {
+      addBox(ribGeos, 0.09, 1.66, 0.09, side * 0.51, -0.1, 1.32);
+    }
+    // Glowing bridge airlock / reactor status bar above the rear blast door
+    addBox(amberGeos, 0.64, 0.028, 0.016, 0, 0.725, 1.27);
+    addBox(cyanGeos, 0.36, 0.014, 0.016, 0, 0.775, 1.27);
+    for (const side of [-1, 1]) {
+      addBox(cyanGeos, 0.04, 0.04, 0.018, side * 0.4, 0.725, 1.27);
     }
 
-    // Minimalist low center holographic compass chevron (below center horizon line)
+    // =========================================================================
+    // 5. WRAP-AROUND COMMANDER DASHBOARD, CONSOLES & INSTRUMENTS (y = -0.48..-0.95)
+    // =========================================================================
+    // Watertight lower front firewall sealing nose from floor (-0.96) up to windshield sill (-0.43)
+    addBox(hullGeos, 2.96, 0.56, 0.1, 0, -0.7, -1.86, 0, 0, 0, 0.9);
+
+    // Center curved glare-shield hood & under-dash structural console body
+    addBox(ribGeos, 1.62, 0.05, 0.54, 0, -0.438, -1.58, 0.06, 0, 0);
+    addBox(hullGeos, 1.48, 0.38, 0.6, 0, -0.72, -1.52, 0, 0, 0, 1.0);
+    // Central console knee-well support pedestal anchored cleanly to floor deck
+    addBox(ribGeos, 0.68, 0.34, 0.52, 0, -0.78, -1.24);
+    // Sloped lower center instrument deck (top at y ≈ -0.695 under center display)
+    addBox(ribGeos, 1.36, 0.1, 0.58, 0, -0.77, -1.12, 0.32, 0, 0);
+
+    // Glowing cyan glare-shield edge trim rail below front panoramic viewport
+    addTube(
+      cyanGeos,
+      [
+        [-1.18, -0.46, -1.64],
+        [-0.58, -0.435, -1.56],
+        [0, -0.428, -1.54],
+        [0.58, -0.435, -1.56],
+        [1.18, -0.46, -1.64],
+      ],
+      0.01,
+    );
+
+    // Central Tactical Star-Radar / Warp-Core / Hull-Integrity Screen + Bezel + Animated Radar Sweep
+    const centerDisplayGroup = new T.Group();
+    centerDisplayGroup.position.set(0, -0.57, -1.24);
+    centerDisplayGroup.rotation.x = -0.52;
+    const centerBezel = new T.Mesh(new T.BoxGeometry(0.63, 0.28, 0.036), consoleTrimMat);
+    centerBezel.position.z = -0.02;
+    centerDisplayGroup.add(centerBezel);
+    const centerScreen = new T.Mesh(
+      new T.PlaneGeometry(0.58, 0.24),
+      new T.MeshBasicMaterial({ map: centralDisplayTex, toneMapped: false }),
+    );
+    centerDisplayGroup.add(centerScreen);
+
+    // Live rotating cyan sweep wedge aligned over the left Star-Radar dial (pixel 96, 134 -> local -0.18125, -0.0056)
+    this.bridgeRadarSweep = new T.Mesh(
+      new T.CircleGeometry(0.062, 12, 0, Math.PI * 0.36),
+      new T.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.34,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    this.bridgeRadarSweep.position.set(-0.18125, -0.0056, 0.003);
+    centerDisplayGroup.add(this.bridgeRadarSweep);
+    this.shipBridgeGroup.add(centerDisplayGroup);
+
+    // Flanking Left & Right Angled Wing Consoles wrapping seamlessly to the lower side walls
+    for (const side of [-1, 1]) {
+      const yaw = -side * 0.52;
+      // Main angled wing console deck (top at y ≈ -0.66 under wing displays)
+      addBox(ribGeos, 0.74, 0.12, 0.56, side * 0.88, -0.72, -1.14, 0.28, yaw, 0);
+      // Solid lower kick-panel sealing wing console down to the floor deck (y = -0.92)
+      addBox(hullGeos, 0.74, 0.34, 0.58, side * 0.94, -0.8, -1.22, 0, yaw, 0, 1.0);
+      // Side gap filler sealing outer wing edge into the lower side hull bulkhead
+      addBox(hullGeos, 0.38, 0.48, 0.74, side * 1.24, -0.7, -1.44, 0, 0, 0, 1.0);
+
+      // Wing console glowing display panel (Left: Throttle/Drive, Right: Shields/Defense)
+      const wingGrp = new T.Group();
+      wingGrp.position.set(side * 0.85, -0.55, -1.15);
+      wingGrp.rotation.order = 'YXZ';
+      wingGrp.rotation.set(-0.56, yaw, 0);
+
+      const wingBezel = new T.Mesh(new T.BoxGeometry(0.39, 0.26, 0.032), consoleTrimMat);
+      wingBezel.position.z = -0.018;
+      wingGrp.add(wingBezel);
+
+      const wingScreen = new T.Mesh(
+        new T.PlaneGeometry(0.34, 0.22),
+        new T.MeshBasicMaterial({
+          map: side < 0 ? leftThrottleTex : rightShieldTex,
+          toneMapped: false,
+        }),
+      );
+      wingGrp.add(wingScreen);
+      this.shipBridgeGroup.add(wingGrp);
+
+      // Flanking amber/cyan glowing bar-graph indicators along the console lip
+      for (let b = 0; b < 5; b++) {
+        const bx = side * (0.42 + b * 0.062);
+        const bz = -1.03 - b * 0.032;
+        addBox(b % 2 === 0 ? cyanGeos : amberGeos, 0.036, 0.012, 0.022, bx, -0.682, bz, 0.3, yaw * 0.65, 0);
+      }
+
+      // Subtle translucent holographic telemetry glass accents low above the wing consoles
+      const holoPanel = new T.Mesh(new T.PlaneGeometry(0.4, 0.1), holoGlassMat);
+      holoPanel.position.set(side * 0.74, -0.415, -1.48);
+      holoPanel.rotation.order = 'YXZ';
+      holoPanel.rotation.set(-0.2, -side * 0.32, 0);
+      this.shipBridgeGroup.add(holoPanel);
+
+      const holoBar = new T.Mesh(new T.BoxGeometry(0.36, 0.01, 0.008), this.bridgeHoloTrimMat);
+      holoBar.position.set(side * 0.74, -0.37, -1.47);
+      holoBar.rotation.order = 'YXZ';
+      holoBar.rotation.set(-0.2, -side * 0.32, 0);
+      this.shipBridgeGroup.add(holoBar);
+    }
+
+    // Physical 3D Dual Warp Throttle Quadrant on Left Wing Console
+    addBox(trimGeos, 0.14, 0.045, 0.18, -0.64, -0.695, -0.95, 0.28, 0.42, 0);
+    for (const tOff of [-0.03, 0.03]) {
+      addBox(trimGeos, 0.016, 0.12, 0.02, -0.64 + tOff, -0.63, -0.94, -0.22, 0.42, 0);
+    }
+    addBox(trimGeos, 0.11, 0.028, 0.036, -0.64, -0.575, -0.95, 0, 0.42, 0);
+    addBox(amberGeos, 0.09, 0.01, 0.012, -0.64, -0.565, -0.932, 0, 0.42, 0);
+
+    // Physical 3D Illuminated Tactical Keypad Array on Right Wing Console
+    addBox(trimGeos, 0.18, 0.03, 0.15, 0.64, -0.695, -0.95, 0.28, -0.42, 0);
+    for (let rIdx = 0; rIdx < 2; rIdx++) {
+      for (let cIdx = 0; cIdx < 4; cIdx++) {
+        const kx = 0.58 + cIdx * 0.036;
+        const kz = -0.97 + rIdx * 0.042;
+        addBox(
+          (rIdx + cIdx) % 3 === 0 ? amberGeos : cyanGeos,
+          0.022,
+          0.012,
+          0.022,
+          kx,
+          -0.678 - rIdx * 0.01,
+          kz,
+          0.28,
+          -0.42,
+          0,
+        );
+      }
+    }
+
+    // Minimalist low center holographic compass chevron (kept well below horizon line)
     const chevGeo = new T.BufferGeometry().setFromPoints([
-      new T.Vector3(-0.14, -0.49, -1.72),
-      new T.Vector3(0, -0.46, -1.72),
-      new T.Vector3(0.14, -0.49, -1.72),
+      new T.Vector3(-0.13, -0.385, -1.56),
+      new T.Vector3(0, -0.36, -1.56),
+      new T.Vector3(0.13, -0.385, -1.56),
     ]);
     this.shipBridgeGroup.add(
       new T.Line(
@@ -1232,7 +1916,56 @@ export class GalaxyView {
       ),
     );
 
-    // 3. Sleek twin forward starship bow prongs & swept wingtips visible low in the periphery
+    // =========================================================================
+    // 6. TWIN PILOT CONTROL GRIPS / YOKE ASSEMBLY (distance >= 0.88 from eye)
+    // =========================================================================
+    // Floor-mounted steering column base
+    addBox(ribGeos, 0.14, 0.28, 0.14, 0, -0.8, -0.84, 0.18, 0, 0);
+
+    this.bridgeYokeGroup = new T.Group();
+    this.bridgeYokeGroup.position.set(0, -0.67, -0.78);
+
+    const yokeBarGeos: T.BufferGeometry[] = [];
+    const yokeTrimGeos: T.BufferGeometry[] = [];
+    const yokeCyanGeos: T.BufferGeometry[] = [];
+    const yokeAmberGeos: T.BufferGeometry[] = [];
+
+    // Central yoke hub & sculpted swept horizontal crossbar
+    addBox(yokeBarGeos, 0.16, 0.085, 0.1, 0, 0, 0);
+    addBox(yokeCyanGeos, 0.08, 0.016, 0.012, 0, 0.01, 0.052);
+    for (const side of [-1, 1]) {
+      // Swept yoke arms extending left/right
+      addBox(yokeBarGeos, 0.27, 0.042, 0.05, side * 0.19, 0.012, 0.01, 0, -side * 0.14, side * 0.1);
+      // Contoured vertical ergonomic pilot control grip handle
+      addBox(yokeTrimGeos, 0.048, 0.185, 0.055, side * 0.315, 0.085, 0.032, 0.18, -side * 0.16, -side * 0.12);
+      // Upper thumb-hat switch crown
+      addBox(yokeBarGeos, 0.062, 0.038, 0.068, side * 0.305, 0.178, 0.045, 0.18, -side * 0.16, -side * 0.12);
+      // Glowing amber trigger & cyan grip status strip
+      addBox(yokeAmberGeos, 0.018, 0.042, 0.018, side * 0.315, 0.11, -0.005, 0.18, -side * 0.16, -side * 0.12);
+      addBox(yokeCyanGeos, 0.01, 0.09, 0.01, side * 0.292, 0.085, 0.052, 0.18, -side * 0.16, -side * 0.12);
+    }
+
+    this.bridgeYokeGroup.add(
+      new T.Mesh(mergeStaticGeos(yokeBarGeos), ribFrameMat),
+      new T.Mesh(mergeStaticGeos(yokeTrimGeos), consoleTrimMat),
+      new T.Mesh(mergeStaticGeos(yokeCyanGeos), this.bridgeHoloTrimMat),
+      new T.Mesh(mergeStaticGeos(yokeAmberGeos), this.bridgeAmberTrimMat),
+    );
+    this.shipBridgeGroup.add(this.bridgeYokeGroup);
+
+    // Merge all static bridge interior buckets into 6 crisp draw calls (all temp geometries disposed!)
+    this.shipBridgeGroup.add(
+      new T.Mesh(mergeStaticGeos(hullGeos), hullPlateMat),
+      new T.Mesh(mergeStaticGeos(floorGeos), floorDeckMat),
+      new T.Mesh(mergeStaticGeos(ribGeos), ribFrameMat),
+      new T.Mesh(mergeStaticGeos(trimGeos), consoleTrimMat),
+      new T.Mesh(mergeStaticGeos(cyanGeos), this.bridgeHoloTrimMat),
+      new T.Mesh(mergeStaticGeos(amberGeos), this.bridgeAmberTrimMat),
+    );
+
+    // =========================================================================
+    // 7. EXTERIOR FORWARD STARSHIP BOW PRONGS & SWEPT WINGTIPS (outside windows)
+    // =========================================================================
     const bowProngGeo = new T.ConeGeometry(0.22, 2.3, 4);
     bowProngGeo.rotateX(-Math.PI / 2);
     bowProngGeo.scale(1.15, 0.45, 1.0);
@@ -1241,7 +1974,6 @@ export class GalaxyView {
     const navStripGeo = new T.BoxGeometry(0.02, 0.014, 1.45);
 
     for (const side of [-1, 1]) {
-      // Twin sculpted forward starship bow mandibles low ahead of the bridge
       const prong = new T.Mesh(bowProngGeo, bowMat);
       prong.position.set(side * 0.88, -1.16, -3.15);
       prong.rotation.set(0.04, -side * 0.14, side * 0.12);
@@ -1252,7 +1984,6 @@ export class GalaxyView {
       navStrip.rotation.set(0.04, -side * 0.14, 0);
       this.shipBridgeGroup.add(navStrip);
 
-      // Swept starship wingtips visible low in the left/right peripheral windows
       const wing = new T.Mesh(wingBladeGeo, bowMat);
       wing.position.set(side * 2.18, -1.24, -2.85);
       wing.rotation.set(0.03, side * 0.36, -side * 0.14);
@@ -1263,7 +1994,9 @@ export class GalaxyView {
       this.shipBridgeGroup.add(tipBeacon);
     }
 
-    // 4. Rushing warp-dust star streaks streaming past the cockpit canopy (-z -> +z)
+    // =========================================================================
+    // 8. RUSHING WARP-DUST STAR STREAKS OUTSIDE THE CANOPY (-z -> +z)
+    // =========================================================================
     const streakCount = 120;
     const positions = new Float32Array(streakCount * 2 * 3);
     const colors = new Float32Array(streakCount * 2 * 3);
@@ -1273,7 +2006,7 @@ export class GalaxyView {
 
     for (let i = 0; i < streakCount; i++) {
       const ang = r() * Math.PI * 2;
-      const rad = 2.4 + Math.pow(r(), 0.72) * 14.5;
+      const rad = 2.6 + Math.pow(r(), 0.72) * 14.5;
       const x = Math.cos(ang) * rad;
       const y = Math.sin(ang) * rad * 0.72;
       const z = -48 + r() * 54;
@@ -1374,8 +2107,8 @@ export class GalaxyView {
 
   public lookShipCam(dx: number, dy: number): void {
     if (this.shipCamFleetId < 0) return;
-    this.shipGoalYaw = T.MathUtils.clamp(this.shipGoalYaw - dx * 0.005, -1.4, 1.4);
-    this.shipGoalPitch = T.MathUtils.clamp(this.shipGoalPitch - dy * 0.0045, -0.7, 0.7);
+    this.shipGoalYaw = T.MathUtils.clamp(this.shipGoalYaw - dx * 0.005, -1.15, 1.15);
+    this.shipGoalPitch = T.MathUtils.clamp(this.shipGoalPitch - dy * 0.0045, -0.48, 0.52);
   }
 
   getSystemLivePos(systemId: number): { x: number; y: number; z: number } | null {
@@ -2231,8 +2964,18 @@ export class GalaxyView {
           inShipCam = true;
           this.shipBridgeGroup.visible = true;
           const lookK = 1 - Math.exp(-dt * 14);
-          this.shipLookYaw += (this.shipGoalYaw - this.shipLookYaw) * lookK;
-          this.shipLookPitch += (this.shipGoalPitch - this.shipLookPitch) * lookK;
+          this.shipGoalYaw = T.MathUtils.clamp(this.shipGoalYaw, -1.15, 1.15);
+          this.shipGoalPitch = T.MathUtils.clamp(this.shipGoalPitch, -0.48, 0.52);
+          this.shipLookYaw = T.MathUtils.clamp(
+            this.shipLookYaw + (this.shipGoalYaw - this.shipLookYaw) * lookK,
+            -1.15,
+            1.15,
+          );
+          this.shipLookPitch = T.MathUtils.clamp(
+            this.shipLookPitch + (this.shipGoalPitch - this.shipLookPitch) * lookK,
+            -0.48,
+            0.52,
+          );
 
           // Position camera right at the lead starship's commander bridge
           this.cam.position.copy(tracked.pos).addScaledVector(upY, 0.45);
@@ -2255,9 +2998,17 @@ export class GalaxyView {
           // Keep cockpit anchored to the ship heading so dragging lets commander look out side/top windows
           this.shipBridgeGroup.quaternion.copy(qLook).invert();
 
-          // Animate subtle holographic trim pulse & faction wingtip beacon color
-          const holoPulse = 0.78 + 0.16 * Math.sin(this.time * 3.1);
+          // Animate subtle holographic trim pulse, amber telemetry, radar sweep & yoke feel
+          const holoPulse = 0.8 + 0.15 * Math.sin(this.time * 3.1);
           this.bridgeHoloTrimMat.opacity = holoPulse;
+          this.bridgeAmberTrimMat.opacity = 0.78 + 0.16 * Math.sin(this.time * 2.3 + 1.3);
+          this.bridgeRadarSweep.rotation.z -= dt * (this.calm ? 0.25 : 1.45);
+          this.bridgeYokeGroup.rotation.z = this.calm
+            ? 0
+            : Math.sin(this.time * 1.4) * 0.012 - this.shipLookYaw * 0.025;
+          this.bridgeYokeGroup.rotation.x = this.calm
+            ? 0
+            : Math.cos(this.time * 1.8) * 0.008;
           if (shipCamFleet) {
             const beaconHex =
               shipCamFleet.isStealth && !shipCamFleet.revealed
