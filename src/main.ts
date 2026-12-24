@@ -2590,7 +2590,8 @@ function updateDock(): void {
   );
   const dock = $('#dock');
   const pid = selectedId;
-  if (pid === undefined || (mode !== 'play' && mode !== 'spectate')) {
+  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  if (pid === undefined || inShipCam || (mode !== 'play' && mode !== 'spectate')) {
     dock.hidden = true;
     return;
   }
@@ -2681,7 +2682,8 @@ let lastNomadKey = '';
 function updateNomadBar(): void {
   const bar = $('#nomad-bar');
   const dockOpen = !$('#dock').hidden;
-  if (mode !== 'play' || view.surfacePlanetId >= 0) {
+  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  if (mode !== 'play' || view.surfacePlanetId >= 0 || inShipCam) {
     if (lastNomadKey !== 'hidden') {
       bar.hidden = true;
       lastNomadKey = 'hidden';
@@ -2758,6 +2760,7 @@ function updateNomadBar(): void {
 function enterShipBridge(fleetId: number): void {
   (view as { enterShipCam?: (id: number) => void }).enterShipCam?.(fleetId);
   snd.fx('select');
+  updateDock();
   updateShipCamHud();
 }
 
@@ -2771,12 +2774,18 @@ function updateShipCamHud(): void {
   const bar = $('#ship-cam-bar');
   const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
   if (fid < 0) {
-    bar.hidden = true;
+    if (!bar.hidden) {
+      bar.hidden = true;
+      updateDock();
+    }
     return;
   }
   const f = sim.fleets.find((fl) => fl.id === fid);
   if (!f) {
-    bar.hidden = true;
+    if (!bar.hidden) {
+      bar.hidden = true;
+      updateDock();
+    }
     return;
   }
   bar.hidden = false;
@@ -3283,6 +3292,7 @@ function bindPanelCollapse(btnSelector: string, panelSelector: string): void {
 bindPanelCollapse('#btn-toggle-worlds', '#my-worlds');
 bindPanelCollapse('#btn-toggle-admiral', '#admiral-box');
 bindPanelCollapse('#btn-toggle-feed', '#feed');
+bindPanelCollapse('#btn-toggle-dock', '#dock');
 
 $('#btn-reveal').onclick = () => void issueRevealStealth();
 $('#btn-admiral').onclick = () => {

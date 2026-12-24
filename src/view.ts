@@ -2211,8 +2211,22 @@ export class GalaxyView {
       let inShipCam = false;
       if (this.shipCamFleetId >= 0) {
         const tracked = this.fleetPosMap.get(this.shipCamFleetId);
-        if (!tracked) {
+        let approachingDest = false;
+        let approachDestPos: T.Vector3 | null = null;
+        if (tracked && shipCamFleet) {
+          const destPos = this.planetLivePos[shipCamFleet.toPlanet];
+          const destR = sim.blueprints[shipCamFleet.toPlanet]?.radius ?? 2.4;
+          const prog = sim.fleetProgress(shipCamFleet);
+          if (destPos && (tracked.pos.distanceTo(destPos) <= destR * 3.2 + 5.5 || prog >= 0.91)) {
+            approachingDest = true;
+            approachDestPos = destPos;
+          }
+        }
+        if (!tracked || approachingDest) {
           this.exitShipCam();
+          if (approachDestPos) {
+            this.focusPoint(approachDestPos.x, approachDestPos.z, 130);
+          }
         } else {
           inShipCam = true;
           this.shipBridgeGroup.visible = true;
