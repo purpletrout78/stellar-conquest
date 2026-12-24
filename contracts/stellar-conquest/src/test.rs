@@ -464,6 +464,14 @@ fn test_space_station_interception_and_slower_transit() {
             neutral_ships: 5,
             richness: 1,
         },
+        PlanetInit {
+            id: 5,
+            x: 0,
+            z: 10,
+            biome: 0, // Second neutral planet behind (100, 0) for post-ready_ledger interception test
+            neutral_ships: 5,
+            richness: 2,
+        },
     ];
 
     client.init_galaxy(&admin, &2028u64, &inits);
@@ -477,12 +485,13 @@ fn test_space_station_interception_and_slower_transit() {
     let long_dur = long_hop.arrive_ledger - long_hop.start_ledger;
     assert!(long_dur > 14 && long_dur <= 28);
 
-    // 2. `deploy_station` deducts exact `120A / 90C / 25F` and enforces max 3 stations per commander
-    let st1 = client.deploy_station(&alice, &100, &0);
-    assert_eq!(st1.id, 1);
-    assert_eq!(st1.hp, 24);
-    assert_eq!(st1.power, 12);
-    assert_eq!(st1.radius, 46);
+    // 2. `deploy_station` deducts exact `120A / 90C / 25F` and sets `ready_ledger = now + 10`
+    let st_early = client.deploy_station(&alice, &100, &0);
+    assert_eq!(st_early.id, 1);
+    assert_eq!(st_early.hp, 24);
+    assert_eq!(st_early.power, 12);
+    assert_eq!(st_early.radius, 46);
+    assert_eq!(st_early.ready_ledger, 50_010);
     let cmd_after = client.get_commander(&alice).unwrap();
     assert_eq!(cmd_after.alloy, 20);
     assert_eq!(cmd_after.crystal, 20);
@@ -494,12 +503,48 @@ fn test_space_station_interception_and_slower_transit() {
         Err(Ok(ConquestError::InsufficientResources))
     );
 
-    // Advance ledgers & harvest so Alice can afford stations #2, #3, and attempt a rejected #4
+    // 3. Attacking a station BEFORE `ready_ledger` (`now < st.ready_ledger`):
+    //    - Station cannot fire lasers (`intercept = 0` -> 0 attacker ship losses!)
+    //    - Fragile scaffolding takes `2x` hull damage (`hull_dmg = (ships * 2).min(hp)`)
+    let early_hit_1 = client.dispatch_fleet(&bob, &2, &3, &6, &0); // arrives at 50_005 < 50_010
+    assert!(early_hit_1.arrive_ledger < st_early.ready_ledger);
+
+    env.ledger().with_mut(|li| li.sequence_number = 50_004);
+    let early_hit_2 = client.dispatch_fleet(&bob, &2, &3, &12, &0); // arrives at 50_009 < 50_010
+    assert!(early_hit_2.arrive_ledger < st_early.ready_ledger);
+
+    // Resolve `early_hit_1` at ledger 50_005 (< 50_010):
+    // 0 ships intercepted -> all 6 ships survive and capture Planet 3 (5 neutral defenders -> 1 survivor),
+    // while `st_early` takes `6 * 2 = 12` fragile scaffolding damage (24 -> 12 HP).
+    env.ledger().with_mut(|li| li.sequence_number = early_hit_1.arrive_ledger);
+    let snap_early_1 = client.get_galaxy();
+    let p3_early = snap_early_1.planets.iter().find(|p| p.id == 3).unwrap();
+    assert_eq!(p3_early.owner, Some(bob.clone()));
+    assert_eq!(p3_early.ships, 1);
+    let st_early_mid = snap_early_1
+        .stations
+        .iter()
+        .find(|s| s.id == st_early.id)
+        .unwrap();
+    assert_eq!(st_early_mid.hp, 12);
+
+    // Resolve `early_hit_2` at ledger 50_009 (< 50_010):
+    // 0 ships intercepted -> all 12 ships arrive intact (`1 + 4 accrued + 12 = 17` ships on Planet 3),
+    // and `st_early` takes `(12 * 2).min(12) = 12` damage -> completely destroyed before completion!
+    env.ledger().with_mut(|li| li.sequence_number = early_hit_2.arrive_ledger);
+    let snap_early_2 = client.get_galaxy();
+    let p3_reinforced = snap_early_2.planets.iter().find(|p| p.id == 3).unwrap();
+    assert_eq!(p3_reinforced.ships, 17);
+    assert_eq!(snap_early_2.stations.len(), 0);
+
+    // 4. Advance ledgers & harvest so Alice can deploy 3 new stations (and verify 4th is rejected)
     env.ledger().with_mut(|li| li.sequence_number += 40);
     client.harvest_planet(&alice, &1);
+    let st1 = client.deploy_station(&alice, &100, &0);
     let st2 = client.deploy_station(&alice, &100, &260);
     let st3 = client.deploy_station(&alice, &500, &-500); // Also verifies -400..=400 coordinate clamping
-    assert_eq!(st2.id, 2);
+    assert_eq!(st1.id, 2);
+    assert_eq!(st2.id, 3);
     assert_eq!(st3.x, 400);
     assert_eq!(st3.z, -400);
     assert_eq!(client.get_galaxy().stations.len(), 3);
@@ -510,23 +555,27 @@ fn test_space_station_interception_and_slower_transit() {
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
-    // 3. Large enemy fleet (20 ships) flying from Bob (200, 0) -> Neutral Planet 3 (0, 0) crosses
-    //    Alice's Station #1 at (100, 0): loses 12 ships mid-flight (20 -> 8) and damages station HP (24 -> 14)!
+    // Advance past `st1.ready_ledger` so Station #1 is fully operational!
+    env.ledger().with_mut(|li| li.sequence_number = st1.ready_ledger);
+
+    // 5. Operational station interception AFTER `ready_ledger` (`now >= st1.ready_ledger`):
+    //    Large enemy fleet (20 ships) flying from Bob (200, 0) -> Neutral Planet 5 (0, 10) crosses
+    //    Alice's operational `st1` at (100, 0): loses 12 ships mid-flight (20 -> 8) and damages station HP (24 -> 14)!
     client.harvest_planet(&bob, &2);
-    let big_attack = client.dispatch_fleet(&bob, &2, &3, &20, &0);
+    let big_attack = client.dispatch_fleet(&bob, &2, &5, &20, &0);
     env.ledger().with_mut(|li| li.sequence_number = big_attack.arrive_ledger);
     let snap_after_big = client.get_galaxy();
 
-    // 8 surviving ships defeat 5 neutral defenders on Planet 3 -> 3 survivors (not 15!)
-    let p3 = snap_after_big
+    // 8 surviving ships defeat 5 neutral defenders on Planet 5 -> 3 survivors (not 15!)
+    let p5 = snap_after_big
         .planets
         .iter()
-        .find(|p| p.id == 3)
+        .find(|p| p.id == 5)
         .unwrap();
-    assert_eq!(p3.owner, Some(bob.clone()));
-    assert_eq!(p3.ships, 3);
+    assert_eq!(p5.owner, Some(bob.clone()));
+    assert_eq!(p5.ships, 3);
 
-    // Station #1 took `hull_dmg = 20 / 2 = 10`, leaving `24 - 10 = 14` HP
+    // Operational `st1` took `hull_dmg = 20 / 2 = 10`, leaving `24 - 10 = 14` HP
     let st1_after_big = snap_after_big
         .stations
         .iter()
@@ -534,8 +583,8 @@ fn test_space_station_interception_and_slower_transit() {
         .unwrap();
     assert_eq!(st1_after_big.hp, 14);
 
-    // 4. Small enemy fleet (<= 12 ships: 10 ships) flying from Bob (200, 0) -> Alice's Planet 1 (-20, 0)
-    //    crosses Alice's Station #1 at (100, 0) and is COMPLETELY DESTROYED before reaching the planet!
+    // 6. Small enemy fleet (<= 12 ships: 10 ships) flying from Bob (200, 0) -> Alice's Planet 1 (-20, 0)
+    //    crosses Alice's operational `st1` at (100, 0) and is COMPLETELY DESTROYED before reaching the planet!
     let battles_before = snap_after_big.total_battles;
     let small_attack = client.dispatch_fleet(&bob, &2, &1, &10, &0);
     env.ledger().with_mut(|li| li.sequence_number = small_attack.arrive_ledger);
@@ -550,7 +599,7 @@ fn test_space_station_interception_and_slower_transit() {
         .unwrap();
     assert_eq!(p1.owner, Some(alice.clone()));
 
-    // Station #1 took `hull_dmg = 10 / 2 = 5`, leaving `14 - 5 = 9` HP
+    // Operational `st1` took `hull_dmg = 10 / 2 = 5`, leaving `14 - 5 = 9` HP
     let st1_after_small = snap_after_small
         .stations
         .iter()

@@ -69,6 +69,7 @@ pub struct SpaceStation {
     pub hp: u32,
     pub power: u32,
     pub radius: i32,
+    pub ready_ledger: u32,
 }
 
 #[contracttype]
@@ -1038,6 +1039,7 @@ impl StellarConquestContract {
             .instance()
             .set(&DataKey::NextStationId, &(id + 1));
 
+        let now = env.ledger().sequence();
         let station = SpaceStation {
             id,
             owner: owner.clone(),
@@ -1047,6 +1049,7 @@ impl StellarConquestContract {
             hp: 24,
             power: 12,
             radius: 46,
+            ready_ledger: now + 10,
         };
 
         stations.push_back(station.clone());
@@ -2028,8 +2031,14 @@ impl StellarConquestContract {
                                 st.radius as i64,
                             )
                         {
-                            let intercept = f.ships.min(st.power).min(st.hp);
-                            let hull_dmg = (f.ships / 2).max(1).min(st.hp);
+                            let (intercept, hull_dmg) = if now < st.ready_ledger {
+                                (0u32, f.ships.saturating_mul(2).min(st.hp))
+                            } else {
+                                (
+                                    f.ships.min(st.power).min(st.hp),
+                                    (f.ships / 2).max(1).min(st.hp),
+                                )
+                            };
                             f.ships = f.ships.saturating_sub(intercept);
                             st.hp = st.hp.saturating_sub(hull_dmg);
                             stations.set(s_idx, st.clone());

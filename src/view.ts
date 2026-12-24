@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { FACTIONS } from './defs';
-import { GALAXY_RADIUS, getBlackHoleOrbitPos, getPlanetOrbitPos, getSystemOrbitPos } from './galaxy';
+import { GALAXY_RADIUS, getBlackHoleOrbitPos, getPlanetOrbitPos, getStationOrbitPos, getSystemOrbitPos } from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
 import type { FleetSim, Sim, SimEvent } from './sim';
@@ -54,6 +54,9 @@ interface StationVis {
   perimeterRing: T.Mesh;
   perimeterMat: T.MeshBasicMaterial;
   perimeterRadius: number;
+  orbitPath: T.LineLoop;
+  orbitPathMat: T.LineBasicMaterial;
+  isBuilding: boolean;
   turretAngles: number[];
 }
 
@@ -66,6 +69,7 @@ interface StationLike {
   hp: number;
   power: number;
   radius: number;
+  readyLedger?: number;
 }
 
 interface CapturedStarOrbit {
@@ -87,6 +91,7 @@ const v3 = new T.Vector3();
 const upY = new T.Vector3(0, 1, 0);
 const fwdZ = new T.Vector3(0, 0, 1);
 const col = new T.Color();
+const BUILD_AMBER = new T.Color(0xf59e0b);
 const FACTION_COLS = FACTIONS.map((f) => new T.Color(f.hex));
 
 export class GalaxyView {
@@ -727,31 +732,51 @@ export class GalaxyView {
       barrel: new T.CylinderGeometry(0.14, 0.19, 2.4, 6).rotateX(Math.PI / 2),
       emitterTip: new T.SphereGeometry(0.24, 6, 6),
     };
+    // Shared unit-radius galactic orbital path ring (scaled per active station to r = hypot(st.x, st.z))
+    const orbitSegs = 96;
+    const orbitPts = new Float32Array(orbitSegs * 3);
+    for (let k = 0; k < orbitSegs; k++) {
+      const ang = (k / orbitSegs) * Math.PI * 2;
+      orbitPts[k * 3] = Math.cos(ang);
+      orbitPts[k * 3 + 1] = 0;
+      orbitPts[k * 3 + 2] = Math.sin(ang);
+    }
+    const stationOrbitGeo = new T.BufferGeometry();
+    stationOrbitGeo.setAttribute('position', new T.BufferAttribute(orbitPts, 3));
+
     for (let i = 0; i < 16; i++) {
-      const stVis = this.buildStationVis(stGeos);
+      const stVis = this.buildStationVis(stGeos, stationOrbitGeo);
       stVis.group.visible = false;
+      stVis.orbitPath.visible = false;
       this.stationPool.push(stVis);
       this.scene.add(stVis.group);
+      this.scene.add(stVis.orbitPath);
     }
   }
 
-  private buildStationVis(geos: {
-    core: T.BufferGeometry;
-    capTop: T.BufferGeometry;
-    capBot: T.BufferGeometry;
-    spoke: T.BufferGeometry;
-    spireTop: T.BufferGeometry;
-    spireBot: T.BufferGeometry;
-    collar: T.BufferGeometry;
-    outerRing: T.BufferGeometry;
-    conduitRing: T.BufferGeometry;
-    turretBody: T.BufferGeometry;
-    barrel: T.BufferGeometry;
-    emitterTip: T.BufferGeometry;
-  }): StationVis {
+  private buildStationVis(
+    geos: {
+      core: T.BufferGeometry;
+      capTop: T.BufferGeometry;
+      capBot: T.BufferGeometry;
+      spoke: T.BufferGeometry;
+      spireTop: T.BufferGeometry;
+      spireBot: T.BufferGeometry;
+      collar: T.BufferGeometry;
+      outerRing: T.BufferGeometry;
+      conduitRing: T.BufferGeometry;
+      turretBody: T.BufferGeometry;
+      barrel: T.BufferGeometry;
+      emitterTip: T.BufferGeometry;
+    },
+    orbitUnitGeo: T.BufferGeometry,
+  ): StationVis {
     const group = new T.Group();
     const coreGroup = new T.Group();
     const weaponRing = new T.Group();
+    // Scale down the 3D Starfort chassis to realistic compact proportions next to planets & starships
+    coreGroup.scale.setScalar(0.38);
+    weaponRing.scale.setScalar(0.38);
 
     const hullMat = new T.MeshStandardMaterial({
       color: 0x334155,
@@ -816,11 +841,11 @@ export class GalaxyView {
     }
 
     // Translucent Interception Perimeter Ring on the galactic plane
-    const defaultRadius = 65;
+    const defaultRadius = 46;
     const perimeterMat = new T.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.22,
       side: T.DoubleSide,
       blending: T.AdditiveBlending,
       depthWrite: false,
@@ -829,6 +854,16 @@ export class GalaxyView {
       new T.RingGeometry(defaultRadius - 0.8, defaultRadius, 48).rotateX(-Math.PI / 2),
       perimeterMat,
     );
+
+    // Faint galactic orbital path ring around the Supermassive Core Black Hole (0, 0, 0)
+    const orbitPathMat = new T.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+    });
+    const orbitPath = new T.LineLoop(orbitUnitGeo, orbitPathMat);
+    orbitPath.frustumCulled = false;
 
     group.add(coreGroup, weaponRing, perimeterRing);
     return {
@@ -840,6 +875,9 @@ export class GalaxyView {
       perimeterRing,
       perimeterMat,
       perimeterRadius: defaultRadius,
+      orbitPath,
+      orbitPathMat,
+      isBuilding: false,
       turretAngles,
     };
   }
@@ -1311,7 +1349,7 @@ export class GalaxyView {
       vis.beaconRing.rotation.z += dt * 0.85;
     }
 
-    // Deep-Space Defense Stations (up to 16 pooled starforts synced from sim.stations)
+    // Deep-Space Defense Stations (up to 16 pooled starforts orbiting the Supermassive Core Black Hole)
     const rawStations: StationLike[] = Array.isArray((sim as any).stations) ? (sim as any).stations : [];
     const activeStations: { st: StationLike; vis: StationVis }[] = [];
     for (let i = 0; i < this.stationPool.length; i++) {
@@ -1319,16 +1357,17 @@ export class GalaxyView {
       const st = rawStations[i];
       if (!st || st.hp <= 0 || this.surfacePlanetId >= 0) {
         vis.group.visible = false;
+        vis.orbitPath.visible = false;
         continue;
       }
-      const hoverY = 4.5 + Math.sin(this.time * 1.15 + i * 1.25) * 0.75;
-      vis.group.position.set(st.x, hoverY, st.z);
+
+      getStationOrbitPos(st, this.time, v1);
+      const hoverY = 2.6 + Math.sin(this.time * 1.15 + i * 1.25) * 0.45;
+      vis.group.position.set(v1.x, hoverY, v1.z);
       vis.group.visible = true;
-      vis.coreGroup.rotation.y += dt * 0.2;
-      vis.weaponRing.rotation.y -= dt * 0.45;
       vis.perimeterRing.position.y = -hoverY;
 
-      const stRadius = Math.max(8, st.radius || 65);
+      const stRadius = Math.max(8, st.radius || 46);
       if (Math.abs(stRadius - vis.perimeterRadius) > 0.25) {
         vis.perimeterRing.geometry.dispose();
         vis.perimeterRing.geometry = new T.RingGeometry(Math.max(1, stRadius - 0.8), stRadius, 48).rotateX(-Math.PI / 2);
@@ -1336,11 +1375,51 @@ export class GalaxyView {
       }
 
       const stHex = FACTIONS[st.faction]?.hex ?? 0x38bdf8;
-      vis.hullMat.emissive.setHex(stHex).multiplyScalar(0.24);
-      vis.accentMat.color.setHex(stHex);
-      vis.perimeterMat.color.setHex(stHex);
-      vis.perimeterMat.opacity = 0.28 + 0.08 * Math.sin(this.time * 2.2 + i);
-      activeStations.push({ st, vis });
+      const orbitR = Math.hypot(st.x, st.z);
+      if (orbitR > 1) {
+        vis.orbitPath.visible = true;
+        vis.orbitPath.scale.set(orbitR, 1, orbitR);
+        vis.orbitPathMat.color.setHex(stHex);
+        vis.orbitPathMat.opacity = 0.14;
+      } else {
+        vis.orbitPath.visible = false;
+      }
+
+      const building = typeof st.readyLedger === 'number' && sim.ledger < st.readyLedger;
+      if (building !== vis.isBuilding) {
+        vis.isBuilding = building;
+        vis.hullMat.wireframe = building;
+        vis.accentMat.wireframe = building;
+        vis.hullMat.transparent = building;
+        vis.accentMat.transparent = building;
+        vis.hullMat.needsUpdate = true;
+        vis.accentMat.needsUpdate = true;
+      }
+
+      if (building) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.time * 4.2 + i * 1.1);
+        col.setHex(0x38bdf8).lerp(BUILD_AMBER, pulse);
+        vis.coreGroup.rotation.y += dt * 0.07;
+        vis.weaponRing.rotation.y -= dt * 0.14;
+        vis.hullMat.color.copy(col);
+        vis.hullMat.emissive.copy(col).multiplyScalar(0.55 + 0.35 * pulse);
+        vis.hullMat.opacity = 0.52 + 0.28 * pulse;
+        vis.accentMat.color.copy(col);
+        vis.accentMat.opacity = 0.65 + 0.3 * pulse;
+        vis.perimeterMat.color.copy(col);
+        vis.perimeterMat.opacity = 0.1;
+      } else {
+        vis.coreGroup.rotation.y += dt * 0.2;
+        vis.weaponRing.rotation.y -= dt * 0.45;
+        vis.hullMat.color.setHex(0x334155);
+        vis.hullMat.emissive.setHex(stHex).multiplyScalar(0.24);
+        vis.hullMat.opacity = 1;
+        vis.accentMat.color.setHex(stHex);
+        vis.accentMat.opacity = 1;
+        vis.perimeterMat.color.setHex(stHex);
+        vis.perimeterMat.opacity = 0.26;
+        activeStations.push({ st, vis });
+      }
     }
 
     // Active fleets following live orbiting endpoints
@@ -1393,28 +1472,31 @@ export class GalaxyView {
         this.ships.setColorAt(shipIdx++, fCol);
       }
 
-      // Live mid-flight spatial laser interception when enemy assault fleets cross hostile Defense Stations
+      // Live mid-flight spatial laser interception when enemy assault fleets cross operational hostile Defense Stations
       if (this.surfacePlanetId < 0 && f.mission === 0 && (!f.isStealth || f.revealed) && activeStations.length > 0) {
         for (const { st, vis } of activeStations) {
           if (st.owner === f.owner || st.hp <= 0) continue;
-          const stRadius = st.radius || 65;
-          const distXZ = Math.hypot(this.fleetPosVec.x - st.x, this.fleetPosVec.z - st.z);
+          const stRadius = st.radius || 46;
+          const distXZ = Math.hypot(
+            this.fleetPosVec.x - vis.group.position.x,
+            this.fleetPosVec.z - vis.group.position.z,
+          );
           if (distXZ <= stRadius * 1.05) {
-            vis.perimeterMat.opacity = 0.62;
+            vis.perimeterMat.opacity = 0.56;
             const fireKey = `${st.id}:${f.id}`;
             const lastFire = this.stationFireCd.get(fireKey) ?? -999;
             if (this.time - lastFire >= 0.18) {
               this.stationFireCd.set(fireKey, this.time);
 
-              // Pick the rotating turret emitter closest to the enemy fleet
+              // Pick the rotating turret emitter closest to the enemy fleet (scaled by 0.38 chassis)
               const ry = vis.weaponRing.rotation.y;
               let bestX = vis.group.position.x;
               let bestZ = vis.group.position.z;
               let bestD2 = Infinity;
               for (const ta of vis.turretAngles) {
                 const ang = ta - ry;
-                const tx = vis.group.position.x + Math.cos(ang) * 7.9;
-                const tz = vis.group.position.z + Math.sin(ang) * 7.9;
+                const tx = vis.group.position.x + Math.cos(ang) * 3.5;
+                const tz = vis.group.position.z + Math.sin(ang) * 3.5;
                 const d2 = (tx - this.fleetPosVec.x) ** 2 + (tz - this.fleetPosVec.z) ** 2;
                 if (d2 < bestD2) {
                   bestD2 = d2;
@@ -1424,7 +1506,7 @@ export class GalaxyView {
               }
 
               const stHex = FACTIONS[st.faction]?.hex ?? 0x38bdf8;
-              this.turretPosVec.set(bestX, vis.group.position.y + 0.35, bestZ);
+              this.turretPosVec.set(bestX, vis.group.position.y + 0.13, bestZ);
               this.stationPosVec.set(
                 this.fleetPosVec.x + (Math.random() - 0.5) * 1.4,
                 this.fleetPosVec.y + (Math.random() - 0.5) * 1.1,
@@ -1445,9 +1527,9 @@ export class GalaxyView {
               if (Math.random() < 0.38) {
                 const fHex = FACTIONS[f.faction]?.hex ?? 0xfb7185;
                 this.stationPosVec.set(
-                  vis.group.position.x + (Math.random() - 0.5) * 3.2,
-                  vis.group.position.y + (Math.random() - 0.5) * 1.8,
-                  vis.group.position.z + (Math.random() - 0.5) * 3.2,
+                  vis.group.position.x + (Math.random() - 0.5) * 1.4,
+                  vis.group.position.y + (Math.random() - 0.5) * 0.8,
+                  vis.group.position.z + (Math.random() - 0.5) * 1.4,
                 );
                 this.spawnBeam(this.fleetPosVec, this.stationPosVec, fHex, 0.22);
                 this.spawnBurst(this.stationPosVec.x, this.stationPosVec.y, this.stationPosVec.z, 3, 0xffa94d, 7, 0.38);

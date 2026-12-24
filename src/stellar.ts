@@ -172,7 +172,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2';
+  'CCXF36D34EXDTCH5GAZZTCKEVS2XXRPENVGSEP5Q7IRHR6LBJB4X5S3R';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;

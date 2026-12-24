@@ -11,12 +11,12 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 | Item | Value |
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| **Contract ID** | `CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2` |
-| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2 |
+| **Contract ID** | `CCXF36D34EXDTCH5GAZZTCKEVS2XXRPENVGSEP5Q7IRHR6LBJB4X5S3R` |
+| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CCXF36D34EXDTCH5GAZZTCKEVS2XXRPENVGSEP5Q7IRHR6LBJB4X5S3R |
 | **Deployer Address** | `GBCJN7HMJDDAUABNSOVJDRKDK7MYR5XZM7EKI7JJG66THGHZTYRVB2RO` |
-| **WASM Upload TX** | [`862686c8…c8b0`](https://stellar.expert/explorer/testnet/tx/862686c8673f835e24410bcb0869d2c84f805f12c4067e72157453162964c8b0) |
-| **Deploy TX** | [`bc9a66f4…11f0`](https://stellar.expert/explorer/testnet/tx/bc9a66f48e4116841b7006b26f73c90e8fd429630de6247f155ca4b93f1f11f0) |
-| **Galaxy Init TX (42 Worlds, L#6411298)** | [`35663149…b5ca`](https://stellar.expert/explorer/testnet/tx/35663149fcb966d0470c0fde4eb520493eadbb857bc42bb95e4cac589dc0b5ca) |
+| **WASM Upload TX** | [`61b5eac2…203c`](https://stellar.expert/explorer/testnet/tx/61b5eac27dba2e7f34b46302f8739e84aede641277cc367aebb24392136f203c) |
+| **Deploy TX** | [`1e9aa0f2…ca6b`](https://stellar.expert/explorer/testnet/tx/1e9aa0f2603095152ae363e6a57264c73ee9c7b0d7bc2ba37706f3d9d75bca6b) |
+| **Galaxy Init TX (42 Worlds, L#6412369)** | [`192d3587…c013`](https://stellar.expert/explorer/testnet/tx/192d35873a8eda6fbfe6756b40718c11e9200c2bbbcb219050a9fc5e7491c013) |
 
 ---
 
@@ -25,7 +25,7 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 Every feature below is genuinely implemented in [`contracts/stellar-conquest/src/lib.rs`](contracts/stellar-conquest/src/lib.rs) and verified by Rust unit tests (`cargo test`):
 
 1. **Ledger-Sequenced Real-Time Simulation (`env.ledger().sequence()`) & Orbital Transfer Windows** — All fleet transit times (`4–28` ledgers, sped up by Warp Gates and Scouts), planetary resource harvests, shipyard production, and battle resolutions are anchored to Stellar ledger numbers (`start_ledger` / `arrive_ledger`), with live orbital distance previews so timing launches when worlds swing closer cuts transit time.
-2. **Deep-Space Defense Stations (`deploy_station`)** — Commanders can deploy up to 3 armored 3D Space Defense Stations (`120 Alloy · 90 Crystal · 25 Flux`) anywhere in open space. Hostile fleets crossing a station's 46-unit interception perimeter are engaged mid-flight with spatial laser fire on-chain (`crank_arrivals`), destroying up to 12 enemy ships per pass while damaging station hull (`24 HP`).
+2. **Deep-Space Defense Stations (`deploy_station`)** — Commanders can deploy up to 3 compact orbital 3D Space Defense Stations (`120 Alloy · 90 Crystal · 25 Flux`) that follow Keplerian orbits around the galactic core. Stations take **10 ledgers** to construct (vulnerable wireframe scaffolding that rivals can destroy with zero ship losses before completion). Once operational, hostile fleets crossing a station's 46-unit interception perimeter are engaged mid-flight with spatial laser fire on-chain (`crank_arrivals`), destroying up to 12 enemy ships per pass while damaging station hull (`24 HP`).
 2. **Idempotent Multi-Player Galaxy Joining (`join_galaxy`) & Nomad Mothership Re-entry (`rejoin_as_nomad`, `move_mothership`, `mothership_invade`, `attack_mothership`)** — Supports up to 42 planet-holding commanders (one per unclaimed world). If a faction's default homeworld is already claimed, the contract automatically assigns an unclaimed outer planet. Eliminated commanders (0 planets) or overflow players when all 42 worlds are occupied arrive in a movable, destructible **35-ship Nomad Mothership** that can traverse the galaxy (`move_mothership`), invade worlds (`mothership_invade`), and be engaged by rivals (`attack_mothership`), with a **12-ledger respawn cooldown** if destroyed. Calling `join_galaxy` again from an existing planet-holding commander returns cleanly without granting extra free planets.
 3. **Escrowed SHA-256 Commit–Reveal Stealth Fleets (`commit_stealth_fleet` / `reveal_stealth_fleet`)** — Players hide fleet strength from rivals in transit by committing `sha256(ships_u32_le || salt_32_bytes)` on-chain while **escrowing `escrow_ships` from their origin planet up front**. On arrival, clicking **`◈ Reveal`** proves the commitment on-chain (`1 <= ships <= escrow_ships`), launches the revealed assault, and refunds unused decoy ships (`escrow_ships - ships`) to the origin planet. *(Note: This uses standard SHA-256 commit–reveal, not ZK-SNARKs.)*
 4. **On-Chain `$ASTRAL` Game Currency (`astral_balance` / `claim_astral_reward` / `spend_astral_boost`)** — New commanders start with `40 $ASTRAL` directly in their contract balance and earn additional claimable `$ASTRAL` from capturing planets and holding Core Relics. Players can claim rewards via the HUD **`Claim`** button and burn `25 $ASTRAL` for an instant +15 Vanguard ship drop. *(Note: `$ASTRAL` is an internal Soroban game balance ledger with `astral_balance` / `astral_transfer`, not an external wallet token asset.)*

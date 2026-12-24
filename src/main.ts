@@ -1476,7 +1476,7 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
       return;
     }
     snd.fx('upgrade');
-    toast('Space Defense Station online!', 2.8);
+    toast('Space Defense Station under construction (online in 10 ledgers — vulnerable while building!)', 3.2);
     updateDock();
   } finally {
     signing = false;
@@ -2884,11 +2884,17 @@ function updateHudFrame(): void {
     const blockingStations = sim.stations.filter(
       (st) => st.hp > 0 && st.owner !== ownerAddr && segmentIntersectsCircle(sx, sz, dx, dz, st.x, st.z, st.radius),
     );
-    const estLoss = blockingStations.reduce((sum, st) => sum + Math.min(send, st.power, st.hp), 0);
-    const stationWarn =
-      blockingStations.length > 0 && !isScout
-        ? `<span class="route-warn">⚠ Enemy Defense Station in path (~${estLoss} ships intercepted)!</span>`
-        : '';
+    const readyBlocking = blockingStations.filter((st) => sim.ledger >= st.readyLedger);
+    const unfinishedBlocking = blockingStations.filter((st) => sim.ledger < st.readyLedger);
+    const estLoss = readyBlocking.reduce((sum, st) => sum + Math.min(send, st.power, st.hp), 0);
+    const stationWarns: string[] = [];
+    if (!isScout && readyBlocking.length > 0) {
+      stationWarns.push(`<span class="route-warn">⚠ Enemy Defense Station in path (~${estLoss} ships intercepted)!</span>`);
+    }
+    if (!isScout && unfinishedBlocking.length > 0) {
+      stationWarns.push(`<span class="route-warn">⚙ Unfinished Enemy Station in path — destroyable before online!</span>`);
+    }
+    const stationWarn = stationWarns.join('');
     const verdict = hazard.hit
       ? `⚠ ${hazard.hit.name}: ~${Math.round(hazard.lossFraction * 100)}% fleet loss!`
       : isScout

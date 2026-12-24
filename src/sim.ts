@@ -118,6 +118,7 @@ export interface StationSim {
   hp: number;
   power: number;
   radius: number;
+  readyLedger: number;
 }
 
 export function segmentIntersectsCircle(
@@ -561,6 +562,7 @@ export class Sim {
       hp: 24,
       power: 12,
       radius: 46,
+      readyLedger: this.ledger + 10,
     };
     this.stations.push(station);
     return { station };
@@ -674,8 +676,11 @@ export class Sim {
           if (f.ships <= 0) break;
           if (st.hp <= 0 || st.owner === f.owner) continue;
           if (!segmentIntersectsCircle(ox, oz, target.def.x, target.def.z, st.x, st.z, st.radius)) continue;
-          const intercept = Math.min(f.ships, st.power, st.hp);
-          const hullDmg = Math.min(st.hp, Math.max(1, Math.floor(f.ships / 2)));
+          const isReady = this.ledger >= st.readyLedger;
+          const intercept = isReady ? Math.min(f.ships, st.power, st.hp) : 0;
+          const hullDmg = isReady
+            ? Math.min(st.hp, Math.max(1, Math.floor(f.ships / 2)))
+            : Math.min(st.hp, f.ships * 2);
           f.ships -= intercept;
           st.hp -= hullDmg;
         }
@@ -1074,6 +1079,7 @@ export class Sim {
           hp: Number(st.hp || 0),
           power: Number(st.power ?? 12),
           radius: Number(st.radius ?? 46),
+          readyLedger: Number(st.ready_ledger ?? st.readyLedger ?? 0),
         }))
         .filter((st) => st.hp > 0);
     }

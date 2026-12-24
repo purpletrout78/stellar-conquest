@@ -464,6 +464,30 @@ export function getBlackHoleOrbitPos(
   out.z = Math.sin(ang) * r;
 }
 
+/**
+ * Live galactic orbital position of a Deep-Space Defense Station around the Supermassive Core Black Hole (0, 0, 0).
+ * Uses the same Keplerian differential angular velocity (ω = 3.2 / max(40, r)^1.15) as Star Systems and Black Holes.
+ */
+export function getStationOrbitPos(
+  st: { x: number; z: number },
+  tSec: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const r = Math.hypot(st.x, st.z);
+  if (r < 1e-3) {
+    out.x = st.x;
+    out.y = 0;
+    out.z = st.z;
+    return;
+  }
+  const ang0 = Math.atan2(st.z, st.x);
+  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const ang = ang0 + tSec * omega;
+  out.x = Math.cos(ang) * r;
+  out.y = 0;
+  out.z = Math.sin(ang) * r;
+}
+
 /** Live orbital world position of a planet around its moving parent Sun at elapsed time `tSec`. */
 export function getPlanetOrbitPos(
   bp: PlanetBlueprint,

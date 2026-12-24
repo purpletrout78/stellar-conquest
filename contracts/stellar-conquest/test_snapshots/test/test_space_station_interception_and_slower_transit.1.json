@@ -230,6 +230,58 @@
                           }
                         }
                       ]
+                    },
+                    {
+                      "map": [
+                        {
+                          "key": {
+                            "symbol": "biome"
+                          },
+                          "val": {
+                            "u32": 0
+                          }
+                        },
+                        {
+                          "key": {
+                            "symbol": "id"
+                          },
+                          "val": {
+                            "u32": 5
+                          }
+                        },
+                        {
+                          "key": {
+                            "symbol": "neutral_ships"
+                          },
+                          "val": {
+                            "u32": 5
+                          }
+                        },
+                        {
+                          "key": {
+                            "symbol": "richness"
+                          },
+                          "val": {
+                            "u32": 2
+                          }
+                        },
+                        {
+                          "key": {
+                            "symbol": "x"
+                          },
+                          "val": {
+                            "i32": 0
+                          }
+                        },
+                        {
+                          "key": {
+                            "symbol": "z"
+                          },
+                          "val": {
+                            "i32": 10
+                          }
+                        }
+                      ]
                     }
                   ]
                 }
@@ -381,6 +433,70 @@
     [],
     [
       [
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+        {
+          "function": {
+            "contract_fn": {
+              "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "function_name": "dispatch_fleet",
+              "args": [
+                {
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                },
+                {
+                  "u32": 2
+                },
+                {
+                  "u32": 3
+                },
+                {
+                  "u32": 6
+                },
+                {
+                  "u32": 0
+                }
+              ]
+            }
+          },
+          "sub_invocations": []
+        }
+      ]
+    ],
+    [
+      [
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+        {
+          "function": {
+            "contract_fn": {
+              "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "function_name": "dispatch_fleet",
+              "args": [
+                {
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                },
+                {
+                  "u32": 2
+                },
+                {
+                  "u32": 3
+                },
+                {
+                  "u32": 12
+                },
+                {
+                  "u32": 0
+                }
+              ]
+            }
+          },
+          "sub_invocations": []
+        }
+      ]
+    ],
+    [],
+    [],
+    [
+      [
         "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
         {
           "function": {
@@ -393,6 +509,31 @@
                 },
                 {
                   "u32": 1
+                }
+              ]
+            }
+          },
+          "sub_invocations": []
+        }
+      ]
+    ],
+    [
+      [
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+        {
+          "function": {
+            "contract_fn": {
+              "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "function_name": "deploy_station",
+              "args": [
+                {
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                },
+                {
+                  "i32": 100
+                },
+                {
+                  "i32": 0
                 }
               ]
             }
@@ -491,7 +632,7 @@
                   "u32": 2
                 },
                 {
-                  "u32": 3
+                  "u32": 5
                 },
                 {
                   "u32": 20
@@ -542,7 +683,7 @@
   ],
   "ledger": {
     "protocol_version": 30,
-    "sequence_number": 50050,
+    "sequence_number": 50069,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
@@ -629,7 +770,7 @@
                       "symbol": "alloy"
                     },
                     "val": {
-                      "i128": "1042"
+                      "i128": "1196"
                     }
                   },
                   {
@@ -645,7 +786,7 @@
                       "symbol": "crystal"
                     },
                     "val": {
-                      "i128": "1098"
+                      "i128": "1282"
                     }
                   },
                   {
@@ -661,7 +802,7 @@
                       "symbol": "flux"
                     },
                     "val": {
-                      "i128": "476"
+                      "i128": "563"
                     }
                   },
                   {
@@ -745,7 +886,7 @@
                       "symbol": "alloy"
                     },
                     "val": {
-                      "i128": "727"
+                      "i128": "1002"
                     }
                   },
                   {
@@ -753,7 +894,7 @@
                       "symbol": "astral_claimable"
                     },
                     "val": {
-                      "i128": "15"
+                      "i128": "30"
                     }
                   },
                   {
@@ -761,7 +902,7 @@
                       "symbol": "crystal"
                     },
                     "val": {
-                      "i128": "566"
+                      "i128": "782"
                     }
                   },
                   {
@@ -777,7 +918,7 @@
                       "symbol": "flux"
                     },
                     "val": {
-                      "i128": "109"
+                      "i128": "154"
                     }
                   },
                   {
@@ -809,7 +950,7 @@
                       "symbol": "ships_launched"
                     },
                     "val": {
-                      "u32": 31
+                      "u32": 49
                     }
                   },
                   {
@@ -817,7 +958,7 @@
                       "symbol": "worlds_captured"
                     },
                     "val": {
-                      "u32": 2
+                      "u32": 3
                     }
                   },
                   {
@@ -979,7 +1120,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 50040
+                          "u32": 50049
                         }
                       },
                       {
@@ -1011,7 +1152,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 150
+                          "u32": 177
                         }
                       },
                       {
@@ -1095,7 +1236,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 50045
+                          "u32": 50064
                         }
                       },
                       {
@@ -1127,7 +1268,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 89
+                          "u32": 109
                         }
                       },
                       {
@@ -1211,7 +1352,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 50045
+                          "u32": 50009
                         }
                       },
                       {
@@ -1243,7 +1384,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 3
+                          "u32": 17
                         }
                       },
                       {
@@ -1391,6 +1532,122 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "map": [
+                      {
+                        "key": {
+                          "symbol": "biome"
+                        },
+                        "val": {
+                          "u32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "explored_by"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "extractor"
+                        },
+                        "val": {
+                          "u32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "faction"
+                        },
+                        "val": {
+                          "u32": 2
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "id"
+                        },
+                        "val": {
+                          "u32": 5
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "last_ledger"
+                        },
+                        "val": {
+                          "u32": 50064
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "owner"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "richness"
+                        },
+                        "val": {
+                          "u32": 2
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "shield"
+                        },
+                        "val": {
+                          "u32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "ships"
+                        },
+                        "val": {
+                          "u32": 3
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "shipyard"
+                        },
+                        "val": {
+                          "u32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "warp_gate"
+                        },
+                        "val": {
+                          "u32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "x"
+                        },
+                        "val": {
+                          "i32": 0
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "z"
+                        },
+                        "val": {
+                          "i32": 10
+                        }
+                      }
+                    ]
                   }
                 ]
               }
@@ -1440,74 +1697,6 @@
                           "symbol": "id"
                         },
                         "val": {
-                          "u64": "1"
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "owner"
-                        },
-                        "val": {
-                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "power"
-                        },
-                        "val": {
-                          "u32": 12
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "radius"
-                        },
-                        "val": {
-                          "i32": 46
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "x"
-                        },
-                        "val": {
-                          "i32": 100
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "z"
-                        },
-                        "val": {
-                          "i32": 0
-                        }
-                      }
-                    ]
-                  },
-                  {
-                    "map": [
-                      {
-                        "key": {
-                          "symbol": "faction"
-                        },
-                        "val": {
-                          "u32": 1
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "hp"
-                        },
-                        "val": {
-                          "u32": 24
-                        }
-                      },
-                      {
-                        "key": {
-                          "symbol": "id"
-                        },
-                        "val": {
                           "u64": "2"
                         }
                       },
@@ -1537,6 +1726,14 @@
                       },
                       {
                         "key": {
+                          "symbol": "ready_ledger"
+                        },
+                        "val": {
+                          "u32": 50059
+                        }
+                      },
+                      {
+                        "key": {
                           "symbol": "x"
                         },
                         "val": {
@@ -1548,7 +1745,7 @@
                           "symbol": "z"
                         },
                         "val": {
-                          "i32": 260
+                          "i32": 0
                         }
                       }
                     ]
@@ -1601,6 +1798,90 @@
                         },
                         "val": {
                           "i32": 46
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "ready_ledger"
+                        },
+                        "val": {
+                          "u32": 50059
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "x"
+                        },
+                        "val": {
+                          "i32": 100
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "z"
+                        },
+                        "val": {
+                          "i32": 260
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "map": [
+                      {
+                        "key": {
+                          "symbol": "faction"
+                        },
+                        "val": {
+                          "u32": 1
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "hp"
+                        },
+                        "val": {
+                          "u32": 24
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "id"
+                        },
+                        "val": {
+                          "u64": "4"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "owner"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "power"
+                        },
+                        "val": {
+                          "u32": 12
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "radius"
+                        },
+                        "val": {
+                          "i32": 46
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "ready_ledger"
+                        },
+                        "val": {
+                          "u32": 50059
                         }
                       },
                       {
@@ -1677,7 +1958,7 @@
                         ]
                       },
                       "val": {
-                        "u64": "5"
+                        "u64": "7"
                       }
                     },
                     {
@@ -1701,7 +1982,7 @@
                         ]
                       },
                       "val": {
-                        "u64": "4"
+                        "u64": "5"
                       }
                     },
                     {
@@ -1725,7 +2006,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 2
+                        "u32": 3
                       }
                     }
                   ]
@@ -1766,6 +2047,26 @@
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
               "key": {
                 "ledger_key_nonce": {
+                  "nonce": "115220454072064130"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6362048
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "ledger_key_nonce": {
                   "nonce": "1194852393571756375"
                 }
               },
@@ -1775,7 +2076,47 @@
           },
           "ext": "v0"
         },
-        "live_until": 6362039
+        "live_until": 6362048
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "1301173170172112462"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6362048
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "3126073502131104533"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6362048
       },
       {
         "entry": {
@@ -1843,46 +2184,6 @@
           "data": {
             "contract_data": {
               "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
-              "key": {
-                "ledger_key_nonce": {
-                  "nonce": "5806905060045992000"
-                }
-              },
-              "durability": "temporary",
-              "val": "void"
-            }
-          },
-          "ext": "v0"
-        },
-        "live_until": 6362039
-      },
-      {
-        "entry": {
-          "last_modified_ledger_seq": 0,
-          "data": {
-            "contract_data": {
-              "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
-              "key": {
-                "ledger_key_nonce": {
-                  "nonce": "6277191135259896685"
-                }
-              },
-              "durability": "temporary",
-              "val": "void"
-            }
-          },
-          "ext": "v0"
-        },
-        "live_until": 6362039
-      },
-      {
-        "entry": {
-          "last_modified_ledger_seq": 0,
-          "data": {
-            "contract_data": {
-              "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
               "key": {
                 "ledger_key_nonce": {
@@ -1896,26 +2197,6 @@
           "ext": "v0"
         },
         "live_until": 6361999
-      },
-      {
-        "entry": {
-          "last_modified_ledger_seq": 0,
-          "data": {
-            "contract_data": {
-              "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
-              "key": {
-                "ledger_key_nonce": {
-                  "nonce": "1301173170172112462"
-                }
-              },
-              "durability": "temporary",
-              "val": "void"
-            }
-          },
-          "ext": "v0"
-        },
-        "live_until": 6362039
       },
       {
         "entry": {
@@ -1946,7 +2227,7 @@
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
               "key": {
                 "ledger_key_nonce": {
-                  "nonce": "3126073502131104533"
+                  "nonce": "2307661404550649928"
                 }
               },
               "durability": "temporary",
@@ -1955,7 +2236,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6362039
+        "live_until": 6362063
       },
       {
         "entry": {
@@ -1966,7 +2247,7 @@
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
               "key": {
                 "ledger_key_nonce": {
-                  "nonce": "6517132746326325848"
+                  "nonce": "2781962168096793370"
                 }
               },
               "durability": "temporary",
@@ -1975,7 +2256,67 @@
           },
           "ext": "v0"
         },
-        "live_until": 6362044
+        "live_until": 6362058
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "5806905060045992000"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6362003
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "6277191135259896685"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6361999
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "7270604957039011794"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6362058
       },
       {
         "entry": {
@@ -2012,7 +2353,7 @@
             "data": {
               "vec": [
                 {
-                  "u64": "1"
+                  "u64": "2"
                 },
                 {
                   "u32": 10
