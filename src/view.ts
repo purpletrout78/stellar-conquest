@@ -1,6 +1,14 @@
 import * as T from 'three';
 import { FACTIONS, STATION_MAX_RANGE } from './defs';
-import { GALAXY_RADIUS, getBlackHoleOrbitPos, getPlanetOrbitPos, getStationOrbitPos, getSystemOrbitPos } from './galaxy';
+import {
+  GALAXY_RADIUS,
+  getBlackHoleOrbitPos,
+  getPlanetOrbitPos,
+  getStationOrbitPos,
+  getSystemOrbitPos,
+  type BlackHoleBlueprint,
+  type StarSystemBlueprint,
+} from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
 import type { FleetSim, Sim, SimEvent } from './sim';
@@ -70,7 +78,12 @@ interface StationLike {
   power: number;
   radius: number;
   readyLedger?: number;
+  originPlanet?: number;
 }
+
+type FleetWithRecall = FleetSim & {
+  recalledFromPos?: { x: number; y: number; z: number };
+};
 
 interface CapturedStarOrbit {
   bhIdx: number;
@@ -90,6 +103,11 @@ const v2 = new T.Vector3();
 const v3 = new T.Vector3();
 const upY = new T.Vector3(0, 1, 0);
 const fwdZ = new T.Vector3(0, 0, 1);
+const shipZero = new T.Vector3(0, 0, 0);
+const shipAltUp = new T.Vector3(0, 0, 1);
+const qShip = new T.Quaternion();
+const qLook = new T.Quaternion();
+const shipEuler = new T.Euler(0, 0, 0, 'YXZ');
 const col = new T.Color();
 const BUILD_AMBER = new T.Color(0xf59e0b);
 const FACTION_COLS = FACTIONS.map((f) => new T.Color(f.hex));
@@ -118,6 +136,28 @@ export class GalaxyView {
 
   surfacePlanetId = -1;
   private surfaceScene = new PlanetSurfaceScene();
+
+  public shipCamFleetId = -1;
+  private shipLookYaw = 0;
+  private shipLookPitch = 0;
+  private shipGoalYaw = 0;
+  private shipGoalPitch = 0;
+  private shipBridgeGroup!: T.Group;
+  private warpDustLines!: T.LineSegments;
+  private warpDustData: { x: number; y: number; z: number; speed: number; len: number }[] = [];
+  private bridgeHoloTrimMat!: T.MeshBasicMaterial;
+  private bridgeBeaconMat!: T.MeshBasicMaterial;
+  private savedCamFov = 48;
+  private savedCamNear = 0.25;
+  private shipCamExitBlend = 0;
+  private shipCamExitPos = new T.Vector3();
+  private shipCamExitQuat = new T.Quaternion();
+
+  private systemsRef: StarSystemBlueprint[] = [];
+  private blackHolesRef: BlackHoleBlueprint[] = [];
+  private fleetPosMap = new Map<number, { pos: T.Vector3; dir: T.Vector3 }>();
+  private activeFleetIds = new Set<number>();
+  private seenRangeSystems = new Set<number>();
 
   shake = 0;
   calm = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -149,6 +189,7 @@ export class GalaxyView {
 
   private stationBuildActive = false;
   private stationBuildOwner = '';
+  private stationBuildOriginPlanetId = -1;
   private stationRangeGroup = new T.Group();
   private stationRangePool: T.Group[] = [];
   private stationRangeRingGeo!: T.BufferGeometry;
@@ -171,11 +212,18 @@ export class GalaxyView {
 
     this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
     this.dustTex = this.makeRadialTex('rgba(255,255,255,0.5)', 'rgba(180,210,255,0.16)', 'rgba(0,0,0,0)');
+    this.systemsRef = sim.systems;
+    this.blackHolesRef = sim.blackHoles;
 
     this.buildSkyAndLights();
     this.buildSpiralGalaxy(sim);
     this.buildPools();
+    this.buildShipBridge();
     this.resize();
+  }
+
+  get elapsedSec(): number {
+    return this.time;
   }
 
   private makeRadialTex(c0: string, c1: string, c2: string): T.CanvasTexture {
@@ -1001,6 +1049,276 @@ export class GalaxyView {
     return { group, hullMat, beaconRing, beaconMat, thrusterMat };
   }
 
+  private buildShipBridge(): void {
+    this.shipBridgeGroup = new T.Group();
+    this.shipBridgeGroup.visible = false;
+
+    const frameMat = new T.MeshStandardMaterial({
+      color: 0x162032,
+      emissive: 0x071324,
+      emissiveIntensity: 0.55,
+      roughness: 0.34,
+      metalness: 0.82,
+      flatShading: true,
+    });
+    const bowMat = new T.MeshStandardMaterial({
+      color: 0x26354a,
+      emissive: 0x091628,
+      emissiveIntensity: 0.45,
+      roughness: 0.3,
+      metalness: 0.78,
+      flatShading: true,
+    });
+    this.bridgeHoloTrimMat = new T.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const holoGlassMat = new T.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.14,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      side: T.DoubleSide,
+      toneMapped: false,
+    });
+    this.bridgeBeaconMat = new T.MeshBasicMaterial({
+      color: 0x38bdf8,
+      toneMapped: false,
+    });
+
+    // 1. Dark metallic curved canopy side struts (A-pillars + panoramic B-pillars + upper arch header)
+    const addStrut = (pts: [number, number, number][], radius: number, mat: T.Material = frameMat) => {
+      const curve = new T.CatmullRomCurve3(pts.map(([x, y, z]) => new T.Vector3(x, y, z)));
+      const geo = new T.TubeGeometry(curve, 12, radius, 6, false);
+      this.shipBridgeGroup.add(new T.Mesh(geo, mat));
+    };
+
+    for (const side of [-1, 1]) {
+      // Forward curved A-pillar framing wide open center viewport (z = -1.6 to -2.2)
+      addStrut(
+        [
+          [side * 1.48, -0.78, -1.86],
+          [side * 1.42, -0.1, -1.78],
+          [side * 1.32, 0.5, -1.7],
+          [side * 1.12, 0.9, -1.62],
+        ],
+        0.048,
+      );
+      // Thin cyan inner highlight conduit along A-pillar
+      addStrut(
+        [
+          [side * 1.43, -0.66, -1.84],
+          [side * 1.37, -0.06, -1.76],
+          [side * 1.28, 0.48, -1.68],
+          [side * 1.1, 0.85, -1.61],
+        ],
+        0.008,
+        this.bridgeHoloTrimMat,
+      );
+      // Mid-side panoramic B-pillar (visible when looking left/right out the bridge windows)
+      addStrut(
+        [
+          [side * 1.72, -0.66, -0.78],
+          [side * 1.66, 0.12, -0.74],
+          [side * 1.44, 0.94, -0.68],
+        ],
+        0.044,
+      );
+      // Upper longitudinal side canopy rail connecting front arch back past the commander's seat
+      addStrut(
+        [
+          [side * 1.12, 0.9, -1.62],
+          [side * 1.44, 0.94, -0.68],
+          [side * 1.5, 0.86, 0.35],
+        ],
+        0.036,
+      );
+      // Lower side window sill / bridge armrest rail
+      addStrut(
+        [
+          [side * 1.48, -0.72, -1.84],
+          [side * 1.72, -0.66, -0.78],
+          [side * 1.74, -0.64, 0.3],
+        ],
+        0.055,
+      );
+    }
+
+    // Curved upper windshield brow arch (kept high at y ~ +0.92 so center viewport stays completely open)
+    addStrut(
+      [
+        [-1.14, 0.89, -1.62],
+        [-0.58, 0.96, -1.66],
+        [0, 0.99, -1.68],
+        [0.58, 0.96, -1.66],
+        [1.14, 0.89, -1.62],
+      ],
+      0.048,
+    );
+    // Subtle cyan upper brow indicator strip
+    addStrut(
+      [
+        [-0.72, 0.91, -1.65],
+        [0, 0.945, -1.67],
+        [0.72, 0.91, -1.65],
+      ],
+      0.008,
+      this.bridgeHoloTrimMat,
+    );
+
+    // 2. Lower windshield framing & sleek glowing cyan holographic bridge console trim (z = -1.7, y = -0.55)
+    addStrut(
+      [
+        [-1.5, -0.74, -1.86],
+        [-0.85, -0.68, -1.74],
+        [0, -0.65, -1.68],
+        [0.85, -0.68, -1.74],
+        [1.5, -0.74, -1.86],
+      ],
+      0.068,
+    );
+
+    // Angled dark metallic lower console cowling skirt beneath the sill
+    const dashDeck = new T.Mesh(new T.BoxGeometry(2.75, 0.32, 0.56), frameMat);
+    dashDeck.position.set(0, -0.84, -1.62);
+    dashDeck.rotation.x = 0.24;
+    this.shipBridgeGroup.add(dashDeck);
+
+    // Primary glowing cyan holographic console trim rail right at z = -1.7, y = -0.55
+    addStrut(
+      [
+        [-1.12, -0.6, -1.76],
+        [-0.55, -0.56, -1.71],
+        [0, -0.55, -1.7],
+        [0.55, -0.56, -1.71],
+        [1.12, -0.6, -1.76],
+      ],
+      0.011,
+      this.bridgeHoloTrimMat,
+    );
+
+    // Twin angled holographic console telemetry glass wings on left & right lower console
+    const holoPanelGeo = new T.PlaneGeometry(0.46, 0.14);
+    const holoBarGeo = new T.BoxGeometry(0.42, 0.012, 0.008);
+    for (const side of [-1, 1]) {
+      const panel = new T.Mesh(holoPanelGeo, holoGlassMat);
+      panel.position.set(side * 0.62, -0.61, -1.71);
+      panel.rotation.set(-0.28, -side * 0.22, -side * 0.04);
+      this.shipBridgeGroup.add(panel);
+
+      const bar = new T.Mesh(holoBarGeo, this.bridgeHoloTrimMat);
+      bar.position.set(side * 0.62, -0.545, -1.7);
+      bar.rotation.set(-0.28, -side * 0.22, -side * 0.04);
+      this.shipBridgeGroup.add(bar);
+    }
+
+    // Minimalist low center holographic compass chevron (below center horizon line)
+    const chevGeo = new T.BufferGeometry().setFromPoints([
+      new T.Vector3(-0.14, -0.49, -1.72),
+      new T.Vector3(0, -0.46, -1.72),
+      new T.Vector3(0.14, -0.49, -1.72),
+    ]);
+    this.shipBridgeGroup.add(
+      new T.Line(
+        chevGeo,
+        new T.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72, depthWrite: false }),
+      ),
+    );
+
+    // 3. Sleek twin forward starship bow prongs & swept wingtips visible low in the periphery
+    const bowProngGeo = new T.ConeGeometry(0.22, 2.3, 4);
+    bowProngGeo.rotateX(-Math.PI / 2);
+    bowProngGeo.scale(1.15, 0.45, 1.0);
+    const wingBladeGeo = new T.BoxGeometry(1.15, 0.065, 1.55);
+    const beaconGeo = new T.SphereGeometry(0.045, 8, 6);
+    const navStripGeo = new T.BoxGeometry(0.02, 0.014, 1.45);
+
+    for (const side of [-1, 1]) {
+      // Twin sculpted forward starship bow mandibles low ahead of the bridge
+      const prong = new T.Mesh(bowProngGeo, bowMat);
+      prong.position.set(side * 0.88, -1.16, -3.15);
+      prong.rotation.set(0.04, -side * 0.14, side * 0.12);
+      this.shipBridgeGroup.add(prong);
+
+      const navStrip = new T.Mesh(navStripGeo, this.bridgeHoloTrimMat);
+      navStrip.position.set(side * 0.74, -1.11, -3.05);
+      navStrip.rotation.set(0.04, -side * 0.14, 0);
+      this.shipBridgeGroup.add(navStrip);
+
+      // Swept starship wingtips visible low in the left/right peripheral windows
+      const wing = new T.Mesh(wingBladeGeo, bowMat);
+      wing.position.set(side * 2.18, -1.24, -2.85);
+      wing.rotation.set(0.03, side * 0.36, -side * 0.14);
+      this.shipBridgeGroup.add(wing);
+
+      const tipBeacon = new T.Mesh(beaconGeo, this.bridgeBeaconMat);
+      tipBeacon.position.set(side * 2.74, -1.3, -3.32);
+      this.shipBridgeGroup.add(tipBeacon);
+    }
+
+    // 4. Rushing warp-dust star streaks streaming past the cockpit canopy (-z -> +z)
+    const streakCount = 120;
+    const positions = new Float32Array(streakCount * 2 * 3);
+    const colors = new Float32Array(streakCount * 2 * 3);
+    const r = rng(90421);
+    const cHead = new T.Color();
+    const cTail = new T.Color();
+
+    for (let i = 0; i < streakCount; i++) {
+      const ang = r() * Math.PI * 2;
+      const rad = 2.4 + Math.pow(r(), 0.72) * 14.5;
+      const x = Math.cos(ang) * rad;
+      const y = Math.sin(ang) * rad * 0.72;
+      const z = -48 + r() * 54;
+      const speed = 26 + r() * 34;
+      const len = 1.2 + r() * 2.2;
+      this.warpDustData.push({ x, y, z, speed, len });
+
+      positions[i * 6] = x;
+      positions[i * 6 + 1] = y;
+      positions[i * 6 + 2] = z;
+      positions[i * 6 + 3] = x;
+      positions[i * 6 + 4] = y;
+      positions[i * 6 + 5] = z - len;
+
+      const tint = r();
+      if (tint < 0.45) cHead.setHex(0xe0f2fe);
+      else if (tint < 0.8) cHead.setHex(0x7dd3fc);
+      else cHead.setHex(0xffffff);
+      cTail.copy(cHead).multiplyScalar(0.12);
+
+      colors[i * 6] = cHead.r;
+      colors[i * 6 + 1] = cHead.g;
+      colors[i * 6 + 2] = cHead.b;
+      colors[i * 6 + 3] = cTail.r;
+      colors[i * 6 + 4] = cTail.g;
+      colors[i * 6 + 5] = cTail.b;
+    }
+
+    const dustGeo = new T.BufferGeometry();
+    dustGeo.setAttribute('position', new T.BufferAttribute(positions, 3));
+    dustGeo.setAttribute('color', new T.BufferAttribute(colors, 3));
+    this.warpDustLines = new T.LineSegments(
+      dustGeo,
+      new T.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.62,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.warpDustLines.frustumCulled = false;
+    this.shipBridgeGroup.add(this.warpDustLines);
+
+    this.cam.add(this.shipBridgeGroup);
+    this.scene.add(this.cam);
+  }
+
   resize(): void {
     const w = Math.max(1, innerWidth);
     const h = Math.max(1, innerHeight);
@@ -1016,9 +1334,60 @@ export class GalaxyView {
   enterSurfaceView(sim: Sim, planetId: number): void {
     const p = sim.planets[planetId];
     if (!p) return;
+    if (this.shipCamFleetId >= 0) this.exitShipCam();
     this.surfacePlanetId = planetId;
     this.surfaceScene.loadPlanet(p.def, sim.systems[p.def.systemId], sim, this.time);
     this.surfaceScene.resize(this.cam.aspect);
+  }
+
+  public enterShipCam(fleetId: number): void {
+    if (fleetId < 0) return;
+    if (this.surfacePlanetId >= 0) this.exitSurfaceView();
+    this.shipCamFleetId = fleetId;
+    this.shipLookYaw = 0;
+    this.shipLookPitch = 0;
+    this.shipGoalYaw = 0;
+    this.shipGoalPitch = 0;
+    this.shipCamExitBlend = 0;
+    this.shipBridgeGroup.visible = true;
+    this.stationRangeGroup.visible = false;
+    this.previewArc.visible = false;
+    this.cam.fov = 62;
+    this.cam.near = 0.08;
+    this.cam.updateProjectionMatrix();
+  }
+
+  public exitShipCam(): void {
+    if (this.shipCamFleetId < 0 && !this.shipBridgeGroup.visible) return;
+    this.shipCamFleetId = -1;
+    this.shipBridgeGroup.visible = false;
+    this.shipCamExitPos.copy(this.cam.position);
+    this.shipCamExitQuat.copy(this.cam.quaternion);
+    this.shipCamExitBlend = 1.0;
+    this.cam.fov = this.savedCamFov;
+    this.cam.near = this.savedCamNear;
+    this.cam.updateProjectionMatrix();
+  }
+
+  public lookShipCam(dx: number, dy: number): void {
+    if (this.shipCamFleetId < 0) return;
+    this.shipGoalYaw = T.MathUtils.clamp(this.shipGoalYaw - dx * 0.005, -1.4, 1.4);
+    this.shipGoalPitch = T.MathUtils.clamp(this.shipGoalPitch - dy * 0.0045, -0.7, 0.7);
+  }
+
+  getSystemLivePos(systemId: number): { x: number; y: number; z: number } | null {
+    if (systemId < 0 || systemId >= this.systemsRef.length) return null;
+    const sys = this.systemsRef[systemId];
+    if (!sys) return null;
+    const out = { x: sys.x, y: sys.y, z: sys.z };
+    getSystemOrbitPos(sys, this.time, out, this.blackHolesRef);
+    return out;
+  }
+
+  getFleetLivePos(fleetId: number): { x: number; y: number; z: number } | null {
+    const entry = this.fleetPosMap.get(fleetId);
+    if (!entry) return null;
+    return { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z };
   }
 
   lookSurface(dx: number, dy: number): void {
@@ -1047,18 +1416,24 @@ export class GalaxyView {
   focusPlanet(sim: Sim, planetId: number, zoomDist = 92): void {
     const pos = this.planetLivePos[planetId];
     if (!pos || !sim.planets[planetId]) return;
+    if (this.shipCamFleetId >= 0) this.exitShipCam();
     this.exitSurfaceView();
     this.camGoal.copy(pos);
     this.goalDist = zoomDist;
   }
 
   focusPoint(x: number, y: number, z: number, zoomDist = 115): void {
+    if (this.shipCamFleetId >= 0) this.exitShipCam();
     this.exitSurfaceView();
     this.camGoal.set(x, y, z);
     this.goalDist = zoomDist;
   }
 
   panCamera(dxScreen: number, dyScreen: number): void {
+    if (this.shipCamFleetId >= 0) {
+      this.lookShipCam(dxScreen, dyScreen);
+      return;
+    }
     if (this.surfacePlanetId >= 0) {
       this.lookSurface(dxScreen, dyScreen);
       return;
@@ -1073,6 +1448,10 @@ export class GalaxyView {
   }
 
   orbitCamera(dx: number, dy: number): void {
+    if (this.shipCamFleetId >= 0) {
+      this.lookShipCam(dx, dy);
+      return;
+    }
     if (this.surfacePlanetId >= 0) {
       this.lookSurface(dx, dy);
       return;
@@ -1082,6 +1461,11 @@ export class GalaxyView {
   }
 
   zoomCamera(delta: number, sim: Sim, selectedId: number): void {
+    if (this.shipCamFleetId >= 0) {
+      this.cam.fov = T.MathUtils.clamp(this.cam.fov + Math.sign(delta) * 2.5, 50, 76);
+      this.cam.updateProjectionMatrix();
+      return;
+    }
     if (this.surfacePlanetId >= 0) {
       if (this.surfaceScene.zoom(delta)) this.exitSurfaceView();
       return;
@@ -1092,8 +1476,26 @@ export class GalaxyView {
     }
   }
 
+  pickFleet(clientX: number, clientY: number): number {
+    if (this.surfacePlanetId >= 0 || this.shipCamFleetId >= 0) return -1;
+    let bestId = -1;
+    let bestDist = 28;
+    for (const [fleetId, entry] of this.fleetPosMap) {
+      v1.copy(entry.pos).project(this.cam);
+      if (v1.z <= -1 || v1.z >= 1) continue;
+      const sx = (v1.x * 0.5 + 0.5) * innerWidth;
+      const sy = (0.5 - v1.y * 0.5) * innerHeight;
+      const d = Math.hypot(sx - clientX, sy - clientY);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = fleetId;
+      }
+    }
+    return bestId;
+  }
+
   pickPlanet(clientX: number, clientY: number): number {
-    if (this.surfacePlanetId >= 0) return -1;
+    if (this.surfacePlanetId >= 0 || this.shipCamFleetId >= 0) return -1;
     this.ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.cam);
     const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
@@ -1103,7 +1505,7 @@ export class GalaxyView {
   }
 
   pickSpacePoint(clientX: number, clientY: number): { x: number; z: number } | null {
-    if (this.surfacePlanetId >= 0) return null;
+    if (this.surfacePlanetId >= 0 || this.shipCamFleetId >= 0) return null;
     this.ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
     this.raycaster.setFromCamera(this.ndc, this.cam);
     const hit = this.raycaster.ray.intersectPlane(this.galacticPlane, v1);
@@ -1123,7 +1525,12 @@ export class GalaxyView {
     };
   }
 
-  private resolveFleetOrigin(sim: Sim, f: FleetSim): T.Vector3 | undefined {
+  private resolveFleetOrigin(sim: Sim, f: FleetWithRecall): T.Vector3 | undefined {
+    const rp = f.recalledFromPos;
+    if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.y) && Number.isFinite(rp.z)) {
+      this.msOriginVec.set(rp.x, rp.y, rp.z);
+      return this.msOriginVec;
+    }
     if (f.fromPlanet >= 0 && f.fromPlanet < sim.planets.length && this.planetLivePos[f.fromPlanet]) {
       return undefined;
     }
@@ -1132,8 +1539,10 @@ export class GalaxyView {
     return this.msOriginVec;
   }
 
-  curvePoint(fromId: number, toId: number, t: number, out: T.Vector3, fallbackFrom?: T.Vector3): T.Vector3 {
-    const a = (fromId >= 0 && fromId < this.planetLivePos.length ? this.planetLivePos[fromId] : undefined) ?? fallbackFrom;
+  curvePoint(fromId: number, toId: number, t: number, out: T.Vector3, originOverride?: T.Vector3): T.Vector3 {
+    const a =
+      originOverride ??
+      (fromId >= 0 && fromId < this.planetLivePos.length ? this.planetLivePos[fromId] : undefined);
     const b = toId >= 0 && toId < this.planetLivePos.length ? this.planetLivePos[toId] : undefined;
     if (!a || !b) return out.set(0, 0, 0);
     const mx = (a.x + b.x) * 0.5;
@@ -1149,16 +1558,17 @@ export class GalaxyView {
     return out;
   }
 
-  setStationBuildMode(active: boolean, ownerAddr: string): void {
+  setStationBuildMode(active: boolean, ownerAddr: string, originPlanetId = -1): void {
     this.stationBuildActive = active;
     this.stationBuildOwner = ownerAddr;
+    this.stationBuildOriginPlanetId = originPlanetId;
     if (!active || !ownerAddr) {
       this.stationRangeGroup.visible = false;
     }
   }
 
   setPreviewRoute(fromId: number, toId: number, colorHex: number): void {
-    if (fromId < 0 || toId < 0 || fromId === toId || this.surfacePlanetId >= 0) {
+    if (fromId < 0 || toId < 0 || fromId === toId || this.surfacePlanetId >= 0 || this.shipCamFleetId >= 0) {
       this.previewArc.visible = false;
       return;
     }
@@ -1260,6 +1670,8 @@ export class GalaxyView {
 
   update(sim: Sim, dt: number, mode: 'title' | 'spectate' | 'play', selectedIds: Set<number>, hoveredId: number): void {
     this.time += dt;
+    this.systemsRef = sim.systems;
+    this.blackHolesRef = sim.blackHoles;
     const sky = this.scene.getObjectByName('sky') as T.Mesh | undefined;
     if (sky) {
       (sky.material as T.ShaderMaterial).uniforms.uTime.value = this.time;
@@ -1419,7 +1831,7 @@ export class GalaxyView {
       vis.beaconRing.rotation.z += dt * 0.85;
     }
 
-    // Deep-Space Defense Stations (up to 16 pooled starforts orbiting the Supermassive Core Black Hole)
+    // Deep-Space Defense Stations (up to 16 pooled starforts orbiting their parent Star System or Core)
     const rawStations: StationLike[] = Array.isArray((sim as any).stations) ? (sim as any).stations : [];
     const activeStations: { st: StationLike; vis: StationVis }[] = [];
     for (let i = 0; i < this.stationPool.length; i++) {
@@ -1431,9 +1843,9 @@ export class GalaxyView {
         continue;
       }
 
-      getStationOrbitPos(st, this.time, v1);
+      getStationOrbitPos(st, this.time, v1, sim.blueprints, sim.systems, sim.blackHoles);
       const hoverY = 2.6 + Math.sin(this.time * 1.15 + i * 1.25) * 0.45;
-      vis.group.position.set(v1.x, hoverY, v1.z);
+      vis.group.position.set(v1.x, v1.y + hoverY, v1.z);
       vis.group.visible = true;
       vis.perimeterRing.position.y = -hoverY;
 
@@ -1445,14 +1857,31 @@ export class GalaxyView {
       }
 
       const stHex = FACTIONS[st.faction]?.hex ?? 0x38bdf8;
-      const orbitR = Math.hypot(st.x, st.z);
-      if (orbitR > 1) {
+      const origIdx = typeof st.originPlanet === 'number' ? st.originPlanet : -1;
+      const origBp = origIdx >= 0 && origIdx < sim.blueprints.length ? sim.blueprints[origIdx] : undefined;
+      const parentSys = origBp ? sim.systems[origBp.systemId] : undefined;
+      if (parentSys) {
+        getSystemOrbitPos(parentSys, this.time, v2, sim.blackHoles);
+        const orbitR = Math.max(
+          parentSys.sunRadius + 8,
+          Math.min(135, Math.hypot(st.x - parentSys.x, st.z - parentSys.z)),
+        );
         vis.orbitPath.visible = true;
+        vis.orbitPath.position.set(v2.x, v2.y, v2.z);
         vis.orbitPath.scale.set(orbitR, 1, orbitR);
         vis.orbitPathMat.color.setHex(stHex);
-        vis.orbitPathMat.opacity = 0.14;
+        vis.orbitPathMat.opacity = 0.22;
       } else {
-        vis.orbitPath.visible = false;
+        const orbitR = Math.hypot(st.x, st.z);
+        if (orbitR > 1) {
+          vis.orbitPath.visible = true;
+          vis.orbitPath.position.set(0, 0, 0);
+          vis.orbitPath.scale.set(orbitR, 1, orbitR);
+          vis.orbitPathMat.color.setHex(stHex);
+          vis.orbitPathMat.opacity = 0.14;
+        } else {
+          vis.orbitPath.visible = false;
+        }
       }
 
       const building = typeof st.readyLedger === 'number' && sim.ledger < st.readyLedger;
@@ -1492,25 +1921,50 @@ export class GalaxyView {
       }
     }
 
-    // Station deployment-range indicators around each owned planet's base orbital anchor (p.def.x, 0.25, p.def.z)
-    if (this.stationBuildActive && this.stationBuildOwner && this.surfacePlanetId < 0) {
+    // Station deployment-range indicators following the live moving Star System(s) of owned planet(s)
+    if (this.stationBuildActive && this.stationBuildOwner && this.surfacePlanetId < 0 && this.shipCamFleetId < 0) {
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.6);
-      this.stationRangeRingMat.opacity = 0.2 + 0.14 * pulse;
-      this.stationRangeLineMat.opacity = 0.36 + 0.22 * pulse;
+      this.stationRangeRingMat.opacity = 0.22 + 0.14 * pulse;
+      this.stationRangeLineMat.opacity = 0.38 + 0.22 * pulse;
 
       let rangeIdx = 0;
-      for (let i = 0; i < sim.planets.length; i++) {
-        const p = sim.planets[i];
-        if (p.owner !== this.stationBuildOwner) continue;
-        let ringGrp = this.stationRangePool[rangeIdx];
-        if (!ringGrp) {
-          ringGrp = this.createStationRangeRing();
-          this.stationRangePool.push(ringGrp);
-          this.stationRangeGroup.add(ringGrp);
+      const originP =
+        this.stationBuildOriginPlanetId >= 0 ? sim.planets[this.stationBuildOriginPlanetId] : undefined;
+      if (originP && originP.owner === this.stationBuildOwner) {
+        const sys = sim.systems[originP.def.systemId];
+        if (sys) {
+          let ringGrp = this.stationRangePool[0];
+          if (!ringGrp) {
+            ringGrp = this.createStationRangeRing();
+            this.stationRangePool.push(ringGrp);
+            this.stationRangeGroup.add(ringGrp);
+          }
+          getSystemOrbitPos(sys, this.time, v1, sim.blackHoles);
+          ringGrp.position.set(v1.x, v1.y + 0.25, v1.z);
+          ringGrp.visible = true;
+          rangeIdx = 1;
         }
-        ringGrp.position.set(p.def.x, 0.25, p.def.z);
-        ringGrp.visible = true;
-        rangeIdx++;
+      } else {
+        this.seenRangeSystems.clear();
+        for (let i = 0; i < sim.planets.length; i++) {
+          const p = sim.planets[i];
+          if (p.owner !== this.stationBuildOwner) continue;
+          const sysId = p.def.systemId;
+          if (this.seenRangeSystems.has(sysId)) continue;
+          const sys = sim.systems[sysId];
+          if (!sys) continue;
+          this.seenRangeSystems.add(sysId);
+          let ringGrp = this.stationRangePool[rangeIdx];
+          if (!ringGrp) {
+            ringGrp = this.createStationRangeRing();
+            this.stationRangePool.push(ringGrp);
+            this.stationRangeGroup.add(ringGrp);
+          }
+          getSystemOrbitPos(sys, this.time, v1, sim.blackHoles);
+          ringGrp.position.set(v1.x, v1.y + 0.25, v1.z);
+          ringGrp.visible = true;
+          rangeIdx++;
+        }
       }
       for (let i = rangeIdx; i < this.stationRangePool.length; i++) {
         this.stationRangePool[i].visible = false;
@@ -1523,7 +1977,11 @@ export class GalaxyView {
     // Active fleets following live orbiting endpoints
     let shipIdx = 0;
     let arcIdx = 0;
+    this.activeFleetIds.clear();
+    let shipCamFleet: FleetSim | undefined;
     for (const f of sim.fleets) {
+      this.activeFleetIds.add(f.id);
+      if (f.id === this.shipCamFleetId) shipCamFleet = f;
       const t = sim.fleetProgress(f);
       const fallbackOrigin = this.resolveFleetOrigin(sim, f);
       const isScout = f.mission === 1;
@@ -1552,15 +2010,30 @@ export class GalaxyView {
 
       this.curvePoint(f.fromPlanet, f.toPlanet, t, v1, fallbackOrigin);
       this.fleetPosVec.copy(v1);
-      this.curvePoint(f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2, fallbackOrigin);
-      v3.copy(v2).sub(v1);
+      if (t <= 0.975) {
+        this.curvePoint(f.fromPlanet, f.toPlanet, Math.min(1, t + 0.025), v2, fallbackOrigin);
+        v3.copy(v2).sub(v1);
+      } else {
+        this.curvePoint(f.fromPlanet, f.toPlanet, Math.max(0, t - 0.025), v2, fallbackOrigin);
+        v3.copy(v1).sub(v2);
+      }
       if (v3.lengthSq() < 1e-6) v3.set(0, 0, 1);
       else v3.normalize();
       q4.setFromUnitVectors(fwdZ, v3);
 
+      let tracked = this.fleetPosMap.get(f.id);
+      if (!tracked) {
+        tracked = { pos: new T.Vector3(), dir: new T.Vector3() };
+        this.fleetPosMap.set(f.id, tracked);
+      }
+      tracked.pos.copy(v1);
+      tracked.dir.copy(v3);
+
       const wingCount = isScout ? 2 : Math.min(6, Math.max(2, Math.ceil(f.ships / 9)));
       const right = new T.Vector3().crossVectors(v3, upY).normalize();
       for (let w = 0; w < wingCount && shipIdx < 518; w++) {
+        // Skip lead ship mesh when viewing from its First-Person Commander Bridge so it never clips the canopy
+        if (w === 0 && f.id === this.shipCamFleetId) continue;
         const side = w === 0 ? 0 : w % 2 === 1 ? Math.ceil(w / 2) : -Math.ceil(w / 2);
         const back = Math.abs(side) * 1.9;
         const scale = isScout ? 0.72 : w === 0 ? 1.1 : 0.74;
@@ -1637,6 +2110,9 @@ export class GalaxyView {
         }
       }
     }
+    for (const id of this.fleetPosMap.keys()) {
+      if (!this.activeFleetIds.has(id)) this.fleetPosMap.delete(id);
+    }
     if (this.stationFireCd.size > 64) {
       for (const [k, t0] of this.stationFireCd) {
         if (this.time - t0 > 2.0) this.stationFireCd.delete(k);
@@ -1710,29 +2186,108 @@ export class GalaxyView {
 
     // Camera modes
     if (mode === 'title') {
+      if (this.shipCamFleetId >= 0) this.exitShipCam();
       const a = this.time * 0.05;
       this.cam.position.set(Math.sin(a) * 620, 320 + Math.sin(a * 1.4) * 35, Math.cos(a) * 620);
       this.cam.lookAt(0, 0, 0);
     } else {
-      this.cam.up.set(0, 1, 0);
-      const k = 1 - Math.exp(-dt * 11);
-      this.camTarget.lerp(this.camGoal, k);
-      this.camYaw += (this.goalYaw - this.camYaw) * k;
-      this.camPitch += (this.goalPitch - this.camPitch) * k;
-      this.camDist += (this.goalDist - this.camDist) * k;
-      const cp = Math.cos(this.camPitch);
-      const sp = Math.sin(this.camPitch);
-      this.cam.position.set(
-        this.camTarget.x + Math.sin(this.camYaw) * cp * this.camDist,
-        this.camTarget.y + sp * this.camDist,
-        this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
-      );
-      this.cam.lookAt(this.camTarget);
-      if (this.shake > 0.005 && !this.calm) {
-        this.cam.position.x += (Math.random() - 0.5) * this.shake * 4.0;
-        this.cam.position.y += (Math.random() - 0.5) * this.shake * 4.0;
-        this.shake *= Math.exp(-dt * 8);
-      } else this.shake = 0;
+      let inShipCam = false;
+      if (this.shipCamFleetId >= 0) {
+        const tracked = this.fleetPosMap.get(this.shipCamFleetId);
+        if (!tracked) {
+          this.exitShipCam();
+        } else {
+          inShipCam = true;
+          this.shipBridgeGroup.visible = true;
+          const lookK = 1 - Math.exp(-dt * 14);
+          this.shipLookYaw += (this.shipGoalYaw - this.shipLookYaw) * lookK;
+          this.shipLookPitch += (this.shipGoalPitch - this.shipLookPitch) * lookK;
+
+          // Position camera right at the lead starship's commander bridge
+          this.cam.position.copy(tracked.pos).addScaledVector(upY, 0.45);
+          if (this.shake > 0.005 && !this.calm) {
+            this.cam.position.x += (Math.random() - 0.5) * this.shake * 0.35;
+            this.cam.position.y += (Math.random() - 0.5) * this.shake * 0.35;
+            this.shake *= Math.exp(-dt * 8);
+          } else {
+            this.shake = 0;
+          }
+
+          // Orient forward along flight tangent `dir`, then apply user bridge look offset
+          const useUp = Math.abs(tracked.dir.y) > 0.985 ? shipAltUp : upY;
+          m4.lookAt(shipZero, tracked.dir, useUp);
+          qShip.setFromRotationMatrix(m4);
+          shipEuler.set(this.shipLookPitch, this.shipLookYaw, 0, 'YXZ');
+          qLook.setFromEuler(shipEuler);
+          this.cam.quaternion.copy(qShip).multiply(qLook);
+
+          // Keep cockpit anchored to the ship heading so dragging lets commander look out side/top windows
+          this.shipBridgeGroup.quaternion.copy(qLook).invert();
+
+          // Animate subtle holographic trim pulse & faction wingtip beacon color
+          const holoPulse = 0.78 + 0.16 * Math.sin(this.time * 3.1);
+          this.bridgeHoloTrimMat.opacity = holoPulse;
+          if (shipCamFleet) {
+            const beaconHex =
+              shipCamFleet.isStealth && !shipCamFleet.revealed
+                ? 0xc084fc
+                : shipCamFleet.mission === 1
+                  ? 0x38bdf8
+                  : FACTIONS[shipCamFleet.faction]?.hex ?? 0x38bdf8;
+            this.bridgeBeaconMat.color.setHex(beaconHex);
+          }
+
+          // Stream warp-dust star streaks past the canopy (-z -> +z)
+          const dustPos = this.warpDustLines.geometry.attributes.position as T.BufferAttribute;
+          const speedMult = this.calm ? 0.25 : 1.0;
+          for (let i = 0; i < this.warpDustData.length; i++) {
+            const s = this.warpDustData[i];
+            s.z += s.speed * speedMult * dt;
+            if (s.z > 6) {
+              s.z = -48 - (i % 7) * 1.8;
+            }
+            const base = i * 2;
+            dustPos.setXYZ(base, s.x, s.y, s.z);
+            dustPos.setXYZ(base + 1, s.x, s.y, s.z - s.len);
+          }
+          dustPos.needsUpdate = true;
+        }
+      }
+
+      if (!inShipCam) {
+        this.shipBridgeGroup.visible = false;
+        this.cam.up.set(0, 1, 0);
+        const k = 1 - Math.exp(-dt * 11);
+        this.camTarget.lerp(this.camGoal, k);
+        this.camYaw += (this.goalYaw - this.camYaw) * k;
+        this.camPitch += (this.goalPitch - this.camPitch) * k;
+        this.camDist += (this.goalDist - this.camDist) * k;
+        const cp = Math.cos(this.camPitch);
+        const sp = Math.sin(this.camPitch);
+        this.cam.position.set(
+          this.camTarget.x + Math.sin(this.camYaw) * cp * this.camDist,
+          this.camTarget.y + sp * this.camDist,
+          this.camTarget.z + Math.cos(this.camYaw) * cp * this.camDist,
+        );
+        this.cam.lookAt(this.camTarget);
+        if (this.shipCamExitBlend > 0.001) {
+          this.shipCamExitBlend *= Math.exp(-dt * 7.5);
+          if (this.shipCamExitBlend < 0.002) this.shipCamExitBlend = 0;
+          this.cam.position.lerp(this.shipCamExitPos, this.shipCamExitBlend);
+          this.cam.quaternion.slerp(this.shipCamExitQuat, this.shipCamExitBlend);
+        }
+        if (this.shake > 0.005 && !this.calm) {
+          this.cam.position.x += (Math.random() - 0.5) * this.shake * 4.0;
+          this.cam.position.y += (Math.random() - 0.5) * this.shake * 4.0;
+          this.shake *= Math.exp(-dt * 8);
+        } else this.shake = 0;
+      }
+    }
+
+    // Keep sky dome and black hole lensing billboards locked to final camera pose with zero 1-frame lag
+    if (sky) sky.position.copy(this.cam.position);
+    for (let i = 0; i < this.blackHoleVis.length; i++) {
+      this.blackHoleVis[i].halo.quaternion.copy(this.cam.quaternion);
     }
 
     this.renderer.render(this.scene, this.cam);

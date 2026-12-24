@@ -86,6 +86,7 @@ export interface FleetSim {
   revealed?: boolean;
   readyNotified?: boolean; // prevents duplicate arrival notifications while awaiting on-chain reveal
   txHash?: string;
+  recalledFromPos?: { x: number; y: number; z: number };
 }
 
 export type SimEvent =
@@ -116,6 +117,7 @@ export interface StationSim {
   id: number;
   owner: string;
   faction: FactionId;
+  originPlanet: number;
   x: number;
   z: number;
   hp: number;
@@ -541,16 +543,17 @@ export class Sim {
     return { fleet };
   }
 
-  deployStation(owner: string, x: number, z: number): { station?: StationSim; error?: string } {
+  deployStation(owner: string, originPlanet: number, x: number, z: number): { station?: StationSim; error?: string } {
     const cmd = this.commanders.get(owner);
     if (!cmd) return { error: 'Commander not found' };
+    const origin = this.planets.find((p) => p.id === originPlanet && p.owner === owner);
+    if (!origin) {
+      return { error: 'Select one of your owned worlds to anchor the Station' };
+    }
     if (cmd.alloy < STATION_COST.alloy || cmd.crystal < STATION_COST.crystal || cmd.flux < STATION_COST.flux) {
       return { error: `Need ${STATION_COST.alloy} Alloy, ${STATION_COST.crystal} Crystal, ${STATION_COST.flux} Flux` };
     }
     const ownedPlanets = this.planets.filter((p) => p.owner === owner);
-    if (ownedPlanets.length === 0) {
-      return { error: 'You must control at least 1 planet to deploy a Station' };
-    }
     const maxStations = maxStationsForPlanets(ownedPlanets.length);
     const aliveCount = this.stations.filter((st) => st.owner === owner && st.hp > 0).length;
     if (aliveCount >= maxStations) {
@@ -558,9 +561,8 @@ export class Sim {
     }
     const cx = Math.max(-400, Math.min(400, Math.round(x)));
     const cz = Math.max(-400, Math.min(400, Math.round(z)));
-    const inRange = ownedPlanets.some((p) => Math.hypot(cx - p.def.x, cz - p.def.z) <= STATION_MAX_RANGE);
-    if (!inRange) {
-      return { error: `Too far from your territory — deploy within ${STATION_MAX_RANGE}u of an owned planet` };
+    if (Math.hypot(cx - origin.def.x, cz - origin.def.z) > STATION_MAX_RANGE) {
+      return { error: `Too far from ${origin.def.name} — deploy within ${STATION_MAX_RANGE}u of your anchor world` };
     }
     cmd.alloy -= STATION_COST.alloy;
     cmd.crystal -= STATION_COST.crystal;
@@ -569,6 +571,7 @@ export class Sim {
       id: this.nextStationId++,
       owner,
       faction: cmd.faction,
+      originPlanet,
       x: cx,
       z: cz,
       hp: 24,
@@ -578,6 +581,33 @@ export class Sim {
     };
     this.stations.push(station);
     return { station };
+  }
+
+  cancelFleet(
+    owner: string,
+    fleetId: number,
+    currentWorldPos?: { x: number; y: number; z: number },
+  ): { fleet?: FleetSim; returnLedgers?: number; error?: string } {
+    const fleet = this.fleets.find(
+      (f) => f.id === fleetId && f.owner === owner && f.fromPlanet !== 0xffffffff && f.arriveLedger > this.ledger,
+    );
+    if (!fleet) return { error: 'Fleet not eligible for recall' };
+
+    const returnLedgers = Math.max(1, this.ledger - fleet.startLedger);
+    const prevFrom = fleet.fromPlanet;
+    fleet.fromPlanet = fleet.toPlanet;
+    fleet.toPlanet = prevFrom;
+    fleet.mission = 0;
+    fleet.isStealth = false;
+    fleet.revealed = true;
+    fleet.startLedger = this.ledger;
+    fleet.arriveLedger = this.ledger + returnLedgers;
+    const nowMs = this.ledgerMs + Math.round(this.subLedger * this.ledgerSeconds * 1000);
+    const travelMs = Math.round(returnLedgers * Math.max(1500, this.ledgerSeconds * 1000 || DEFAULT_LEDGER_MS));
+    fleet.startMs = nowMs;
+    fleet.arriveMs = nowMs + travelMs;
+    fleet.recalledFromPos = currentWorldPos;
+    return { fleet, returnLedgers };
   }
 
   resolveArrivalsAt(nowLedger = this.ledger, autoRevealStealth = true): number {
@@ -1086,6 +1116,7 @@ export class Sim {
           id: Number(st.id || 0),
           owner: String(st.owner || ''),
           faction: ((Number(st.faction) as FactionId) || 1) as FactionId,
+          originPlanet: Number(st.origin_planet ?? st.originPlanet ?? 0),
           x: Number(st.x || 0),
           z: Number(st.z || 0),
           hp: Number(st.hp || 0),

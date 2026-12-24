@@ -480,7 +480,7 @@ fn test_space_station_interception_and_slower_transit() {
 
     // Immediately deploying before harvesting fails with InsufficientResources (cost is 240A / 180C / 55F)
     assert_eq!(
-        client.try_deploy_station(&alice, &100, &0),
+        client.try_deploy_station(&alice, &1, &100, &0),
         Err(Ok(ConquestError::InsufficientResources))
     );
 
@@ -497,17 +497,18 @@ fn test_space_station_interception_and_slower_transit() {
 
     // Deploying farther than 135 units from Alice's owned Planet 1 (-20, 0) MUST fail with StationOutOfRange
     assert_eq!(
-        client.try_deploy_station(&alice, &116, &0), // dist = 136 > 135
+        client.try_deploy_station(&alice, &1, &116, &0), // dist = 136 > 135
         Err(Ok(ConquestError::StationOutOfRange))
     );
     assert_eq!(
-        client.try_deploy_station(&alice, &100, &260),
+        client.try_deploy_station(&alice, &1, &100, &260),
         Err(Ok(ConquestError::StationOutOfRange))
     );
 
     // 2. `deploy_station` at (100, 0) (dist = 120 <= 135) deducts exact `240A / 180C / 55F` and sets `ready_ledger = now + 10`
-    let st_early = client.deploy_station(&alice, &100, &0);
+    let st_early = client.deploy_station(&alice, &1, &100, &0);
     assert_eq!(st_early.id, 1);
+    assert_eq!(st_early.origin_planet, 1);
     assert_eq!(st_early.hp, 24);
     assert_eq!(st_early.power, 12);
     assert_eq!(st_early.radius, 46);
@@ -555,13 +556,14 @@ fn test_space_station_interception_and_slower_transit() {
     //    and verify 2nd live station is rejected while Alice owns only 1 planet (cap = 1 for 1..=2 planets)!
     env.ledger().with_mut(|li| li.sequence_number += 40);
     client.harvest_planet(&alice, &1);
-    let st1 = client.deploy_station(&alice, &100, &0);
+    let st1 = client.deploy_station(&alice, &1, &100, &0);
     assert_eq!(st1.id, 2);
+    assert_eq!(st1.origin_planet, 1);
     assert_eq!(client.get_galaxy().stations.len(), 1);
 
     // 2nd live station when owning only 1 planet MUST be rejected with MaxUpgradeReached!
     assert_eq!(
-        client.try_deploy_station(&alice, &0, &0),
+        client.try_deploy_station(&alice, &1, &0, &0),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
@@ -684,30 +686,35 @@ fn test_station_range_dynamic_caps_and_higher_upgrade_costs() {
     env.ledger().with_mut(|li| li.sequence_number += 200);
     client.harvest_planet(&alice, &1);
 
-    // 1. Range checks (`135` units from an owned planet)
-    // Nomad owns 0 planets -> StationOutOfRange
+    // 1. Origin ownership & range checks (`135` units from chosen owned `origin_planet`)
+    // Nomad owns 0 planets -> NotPlanetOwner when referencing an unowned planet, PlanetNotFound for invalid id
     assert_eq!(
-        client.try_deploy_station(&nomad, &0, &0),
-        Err(Ok(ConquestError::StationOutOfRange))
+        client.try_deploy_station(&nomad, &1, &0, &0),
+        Err(Ok(ConquestError::NotPlanetOwner))
+    );
+    assert_eq!(
+        client.try_deploy_station(&nomad, &99, &0, &0),
+        Err(Ok(ConquestError::PlanetNotFound))
     );
     // Farther than 135 units along axis (136 > 135) and diagonal (96^2 + 96^2 = 18_432 > 18_225)
     assert_eq!(
-        client.try_deploy_station(&alice, &136, &0),
+        client.try_deploy_station(&alice, &1, &136, &0),
         Err(Ok(ConquestError::StationOutOfRange))
     );
     assert_eq!(
-        client.try_deploy_station(&alice, &96, &96),
+        client.try_deploy_station(&alice, &1, &96, &96),
         Err(Ok(ConquestError::StationOutOfRange))
     );
     // Exact boundary (135^2 + 0^2 == 135^2) succeeds!
-    let s1 = client.deploy_station(&alice, &135, &0);
+    let s1 = client.deploy_station(&alice, &1, &135, &0);
+    assert_eq!(s1.origin_planet, 1);
     assert_eq!(s1.x, 135);
     assert_eq!(s1.z, 0);
 
     // 2. Dynamic station cap scaling with owned planets:
     // 1 owned planet -> max 1 station (2nd station fails)
     assert_eq!(
-        client.try_deploy_station(&alice, &-50, &0),
+        client.try_deploy_station(&alice, &1, &-50, &0),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
@@ -719,20 +726,26 @@ fn test_station_range_dynamic_caps_and_higher_upgrade_costs() {
         Some(alice.clone())
     );
     assert_eq!(
-        client.try_deploy_station(&alice, &90, &50),
+        client.try_deploy_station(&alice, &2, &90, &50),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
     // Conquer Planet 3 (360, -360) -> 3 owned planets -> max becomes 2 stations!
     let f3 = client.dispatch_fleet(&alice, &1, &3, &20, &0);
     env.ledger().with_mut(|li| li.sequence_number = f3.arrive_ledger);
-    // Deploying at (500, -500) clamps to (400, -400), dist^2 = 40^2 + 40^2 = 3200 <= 18_225 -> succeeds!
-    let s2 = client.deploy_station(&alice, &500, &-500);
+    // Anchoring to Planet 1 (0, 0) at (500, -500) fails with StationOutOfRange, while anchoring to Planet 3 succeeds!
+    assert_eq!(
+        client.try_deploy_station(&alice, &1, &500, &-500),
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+    // Deploying anchored to Planet 3 at (500, -500) clamps to (400, -400), dist^2 = 40^2 + 40^2 = 3200 <= 18_225 -> succeeds!
+    let s2 = client.deploy_station(&alice, &3, &500, &-500);
+    assert_eq!(s2.origin_planet, 3);
     assert_eq!(s2.x, 400);
     assert_eq!(s2.z, -400);
     // 3rd station fails while owning 3 planets (cap = 2)
     assert_eq!(
-        client.try_deploy_station(&alice, &0, &50),
+        client.try_deploy_station(&alice, &1, &0, &50),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
@@ -742,11 +755,12 @@ fn test_station_range_dynamic_caps_and_higher_upgrade_costs() {
     env.ledger().with_mut(|li| {
         li.sequence_number = f4.arrive_ledger.max(f5.arrive_ledger);
     });
-    let s3 = client.deploy_station(&alice, &0, &90);
+    let s3 = client.deploy_station(&alice, &5, &0, &90);
+    assert_eq!(s3.origin_planet, 5);
     assert_eq!(s3.z, 90);
     assert_eq!(client.get_galaxy().stations.len(), 3);
     assert_eq!(
-        client.try_deploy_station(&alice, &-90, &0),
+        client.try_deploy_station(&alice, &4, &-90, &0),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
@@ -823,4 +837,156 @@ fn test_station_range_dynamic_caps_and_higher_upgrade_costs() {
     assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 245); // 75 + 170
     assert_eq!(client.execute_doctrine_order(&agent, &alice, &2, &4, &4, &0), 3);
     assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 565); // 75 + 170 + 320
+}
+
+#[test]
+fn test_cancel_fleet_proportional_return_and_station_origin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 70_000;
+        li.timestamp = 900;
+    });
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let nomad = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 1,
+            x: 0,
+            z: 0,
+            biome: 4, // Alice's Relic homeworld (base_ships = 4, shipyard = 1 -> +3 ships/ledger)
+            neutral_ships: 10,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 2,
+            x: 350,
+            z: 0,
+            biome: 0, // Bob's rival homeworld (dist = 350 -> 8 ledgers transit)
+            neutral_ships: 12,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 3,
+            x: -300,
+            z: 0,
+            biome: 0, // Unclaimed neutral world
+            neutral_ships: 8,
+            richness: 2,
+        },
+    ];
+
+    client.init_galaxy(&admin, &2030u64, &inits);
+    client.join_galaxy(&alice, &1, &1);
+    client.join_galaxy(&bob, &2, &2);
+
+    // Advance 10 ledgers to 70_010 and harvest Alice's Relic homeworld (444A / 414C / 160F, 60 ships)
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 70_010;
+        li.timestamp = 950;
+    });
+    client.harvest_planet(&alice, &1);
+
+    // 1. Star-system bound Space Station origin checks:
+    //    Deploying anchored to rival Bob's Planet 2 or unclaimed neutral Planet 3 MUST fail with NotPlanetOwner!
+    assert_eq!(
+        client.try_deploy_station(&alice, &2, &350, &0),
+        Err(Ok(ConquestError::NotPlanetOwner))
+    );
+    assert_eq!(
+        client.try_deploy_station(&alice, &3, &-300, &0),
+        Err(Ok(ConquestError::NotPlanetOwner))
+    );
+    assert_eq!(
+        client.try_deploy_station(&alice, &999, &0, &0),
+        Err(Ok(ConquestError::PlanetNotFound))
+    );
+    // Deploying anchored to Alice's owned Planet 1 within 135 units succeeds and records `origin_planet = 1`
+    let st = client.deploy_station(&alice, &1, &100, &0);
+    assert_eq!(st.origin_planet, 1);
+
+    // 2. Launch a 25-ship attack fleet from Planet 1 -> Planet 2 at ledger 70_010 (transit = 8 ledgers -> arrives 70_018)
+    let fleet = client.dispatch_fleet(&alice, &1, &2, &25, &0);
+    assert_eq!(fleet.start_ledger, 70_010);
+    assert_eq!(fleet.arrive_ledger, 70_018);
+    assert_eq!(
+        client.get_galaxy().planets.iter().find(|p| p.id == 1).unwrap().ships,
+        35 // 60 - 25
+    );
+
+    // Advance 3 ledgers mid-flight to 70_013
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 70_013;
+        li.timestamp = 1_000;
+    });
+
+    // 3. Unauthorized recall by rival Bob MUST fail with Unauthorized!
+    assert_eq!(
+        client.try_cancel_fleet(&bob, &fleet.id),
+        Err(Ok(ConquestError::Unauthorized))
+    );
+
+    // 4. Alice calls `cancel_fleet` 3 ledgers into the 8-ledger flight:
+    //    Reverses `from_planet` (2) and `to_planet` (1) with proportional return `arrive_ledger == now + 3`!
+    let recalled = client.cancel_fleet(&alice, &fleet.id);
+    assert_eq!(recalled.from_planet, 2);
+    assert_eq!(recalled.to_planet, 1);
+    assert_eq!(recalled.ships, 25);
+    assert_eq!(recalled.mission, 0);
+    assert_eq!(recalled.start_ledger, 70_013);
+    assert_eq!(recalled.arrive_ledger, 70_016); // now (70_013) + 3
+    assert_eq!(recalled.start_ms, 1_000_000);
+    assert_eq!(recalled.arrive_ms, 1_000_000 + 3 * 4_200);
+
+    // 2 ledgers after recall (70_015): fleet is still returning in deep space
+    env.ledger().with_mut(|li| li.sequence_number = 70_015);
+    assert_eq!(client.get_galaxy().fleets.len(), 1);
+
+    // 3 ledgers after recall (70_016): all 25 recalled ships safely rejoin Alice's origin Planet 1!
+    // (35 remaining at 70_010 + 18 accrued over 6 ledgers + 25 recalled = 78 ships; 0 battles fought!)
+    env.ledger().with_mut(|li| li.sequence_number = 70_016);
+    let snap = client.get_galaxy();
+    assert_eq!(snap.fleets.len(), 0);
+    assert_eq!(snap.total_battles, 0);
+    let p1 = snap.planets.iter().find(|p| p.id == 1).unwrap();
+    assert_eq!(p1.owner, Some(alice.clone()));
+    assert_eq!(p1.ships, 78);
+
+    // Attempting to recall an already-arrived fleet fails with FleetNotFound
+    assert_eq!(
+        client.try_cancel_fleet(&alice, &fleet.id),
+        Err(Ok(ConquestError::FleetNotFound))
+    );
+
+    // 5. Recalling a cloaked Stealth Fleet mid-flight uncloaks `escrow_ships` and returns them proportionally
+    let dummy_hash = BytesN::from_array(&env, &[9u8; 32]);
+    let stealth = client.commit_stealth_fleet(&alice, &1, &2, &15, &dummy_hash, &1);
+    env.ledger().with_mut(|li| li.sequence_number = 70_018); // 2 ledgers elapsed
+    let recalled_stealth = client.cancel_fleet(&alice, &stealth.id);
+    assert!(!recalled_stealth.is_stealth);
+    assert_eq!(recalled_stealth.ships, 15);
+    assert_eq!(recalled_stealth.escrow_ships, 0);
+    assert_eq!(recalled_stealth.commit_hash, None);
+    assert_eq!(recalled_stealth.from_planet, 2);
+    assert_eq!(recalled_stealth.to_planet, 1);
+    assert_eq!(recalled_stealth.mission, 0);
+    assert_eq!(recalled_stealth.arrive_ledger, 70_020);
+    env.ledger().with_mut(|li| li.sequence_number = 70_020);
+    assert_eq!(client.get_galaxy().fleets.len(), 0);
+
+    // 6. Nomad Mothership launches (`from_planet == u32::MAX`) have no origin planet and cannot be recalled
+    client.rejoin_as_nomad(&nomad);
+    let ms_fleet = client.mothership_invade(&nomad, &3, &10);
+    assert_eq!(
+        client.try_cancel_fleet(&nomad, &ms_fleet.id),
+        Err(Ok(ConquestError::PlanetNotFound))
+    );
 }

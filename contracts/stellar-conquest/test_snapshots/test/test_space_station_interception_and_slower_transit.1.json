@@ -442,6 +442,9 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
                 },
                 {
+                  "u32": 1
+                },
+                {
                   "i32": 100
                 },
                 {
@@ -552,6 +555,9 @@
               "args": [
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
+                },
+                {
+                  "u32": 1
                 },
                 {
                   "i32": 100
@@ -1672,6 +1678,14 @@
                         },
                         "val": {
                           "u64": "2"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "origin_planet"
+                        },
+                        "val": {
+                          "u32": 1
                         }
                       },
                       {

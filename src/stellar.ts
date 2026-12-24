@@ -157,6 +157,14 @@ function formatContractEventSummary(topic: string, owner: string, val: unknown):
       return `${who} deployed Space Defense Station`;
     case 'st_hit':
       return `${who} Defense Station intercepted enemy ships!`;
+    case 'recall': {
+      const id = pickNum('fleet_id', 'id') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
+      const pid = pickNum('to_planet', 'planet_id', 'planet') ?? (arr && arr.length >= 2 ? Number(arr[1]) : null);
+      if (id !== null && !Number.isNaN(id) && pid !== null && !Number.isNaN(pid)) {
+        return `${who} recalled Fleet #${id} back to P#${pid}`;
+      }
+      return id !== null && !Number.isNaN(id) ? `${who} recalled Fleet #${id}` : `${who} recalled fleet`;
+    }
     default: {
       const pid = pickNum('planet_id', 'planet', 'id') ?? num;
       return pid !== null && !Number.isNaN(pid) ? `${who} ${topic} (P#${pid})` : `${who} ${topic}`;
@@ -172,7 +180,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CDFFZHKMPPA52BHJZKQV7A6IUJZZKGJCN4RUU64M2TNAFWQUKHGLGSO7';
+  'CAER37GSHOQSLGTX6KVJG24IFRUYWYW7N5I6W52ADRGNQDRQ72FMYQOD';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -1248,25 +1256,57 @@ export class StellarBridge {
     });
   }
 
-  async confirmAndDeployStation(x: number, z: number): Promise<ActionResult> {
+  async confirmAndDeployStation(
+    originPlanet: number,
+    originName: string,
+    x: number,
+    z: number,
+  ): Promise<ActionResult> {
     const xi = Math.max(-400, Math.min(400, Math.round(x)));
     const zi = Math.max(-400, Math.min(400, Math.round(z)));
     return this.executeAction({
       title: 'Deploy Space Defense Station',
       operation: 'deploy_station',
-      memo: `SC:STATION:${xi}:${zi}`,
+      memo: `SC:STATION:${originPlanet}:${xi}:${zi}`,
       dataKey: 'sc_station',
-      dataVal: `${xi},${zi}`,
+      dataVal: `${originPlanet},${xi},${zi}`,
       details: [
+        `Origin System: ${originName}`,
         `Coordinates: (${xi}, ${zi})`,
-        'Cost: 240 Alloy · 180 Crystal · 55 Flux (within 135u of an owned world)',
+        'Cost: 240 Alloy · 180 Crystal · 55 Flux (within 135u of anchor world)',
         'HP: 24 · Laser Power: 12 · Radius: 46',
       ],
       contractArgs: this.ownerAddress
         ? [
             new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(originPlanet, { type: 'u32' }),
             nativeToScVal(xi, { type: 'i32' }),
             nativeToScVal(zi, { type: 'i32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndCancelFleet(
+    fleetId: number,
+    ships: number,
+    originName: string,
+    returnLedgers: number,
+  ): Promise<ActionResult> {
+    return this.executeAction({
+      title: `Recall Fleet #${fleetId}`,
+      operation: 'cancel_fleet',
+      memo: `SC:RECALL:${fleetId}`,
+      dataKey: 'sc_recall',
+      dataVal: `${fleetId}`,
+      details: [
+        `Returning ${ships} ships to ${originName}`,
+        `Return ETA: ~${returnLedgers} ledgers`,
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(BigInt(fleetId), { type: 'u64' }),
           ]
         : [],
     });

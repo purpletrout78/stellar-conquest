@@ -483,6 +483,82 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   font-weight: 700;
 }
 
+/* First-Person Commander Ship Bridge HUD */
+#ship-cam-bar {
+  position: absolute;
+  left: 50%;
+  top: 66px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: var(--panel);
+  border: 1px solid var(--cyan);
+  border-radius: 16px;
+  padding: 9px 16px;
+  pointer-events: auto;
+  z-index: 22;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.ship-cam-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#ship-cam-title {
+  font: 700 12.5px 'Unbounded Variable', sans-serif;
+  color: var(--gold);
+  letter-spacing: 0.04em;
+}
+#ship-cam-meta {
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ship-cam-hint {
+  color: var(--dim);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+.ship-cam-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#btn-recall-fleet {
+  all: unset;
+  cursor: pointer;
+  background: rgba(251, 191, 36, 0.18);
+  border: 1px solid var(--gold);
+  color: var(--gold);
+  border-radius: 99px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+#btn-recall-fleet:hover {
+  background: rgba(251, 191, 36, 0.32);
+  transform: translateY(-1px);
+}
+#btn-exit-ship-cam {
+  all: unset;
+  cursor: pointer;
+  background: var(--cyan);
+  color: #051328;
+  border-radius: 99px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+#btn-exit-ship-cam:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+
 /* Projected 3D Labels (Resources + Exploration/Attack Status BEFORE Clicking!) */
 #labels, #fleet-labels { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
 #labels[hidden], #fleet-labels[hidden] { display: none; }
@@ -555,6 +631,14 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   font-weight: 700;
   color: #fff;
   white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.f-tag:hover {
+  border-color: var(--gold);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+  transform: translate(-50%, -108%) scale(1.06);
 }
 .f-tag.poi { border-color: var(--gold); color: var(--gold); }
 .f-tag.troop { border-color: var(--mint); color: #bbf7d0; }

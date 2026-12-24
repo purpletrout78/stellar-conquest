@@ -65,6 +65,7 @@ pub struct SpaceStation {
     pub id: u64,
     pub owner: Address,
     pub faction: u32,
+    pub origin_planet: u32,
     pub x: i32,
     pub z: i32,
     pub hp: u32,
@@ -986,11 +987,12 @@ impl StellarConquestContract {
     }
 
     /// Deploy an automated Deep-Space Defense Station (`240 Alloy + 180 Crystal + 55 Flux`, within `135` units
-    /// of an owned planet, max `((owned_planets + 1) / 2).min(6)` live stations).
+    /// of the chosen owned `origin_planet`, max `((owned_planets + 1) / 2).min(6)` live stations).
     /// Intercepts and damages hostile offensive fleets whose flight corridor crosses its `46`-unit radius.
     pub fn deploy_station(
         env: Env,
         owner: Address,
+        origin_planet: u32,
         x: i32,
         z: i32,
     ) -> Result<SpaceStation, ConquestError> {
@@ -1010,20 +1012,24 @@ impl StellarConquestContract {
             .get(&cmd_key)
             .ok_or(ConquestError::CommanderNotRegistered)?;
 
-        let (cx, cz) = (x.clamp(-400, 400), z.clamp(-400, 400));
-        let mut owned_planets: usize = 0;
-        let mut in_range = false;
-        for p in planets.iter() {
-            if p.owner == Some(owner.clone()) {
-                owned_planets += 1;
-                let dx = (cx as i64) - (p.x as i64);
-                let dz = (cz as i64) - (p.z as i64);
-                if dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) <= 135 * 135 {
-                    in_range = true;
-                }
-            }
+        let orig_idx = planets
+            .iter()
+            .position(|p| p.id == origin_planet)
+            .ok_or(ConquestError::PlanetNotFound)? as u32;
+        let orig = planets.get(orig_idx).unwrap();
+        if orig.owner != Some(owner.clone()) {
+            return Err(ConquestError::NotPlanetOwner);
         }
-        if !in_range {
+
+        let owned_planets = planets
+            .iter()
+            .filter(|p| p.owner == Some(owner.clone()))
+            .count();
+
+        let (cx, cz) = (x.clamp(-400, 400), z.clamp(-400, 400));
+        let dx = (cx as i64) - (orig.x as i64);
+        let dz = (cz as i64) - (orig.z as i64);
+        if dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) > 135 * 135 {
             return Err(ConquestError::StationOutOfRange);
         }
 
@@ -1068,6 +1074,7 @@ impl StellarConquestContract {
             id,
             owner: owner.clone(),
             faction: cmd.faction,
+            origin_planet,
             x: cx,
             z: cz,
             hp: 24,
@@ -1084,7 +1091,7 @@ impl StellarConquestContract {
         bump_player_ttl(&env, &owner);
 
         env.events()
-            .publish((symbol_short!("station"), owner), (id, cx, cz));
+            .publish((symbol_short!("station"), owner), (id, origin_planet, cx, cz));
         Ok(station)
     }
 
@@ -1194,6 +1201,70 @@ impl StellarConquestContract {
         env.events().publish(
             (symbol_short!("dispatch"), owner),
             (fleet_id, from_planet, to_planet, ships, mission, fleet.arrive_ledger),
+        );
+        Ok(fleet)
+    }
+
+    /// Recall an in-flight fleet back to its origin planet, taking proportional return time
+    /// equal to the ledgers already traveled (`(now - start_ledger).max(1)`).
+    pub fn cancel_fleet(
+        env: Env,
+        owner: Address,
+        fleet_id: u64,
+    ) -> Result<Fleet, ConquestError> {
+        owner.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let mut fleets: Vec<Fleet> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Fleets)
+            .unwrap_or(Vec::new(&env));
+        let pos = fleets
+            .iter()
+            .position(|f| f.id == fleet_id)
+            .ok_or(ConquestError::FleetNotFound)? as u32;
+        let mut fleet = fleets.get(pos).unwrap();
+
+        if fleet.owner != owner {
+            return Err(ConquestError::Unauthorized);
+        }
+        if fleet.from_planet == u32::MAX {
+            return Err(ConquestError::PlanetNotFound);
+        }
+
+        let now = env.ledger().sequence();
+        if now >= fleet.arrive_ledger {
+            return Err(ConquestError::FleetNotFound);
+        }
+
+        let return_ledgers = now.saturating_sub(fleet.start_ledger).max(1);
+        if fleet.is_stealth {
+            fleet.ships = fleet.escrow_ships;
+            fleet.escrow_ships = 0;
+            fleet.is_stealth = false;
+            fleet.commit_hash = None;
+        }
+
+        let orig_from = fleet.from_planet;
+        let orig_to = fleet.to_planet;
+        fleet.from_planet = orig_to;
+        fleet.to_planet = orig_from;
+        fleet.mission = 0;
+        fleet.start_ledger = now;
+        fleet.arrive_ledger = now + return_ledgers;
+        let now_ms = env.ledger().timestamp() * 1000;
+        fleet.start_ms = now_ms;
+        fleet.arrive_ms = now_ms + (return_ledgers as u64) * 4_200;
+
+        fleets.set(pos, fleet.clone());
+        env.storage().persistent().set(&DataKey::Fleets, &fleets);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+
+        env.events().publish(
+            (symbol_short!("recall"), owner),
+            (fleet_id, orig_from, fleet.arrive_ledger),
         );
         Ok(fleet)
     }

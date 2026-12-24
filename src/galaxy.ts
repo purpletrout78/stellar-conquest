@@ -465,14 +465,36 @@ export function getBlackHoleOrbitPos(
 }
 
 /**
- * Live galactic orbital position of a Deep-Space Defense Station around the Supermassive Core Black Hole (0, 0, 0).
- * Uses the same Keplerian differential angular velocity (ω = 3.2 / max(40, r)^1.15) as Star Systems and Black Holes.
+ * Live orbital position of a Deep-Space Defense Station:
+ * - When `planets` and `systems` are provided and `st.originPlanet` is a valid planet index,
+ *   the station orbits that planet's parent Star System (Sun) in Keplerian motion while following
+ *   the moving Star System through the galaxy.
+ * - Otherwise falls back to orbiting the Supermassive Core Black Hole (0, 0, 0).
  */
 export function getStationOrbitPos(
-  st: { x: number; z: number },
+  st: { x: number; z: number; originPlanet?: number },
   tSec: number,
   out: { x: number; y: number; z: number },
+  planets?: readonly ({ systemId: number } | { def: { systemId: number } })[],
+  systems?: readonly StarSystemBlueprint[],
+  blackHoles?: BlackHoleBlueprint[],
 ): void {
+  const originIdx = typeof st.originPlanet === 'number' ? st.originPlanet : -1;
+  if (planets && systems && originIdx >= 0 && originIdx < planets.length) {
+    const orig = planets[originIdx];
+    const sysId = orig ? ('systemId' in orig ? orig.systemId : orig.def.systemId) : -1;
+    const sys = sysId >= 0 ? systems[sysId] : undefined;
+    if (sys) {
+      getSystemOrbitPos(sys, tSec, _sysPos, blackHoles);
+      const r = Math.max(sys.sunRadius + 8, Math.min(135, Math.hypot(st.x - sys.x, st.z - sys.z)));
+      const ang0 = Math.atan2(st.z - sys.z, st.x - sys.x);
+      const omega = 0.24 / Math.pow(Math.max(12, r) / 28, 1.3);
+      out.x = _sysPos.x + Math.cos(ang0 + tSec * omega) * r;
+      out.y = _sysPos.y;
+      out.z = _sysPos.z + Math.sin(ang0 + tSec * omega) * r;
+      return;
+    }
+  }
   const r = Math.hypot(st.x, st.z);
   if (r < 1e-3) {
     out.x = st.x;

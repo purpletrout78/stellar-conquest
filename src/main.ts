@@ -1472,23 +1472,36 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
     toast(`Station limit reached (${liveStations}/${maxStations} for ${ownedPlanets.length} worlds — conquer more planets).`, 3.0);
     return;
   }
-  const cx = Math.max(-400, Math.min(400, Math.round(x)));
-  const cz = Math.max(-400, Math.min(400, Math.round(z)));
-  const inRange = ownedPlanets.some((p) => Math.hypot(cx - p.def.x, cz - p.def.z) <= STATION_MAX_RANGE);
-  if (!inRange) {
+  const selectedId = [...selected][0];
+  const origin = ownedPlanets.find((p) => p.id === selectedId) ?? ownedPlanets[0];
+  const sys = sim.systems[origin.def.systemId];
+  const liveSys = (
+    view as { getSystemLivePos?: (sysId: number) => { x: number; z: number } | null | undefined }
+  ).getSystemLivePos?.(origin.def.systemId);
+  let contractX = Math.round(x);
+  let contractZ = Math.round(z);
+  if (sys && liveSys) {
+    const dx = x - liveSys.x;
+    const dz = z - liveSys.z;
+    contractX = Math.round(sys.x + dx);
+    contractZ = Math.round(sys.z + dz);
+  }
+  contractX = Math.max(-400, Math.min(400, contractX));
+  contractZ = Math.max(-400, Math.min(400, contractZ));
+  if (Math.hypot(contractX - origin.def.x, contractZ - origin.def.z) > STATION_MAX_RANGE) {
     snd.fx('no');
-    toast(`Too far from your territory — deploy within ${STATION_MAX_RANGE}u of an owned planet.`, 3.0);
+    toast(`Too far from ${origin.def.name} — deploy within ${STATION_MAX_RANGE}u of your anchor world.`, 3.0);
     return;
   }
   signing = true;
   try {
-    const res = await stellar.confirmAndDeployStation(x, z);
+    const res = await stellar.confirmAndDeployStation(origin.id, origin.def.name, contractX, contractZ);
     if (!res.ok) {
       snd.fx('no');
       toast(res.rejected ? 'Station deployment cancelled.' : res.error || 'Deploy Station failed', 2.8);
       return;
     }
-    const placed = sim.deployStation(owner, x, z);
+    const placed = sim.deployStation(owner, origin.id, contractX, contractZ);
     if (placed.error) {
       snd.fx('no');
       toast(placed.error, 2.8);
@@ -1497,6 +1510,45 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
     snd.fx('upgrade');
     toast('Space Defense Station under construction (online in 10 ledgers — vulnerable while building!)', 3.2);
     updateDock();
+  } finally {
+    signing = false;
+  }
+}
+
+async function issueCancelFleet(fleetId: number): Promise<void> {
+  if (signing) return;
+  const owner = myAddr();
+  const f = sim.fleets.find(
+    (fl) => fl.id === fleetId && fl.owner === owner && fl.fromPlanet !== 0xffffffff && fl.arriveLedger > sim.ledger,
+  );
+  if (!f) {
+    snd.fx('no');
+    toast('Fleet is no longer eligible for recall.', 2.4);
+    return;
+  }
+  const originPlanet = sim.planets[f.fromPlanet];
+  const originName = originPlanet ? originPlanet.def.name : `P#${f.fromPlanet}`;
+  const returnLedgers = Math.max(1, sim.ledger - f.startLedger);
+  signing = true;
+  try {
+    const res = await stellar.confirmAndCancelFleet(f.id, f.ships, originName, returnLedgers);
+    if (!res.ok) {
+      snd.fx('no');
+      toast(res.rejected ? 'Fleet recall cancelled.' : res.error || 'Recall failed', 2.8);
+      return;
+    }
+    const livePos = (
+      view as { getFleetWorldPos?: (id: number) => { x: number; y: number; z: number } | undefined }
+    ).getFleetWorldPos?.(f.id);
+    const cancelled = sim.cancelFleet(owner, f.id, livePos);
+    if (cancelled.error) {
+      snd.fx('no');
+      toast(cancelled.error, 2.8);
+      return;
+    }
+    snd.fx('dispatch');
+    toast(`Fleet #${f.id} recalled — returning to ${originName} in ~${cancelled.returnLedgers ?? returnLedgers} ledgers`, 3.2);
+    updateShipCamHud();
   } finally {
     signing = false;
   }
@@ -2503,12 +2555,14 @@ function buildActionButtons(): void {
 }
 
 function updateDock(): void {
-  (view as { setStationBuildMode?: (active: boolean, ownerAddr: string) => void }).setStationBuildMode?.(
+  const selectedId = [...selected][0];
+  (view as { setStationBuildMode?: (active: boolean, ownerAddr: string, originPlanetId?: number) => void }).setStationBuildMode?.(
     mode === 'play' && targetMode === 'station',
     myAddr(),
+    selectedId,
   );
   const dock = $('#dock');
-  const pid = [...selected][0];
+  const pid = selectedId;
   if (pid === undefined || (mode !== 'play' && mode !== 'spectate')) {
     dock.hidden = true;
     return;
@@ -2673,8 +2727,47 @@ function updateNomadBar(): void {
   }
 }
 
+function enterShipBridge(fleetId: number): void {
+  (view as { enterShipCam?: (id: number) => void }).enterShipCam?.(fleetId);
+  snd.fx('select');
+  updateShipCamHud();
+}
+
+function exitShipBridge(): void {
+  (view as { exitShipCam?: () => void }).exitShipCam?.();
+  $('#ship-cam-bar').hidden = true;
+  updateDock();
+}
+
+function updateShipCamHud(): void {
+  const bar = $('#ship-cam-bar');
+  const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+  if (fid < 0) {
+    bar.hidden = true;
+    return;
+  }
+  const f = sim.fleets.find((fl) => fl.id === fid);
+  if (!f) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const isMothershipDrop = f.fromPlanet === 0xffffffff;
+  const originName = isMothershipDrop ? 'Nomad Mothership' : sim.planets[f.fromPlanet]?.def.name ?? `P#${f.fromPlanet}`;
+  const targetName = sim.planets[f.toPlanet]?.def.name ?? `P#${f.toPlanet}`;
+  const remNum = Math.max(0, Math.ceil(f.arriveLedger - sim.smoothLedger));
+  const etaLabel = remNum <= 0 ? 'Arriving' : `${remNum}L`;
+  const isStealth = Boolean(f.isStealth && !f.revealed);
+  const shipStr = isStealth && f.owner !== myAddr() ? '??? ships' : `${f.ships} ships`;
+  $('#ship-cam-title').textContent = `COMMANDER BRIDGE · FLEET #${f.id}`;
+  $('#ship-cam-meta').textContent = `${shipStr} · ${originName} → ${targetName} · ETA ${etaLabel}`;
+  const canRecall = mode === 'play' && f.owner === myAddr() && !isMothershipDrop && f.arriveLedger > sim.ledger;
+  $('#btn-recall-fleet').hidden = !canRecall;
+}
+
 function updateHudFrame(): void {
   updateNomadBar();
+  updateShipCamHud();
   const cmd = sim.commanders.get(myAddr());
   const inc = sim.empireIncome(myAddr());
   if (cmd) {
@@ -2846,6 +2939,7 @@ function updateHudFrame(): void {
       node.className = `f-tag ${item.kind}`;
       node.style.transform = `translate(${item.x | 0}px, ${item.y | 0}px) translate(-50%, -100%)`;
       node.textContent = item.label;
+      node.onclick = null;
     }
   } else {
     while (fWrap.children.length < sim.fleets.length) fWrap.append(el('div', 'f-tag'));
@@ -2875,6 +2969,11 @@ function updateHudFrame(): void {
         : f.mission === 1
           ? `${fleetWho} · ◎ ${f.ships} · ${remLabel}`
           : `${fleetWho} · ⚔ ${f.ships} · ${remLabel}`;
+      node.onclick = (ev) => {
+        ev.stopPropagation();
+        if (mode !== 'play' && mode !== 'spectate') return;
+        enterShipBridge(f.id);
+      };
     }
   }
 
@@ -3021,6 +3120,11 @@ addEventListener('pointerup', (e) => {
       return;
     }
     targetMode = 'none';
+    const pickedFleetId = (view as { pickFleet?: (x: number, y: number) => number }).pickFleet?.(e.clientX, e.clientY) ?? -1;
+    if (pickedFleetId >= 0) {
+      enterShipBridge(pickedFleetId);
+      return;
+    }
     if (hit >= 0) {
       selected.clear();
       selected.add(hit);
@@ -3059,7 +3163,9 @@ addEventListener('contextmenu', (e) => { if (mode === 'play' || mode === 'specta
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || signing) return;
   if (e.code === 'Escape') {
-    if (view.surfacePlanetId >= 0) { view.exitSurfaceView(); updateDock(); }
+    const shipCamId = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+    if (shipCamId >= 0) { exitShipBridge(); }
+    else if (view.surfacePlanetId >= 0) { view.exitSurfaceView(); updateDock(); }
     else if (targetMode !== 'none') { targetMode = 'none'; updateDock(); }
     else if (mode === 'spectate') { returnToTitle(); }
     else if (mode === 'play') {
@@ -3119,6 +3225,11 @@ $('#btn-surface').onclick = () => {
   updateDock();
 };
 $('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+$('#btn-exit-ship-cam').onclick = () => exitShipBridge();
+$('#btn-recall-fleet').onclick = () => {
+  const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+  if (fid >= 0) void issueCancelFleet(fid);
+};
 const astralPill = document.querySelector<HTMLElement>('.res-pill.astral');
 if (astralPill) astralPill.onclick = () => void issueClaimAstral();
 
