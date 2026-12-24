@@ -11,15 +11,12 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 | Item | Value |
 | :--- | :--- |
 | **Network** | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| **Contract ID** | `CC3X2ZLHALQOD5KUFASV4DNZIRU3MJTZGOOZDFKGI5SCROAJLG25EBLV` |
-| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CC3X2ZLHALQOD5KUFASV4DNZIRU3MJTZGOOZDFKGI5SCROAJLG25EBLV |
+| **Contract ID** | `CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2` |
+| **Stellar Lab** | https://lab.stellar.org/r/testnet/contract/CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2 |
 | **Deployer Address** | `GBCJN7HMJDDAUABNSOVJDRKDK7MYR5XZM7EKI7JJG66THGHZTYRVB2RO` |
-| **WASM Upload TX** | [`f34fab74…5e58`](https://stellar.expert/explorer/testnet/tx/f34fab74147d240e2e7d0b3604995455b6beb38c457e4bbfeeb166814c975e58) |
-| **Deploy TX** | [`d5830e65…0419`](https://stellar.expert/explorer/testnet/tx/d5830e650174613cbe9374f4f108c0964f86edd48c37277218ab6e32e1570419) |
-| **Galaxy Init TX (42 Worlds, L#6407213)** | [`5acf30d1…aac9`](https://stellar.expert/explorer/testnet/tx/5acf30d1afbd1edccd07974c0012598d9c1d2a20f544b8186b35772c0029aac9) |
-| **Live Neural AI Demo — `join_galaxy` TX (L#6408065)** | [`07f46fcb…2ece`](https://stellar.expert/explorer/testnet/tx/07f46fcbbcf5d53240dfe349b68aa788589a505d0e5116d87ce1457e03dd2ece) |
-| **Live Neural AI Demo — `set_admiral_doctrine` TX (L#6408066)** | [`180d6e42…3b42`](https://stellar.expert/explorer/testnet/tx/180d6e4212c599734a72cab3033e7c44b40dc906aedabca3cec143818e6c3b42) |
-| **Live Neural AI Demo — `execute_neural_admiral_turn` TX (L#6408067, 15 ships)** | [`379402f1…cafe`](https://stellar.expert/explorer/testnet/tx/379402f1ab8fa589dc968f87dc887d0bd423ba5f869720f89136bbde1e89cafe) |
+| **WASM Upload TX** | [`862686c8…c8b0`](https://stellar.expert/explorer/testnet/tx/862686c8673f835e24410bcb0869d2c84f805f12c4067e72157453162964c8b0) |
+| **Deploy TX** | [`bc9a66f4…11f0`](https://stellar.expert/explorer/testnet/tx/bc9a66f48e4116841b7006b26f73c90e8fd429630de6247f155ca4b93f1f11f0) |
+| **Galaxy Init TX (42 Worlds, L#6411298)** | [`35663149…b5ca`](https://stellar.expert/explorer/testnet/tx/35663149fcb966d0470c0fde4eb520493eadbb857bc42bb95e4cac589dc0b5ca) |
 
 ---
 
@@ -27,7 +24,8 @@ One single persistent universe runs continuously on the **Stellar Testnet blockc
 
 Every feature below is genuinely implemented in [`contracts/stellar-conquest/src/lib.rs`](contracts/stellar-conquest/src/lib.rs) and verified by Rust unit tests (`cargo test`):
 
-1. **Ledger-Sequenced Real-Time Simulation (`env.ledger().sequence()`)** — All fleet transit times, planetary resource harvests, shipyard production, and battle resolutions are anchored to Stellar ledger numbers (`start_ledger` / `arrive_ledger`). The client interpolates smoothly in milliseconds between ledgers so fleets glide continuously across the 3D spiral galaxy.
+1. **Ledger-Sequenced Real-Time Simulation (`env.ledger().sequence()`) & Orbital Transfer Windows** — All fleet transit times (`4–28` ledgers, sped up by Warp Gates and Scouts), planetary resource harvests, shipyard production, and battle resolutions are anchored to Stellar ledger numbers (`start_ledger` / `arrive_ledger`), with live orbital distance previews so timing launches when worlds swing closer cuts transit time.
+2. **Deep-Space Defense Stations (`deploy_station`)** — Commanders can deploy up to 3 armored 3D Space Defense Stations (`120 Alloy · 90 Crystal · 25 Flux`) anywhere in open space. Hostile fleets crossing a station's 46-unit interception perimeter are engaged mid-flight with spatial laser fire on-chain (`crank_arrivals`), destroying up to 12 enemy ships per pass while damaging station hull (`24 HP`).
 2. **Idempotent Multi-Player Galaxy Joining (`join_galaxy`) & Nomad Mothership Re-entry (`rejoin_as_nomad`, `move_mothership`, `mothership_invade`, `attack_mothership`)** — Supports up to 42 planet-holding commanders (one per unclaimed world). If a faction's default homeworld is already claimed, the contract automatically assigns an unclaimed outer planet. Eliminated commanders (0 planets) or overflow players when all 42 worlds are occupied arrive in a movable, destructible **35-ship Nomad Mothership** that can traverse the galaxy (`move_mothership`), invade worlds (`mothership_invade`), and be engaged by rivals (`attack_mothership`), with a **12-ledger respawn cooldown** if destroyed. Calling `join_galaxy` again from an existing planet-holding commander returns cleanly without granting extra free planets.
 3. **Escrowed SHA-256 Commit–Reveal Stealth Fleets (`commit_stealth_fleet` / `reveal_stealth_fleet`)** — Players hide fleet strength from rivals in transit by committing `sha256(ships_u32_le || salt_32_bytes)` on-chain while **escrowing `escrow_ships` from their origin planet up front**. On arrival, clicking **`◈ Reveal`** proves the commitment on-chain (`1 <= ships <= escrow_ships`), launches the revealed assault, and refunds unused decoy ships (`escrow_ships - ships`) to the origin planet. *(Note: This uses standard SHA-256 commit–reveal, not ZK-SNARKs.)*
 4. **On-Chain `$ASTRAL` Game Currency (`astral_balance` / `claim_astral_reward` / `spend_astral_boost`)** — New commanders start with `40 $ASTRAL` directly in their contract balance and earn additional claimable `$ASTRAL` from capturing planets and holding Core Relics. Players can claim rewards via the HUD **`Claim`** button and burn `25 $ASTRAL` for an instant +15 Vanguard ship drop. *(Note: `$ASTRAL` is an internal Soroban game balance ledger with `astral_balance` / `astral_transfer`, not an external wallet token asset.)*
@@ -108,7 +106,7 @@ OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent -- --watch
 ## Verification & Tests
 
 ```bash
-# 1. Soroban Rust unit tests (4/4: idempotent join, stealth escrow, Nomad Mothership, On-Chain Integer Neural Network & caps)
+# 1. Soroban Rust unit tests (5/5: idempotent join, stealth escrow, Nomad Mothership, On-Chain Integer Neural Network, Space Defense Stations & transit)
 cd contracts && cargo test
 
 # 2. Frontend TypeScript check + production bundle

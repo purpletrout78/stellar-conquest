@@ -584,7 +584,7 @@
   ],
   "ledger": {
     "protocol_version": 30,
-    "sequence_number": 10022,
+    "sequence_number": 10036,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
@@ -671,7 +671,7 @@
                       "symbol": "alloy"
                     },
                     "val": {
-                      "i128": "363"
+                      "i128": "504"
                     }
                   },
                   {
@@ -687,7 +687,7 @@
                       "symbol": "crystal"
                     },
                     "val": {
-                      "i128": "301"
+                      "i128": "422"
                     }
                   },
                   {
@@ -703,7 +703,7 @@
                       "symbol": "flux"
                     },
                     "val": {
-                      "i128": "80"
+                      "i128": "98"
                     }
                   },
                   {
@@ -974,7 +974,7 @@
                       "symbol": "expires_ledger"
                     },
                     "val": {
-                      "u32": 10522
+                      "u32": 10536
                     }
                   },
                   {
@@ -1023,7 +1023,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 130962
+        "live_until": 130964
       },
       {
         "entry": {
@@ -1049,7 +1049,7 @@
                           "symbol": "arrive_ledger"
                         },
                         "val": {
-                          "u32": 10002
+                          "u32": 10004
                         }
                       },
                       {
@@ -1057,7 +1057,7 @@
                           "symbol": "arrive_ms"
                         },
                         "val": {
-                          "u64": "8400"
+                          "u64": "16800"
                         }
                       },
                       {
@@ -1165,7 +1165,7 @@
                           "symbol": "arrive_ledger"
                         },
                         "val": {
-                          "u32": 10025
+                          "u32": 10041
                         }
                       },
                       {
@@ -1173,7 +1173,7 @@
                           "symbol": "arrive_ms"
                         },
                         "val": {
-                          "u64": "12600"
+                          "u64": "21000"
                         }
                       },
                       {
@@ -1251,7 +1251,7 @@
                           "symbol": "start_ledger"
                         },
                         "val": {
-                          "u32": 10022
+                          "u32": 10036
                         }
                       },
                       {
@@ -1480,7 +1480,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 10022
+                          "u32": 10036
                         }
                       },
                       {
@@ -1512,7 +1512,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 65
+                          "u32": 93
                         }
                       },
                       {
@@ -1712,7 +1712,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 10005
+                          "u32": 10009
                         }
                       },
                       {
@@ -1796,6 +1796,30 @@
             "contract_data": {
               "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Stations"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": []
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 130960
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
               "key": "ledger_key_contract_instance",
               "durability": "persistent",
               "val": {
@@ -1850,6 +1874,18 @@
                       },
                       "val": {
                         "u64": "3"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "NextStationId"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "1"
                       }
                     },
                     {
@@ -1943,7 +1979,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322001
+        "live_until": 6322003
       },
       {
         "entry": {
@@ -1983,7 +2019,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322021
+        "live_until": 6322035
       },
       {
         "entry": {
@@ -2023,7 +2059,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322001
+        "live_until": 6322003
       },
       {
         "entry": {
@@ -2063,7 +2099,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322001
+        "live_until": 6322003
       },
       {
         "entry": {
@@ -2083,7 +2119,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322021
+        "live_until": 6322035
       },
       {
         "entry": {
@@ -2103,7 +2139,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6322001
+        "live_until": 6322003
       },
       {
         "entry": {

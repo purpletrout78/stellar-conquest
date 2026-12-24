@@ -704,7 +704,7 @@
                           "symbol": "arrive_ledger"
                         },
                         "val": {
-                          "u32": 30082
+                          "u32": 30084
                         }
                       },
                       {
@@ -712,7 +712,7 @@
                           "symbol": "arrive_ms"
                         },
                         "val": {
-                          "u64": "8400"
+                          "u64": "16800"
                         }
                       },
                       {
@@ -818,7 +818,7 @@
                           "symbol": "arrive_ledger"
                         },
                         "val": {
-                          "u32": 30082
+                          "u32": 30084
                         }
                       },
                       {
@@ -826,7 +826,7 @@
                           "symbol": "arrive_ms"
                         },
                         "val": {
-                          "u64": "8400"
+                          "u64": "16800"
                         }
                       },
                       {
@@ -932,7 +932,7 @@
                           "symbol": "arrive_ledger"
                         },
                         "val": {
-                          "u32": 30082
+                          "u32": 30084
                         }
                       },
                       {
@@ -940,7 +940,7 @@
                           "symbol": "arrive_ms"
                         },
                         "val": {
-                          "u64": "8400"
+                          "u64": "16800"
                         }
                       },
                       {
@@ -1249,7 +1249,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 30002
+                          "u32": 30004
                         }
                       },
                       {
@@ -1331,6 +1331,30 @@
             "contract_data": {
               "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Stations"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": []
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 150960
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
               "key": "ledger_key_contract_instance",
               "durability": "persistent",
               "val": {
@@ -1385,6 +1409,18 @@
                       },
                       "val": {
                         "u64": "2"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "NextStationId"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "1"
                       }
                     },
                     {

@@ -153,6 +153,10 @@ function formatContractEventSummary(topic: string, owner: string, val: unknown):
       const pid = pickNum('planet_id', 'planet', 'to') ?? (arr && arr.length >= 1 ? Number(arr[0]) : num);
       return pid !== null && !Number.isNaN(pid) ? `${who} revealed stealth at P#${pid}` : `${who} revealed stealth fleet`;
     }
+    case 'station':
+      return `${who} deployed Space Defense Station`;
+    case 'st_hit':
+      return `${who} Defense Station intercepted enemy ships!`;
     default: {
       const pid = pickNum('planet_id', 'planet', 'id') ?? num;
       return pid !== null && !Number.isNaN(pid) ? `${who} ${topic} (P#${pid})` : `${who} ${topic}`;
@@ -168,7 +172,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CC3X2ZLHALQOD5KUFASV4DNZIRU3MJTZGOOZDFKGI5SCROAJLG25EBLV';
+  'CAOJVUFFP25NAUPTH7VJHTFJJXW4ATTORKZGNK5GEA2NOVTOVZ2DNDM2';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -237,6 +241,7 @@ export class StellarBridge {
     planets: any[];
     fleets: any[];
     motherships?: any[];
+    stations?: any[];
     commander?: { alloy: number; crystal: number; flux: number; astral: number; shardId: number };
   }) => void = () => {};
 
@@ -586,6 +591,7 @@ export class StellarBridge {
             planets: val.planets,
             fleets: val.fleets || [],
             motherships: val.motherships || [],
+            stations: val.stations || [],
             commander,
           });
         }
@@ -1237,6 +1243,30 @@ export class StellarBridge {
             new Address(this.ownerAddress).toScVal(),
             nativeToScVal(toPlanet, { type: 'u32' }),
             nativeToScVal(shipCount, { type: 'u32' }),
+          ]
+        : [],
+    });
+  }
+
+  async confirmAndDeployStation(x: number, z: number): Promise<ActionResult> {
+    const xi = Math.max(-400, Math.min(400, Math.round(x)));
+    const zi = Math.max(-400, Math.min(400, Math.round(z)));
+    return this.executeAction({
+      title: 'Deploy Space Defense Station',
+      operation: 'deploy_station',
+      memo: `SC:STATION:${xi}:${zi}`,
+      dataKey: 'sc_station',
+      dataVal: `${xi},${zi}`,
+      details: [
+        `Coordinates: (${xi}, ${zi})`,
+        'Cost: 120 Alloy · 90 Crystal · 25 Flux',
+        'HP: 24 · Laser Power: 12 · Radius: 46',
+      ],
+      contractArgs: this.ownerAddress
+        ? [
+            new Address(this.ownerAddress).toScVal(),
+            nativeToScVal(xi, { type: 'i32' }),
+            nativeToScVal(zi, { type: 'i32' }),
           ]
         : [],
     });

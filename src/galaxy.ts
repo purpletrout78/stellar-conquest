@@ -514,6 +514,46 @@ export function checkBlackHoleHazard(
   return { hit: worst, minDist: worstMinDist, lossFraction };
 }
 
+export interface StationHazardInput {
+  id: number;
+  owner: string;
+  x: number;
+  z: number;
+  hp: number;
+  power: number;
+  radius: number;
+}
+
+/** Check if a fleet path passes within any hostile Deep-Space Defense Station's interception radius. */
+export function checkStationInterception(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  stations: StationHazardInput[],
+  fleetOwner: string,
+): { hits: StationHazardInput[]; totalDamage: number } {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+  const hits: StationHazardInput[] = [];
+  let totalDamage = 0;
+
+  for (const st of stations) {
+    if (st.hp <= 0 || st.owner === fleetOwner) continue;
+    const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((st.x - x1) * dx + (st.z - z1) * dz) / lenSq)) : 0;
+    const px = x1 + dx * t;
+    const pz = z1 + dz * t;
+    const dist = Math.hypot(st.x - px, st.z - pz);
+    if (dist <= st.radius) {
+      hits.push(st);
+      totalDamage += Math.min(st.power, st.hp);
+    }
+  }
+
+  return { hits, totalDamage };
+}
+
 export function samplePlanetTerrain(
   nx: number,
   ny: number,
@@ -539,10 +579,9 @@ export function calcTravelLedgers(
   const dx = Math.round(bx) - Math.round(ax);
   const dz = Math.round(bz) - Math.round(az);
   const dist = Math.floor(Math.sqrt(dx * dx + dz * dz));
-  const baseDiv = hasWarpGate ? 140 : 95;
-  const speedDiv = isScout ? baseDiv + 40 : baseDiv;
+  const speedDiv = isScout ? 72 : hasWarpGate ? 82 : 48;
   const raw = Math.floor((dist + speedDiv - 1) / speedDiv);
-  return Math.max(2, Math.min(14, raw));
+  return Math.max(4, Math.min(28, raw));
 }
 
 export function effectiveDefense(ships: number, shieldLvl: number, biome: BiomeId): number {

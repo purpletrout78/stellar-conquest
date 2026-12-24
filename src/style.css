@@ -574,6 +574,7 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   z-index: 30;
 }
 #route-tip b { color: var(--gold); }
+#route-tip .route-warn { color: #fb7185; font-weight: 700; display: block; margin-top: 2px; }
 
 /* Nomad Mothership Re-entry / Command Bar */
 #nomad-bar {

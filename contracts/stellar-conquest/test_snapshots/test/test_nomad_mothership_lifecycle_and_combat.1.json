@@ -401,7 +401,7 @@
   ],
   "ledger": {
     "protocol_version": 30,
-    "sequence_number": 20047,
+    "sequence_number": 20051,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
@@ -488,7 +488,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 140965
+        "live_until": 140969
       },
       {
         "entry": {
@@ -515,7 +515,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 140995
+        "live_until": 140999
       },
       {
         "entry": {
@@ -542,7 +542,7 @@
                       "symbol": "alloy"
                     },
                     "val": {
-                      "i128": "495"
+                      "i128": "535"
                     }
                   },
                   {
@@ -558,7 +558,7 @@
                       "symbol": "crystal"
                     },
                     "val": {
-                      "i128": "414"
+                      "i128": "449"
                     }
                   },
                   {
@@ -574,7 +574,7 @@
                       "symbol": "flux"
                     },
                     "val": {
-                      "i128": "78"
+                      "i128": "83"
                     }
                   },
                   {
@@ -814,7 +814,7 @@
                       "symbol": "joined_ledger"
                     },
                     "val": {
-                      "u32": 20005
+                      "u32": 20009
                     }
                   },
                   {
@@ -863,7 +863,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 140965
+        "live_until": 140969
       },
       {
         "entry": {
@@ -930,7 +930,7 @@
                       "symbol": "joined_ledger"
                     },
                     "val": {
-                      "u32": 20035
+                      "u32": 20039
                     }
                   },
                   {
@@ -979,7 +979,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 140995
+        "live_until": 140999
       },
       {
         "entry": {
@@ -1142,7 +1142,7 @@
                           "symbol": "last_spawn_ledger"
                         },
                         "val": {
-                          "u32": 20005
+                          "u32": 20009
                         }
                       },
                       {
@@ -1166,7 +1166,7 @@
                           "symbol": "x"
                         },
                         "val": {
-                          "i32": 380
+                          "i32": -380
                         }
                       },
                       {
@@ -1202,7 +1202,7 @@
                           "symbol": "last_spawn_ledger"
                         },
                         "val": {
-                          "u32": 20047
+                          "u32": 20051
                         }
                       },
                       {
@@ -1226,7 +1226,7 @@
                           "symbol": "x"
                         },
                         "val": {
-                          "i32": -270
+                          "i32": 270
                         }
                       },
                       {
@@ -1234,7 +1234,7 @@
                           "symbol": "z"
                         },
                         "val": {
-                          "i32": 270
+                          "i32": -270
                         }
                       }
                     ]
@@ -1311,7 +1311,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 20035
+                          "u32": 20039
                         }
                       },
                       {
@@ -1343,7 +1343,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 30
+                          "u32": 38
                         }
                       },
                       {
@@ -1427,7 +1427,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 20004
+                          "u32": 20008
                         }
                       },
                       {
@@ -1511,6 +1511,30 @@
             "contract_data": {
               "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Stations"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": []
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 140960
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
               "key": "ledger_key_contract_instance",
               "durability": "persistent",
               "val": {
@@ -1565,6 +1589,18 @@
                       },
                       "val": {
                         "u64": "5"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "NextStationId"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "1"
                       }
                     },
                     {
@@ -1638,7 +1674,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332034
+        "live_until": 6332038
       },
       {
         "entry": {
@@ -1658,7 +1694,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332034
+        "live_until": 6332038
       },
       {
         "entry": {
@@ -1678,7 +1714,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332034
+        "live_until": 6332038
       },
       {
         "entry": {
@@ -1798,7 +1834,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332004
+        "live_until": 6332008
       },
       {
         "entry": {
@@ -1818,7 +1854,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332034
+        "live_until": 6332038
       },
       {
         "entry": {
@@ -1838,7 +1874,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 6332046
+        "live_until": 6332050
       },
       {
         "entry": {
@@ -1875,16 +1911,16 @@
             "data": {
               "vec": [
                 {
-                  "i32": -270
+                  "i32": 270
                 },
                 {
-                  "i32": 270
+                  "i32": -270
                 },
                 {
                   "u32": 35
                 },
                 {
-                  "u32": 20047
+                  "u32": 20051
                 }
               ]
             }

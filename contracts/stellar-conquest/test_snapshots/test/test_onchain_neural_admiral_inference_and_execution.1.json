@@ -527,7 +527,7 @@
   ],
   "ledger": {
     "protocol_version": 30,
-    "sequence_number": 40020,
+    "sequence_number": 40032,
     "timestamp": 0,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
@@ -614,7 +614,7 @@
                       "symbol": "alloy"
                     },
                     "val": {
-                      "i128": "130"
+                      "i128": "150"
                     }
                   },
                   {
@@ -630,7 +630,7 @@
                       "symbol": "crystal"
                     },
                     "val": {
-                      "i128": "127"
+                      "i128": "144"
                     }
                   },
                   {
@@ -646,7 +646,7 @@
                       "symbol": "flux"
                     },
                     "val": {
-                      "i128": "58"
+                      "i128": "61"
                     }
                   },
                   {
@@ -1192,7 +1192,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 40002
+                          "u32": 40004
                         }
                       },
                       {
@@ -1224,7 +1224,7 @@
                           "symbol": "ships"
                         },
                         "val": {
-                          "u32": 17
+                          "u32": 21
                         }
                       },
                       {
@@ -1424,7 +1424,7 @@
                           "symbol": "last_ledger"
                         },
                         "val": {
-                          "u32": 40002
+                          "u32": 40004
                         }
                       },
                       {
@@ -1508,6 +1508,30 @@
             "contract_data": {
               "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Stations"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": []
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 160960
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
               "key": "ledger_key_contract_instance",
               "durability": "persistent",
               "val": {
@@ -1562,6 +1586,18 @@
                       },
                       "val": {
                         "u64": "3"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "NextStationId"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "1"
                       }
                     },
                     {
@@ -1858,7 +1894,7 @@
                   "u32": 12
                 },
                 {
-                  "u32": 40002
+                  "u32": 40004
                 }
               ]
             }
@@ -1885,10 +1921,10 @@
             "data": {
               "vec": [
                 {
-                  "u32": 17
+                  "u32": 21
                 },
                 {
-                  "u32": 40002
+                  "u32": 40004
                 }
               ]
             }

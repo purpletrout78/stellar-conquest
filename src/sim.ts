@@ -109,6 +109,36 @@ export type SimEvent =
   | { type: 'harvest'; planetId: number; faction: FactionId; alloy: number; crystal: number; flux: number }
   | { type: 'win'; faction: FactionId; reason: 'supremacy' | 'relics'; ledger: number };
 
+export interface StationSim {
+  id: number;
+  owner: string;
+  faction: FactionId;
+  x: number;
+  z: number;
+  hp: number;
+  power: number;
+  radius: number;
+}
+
+export function segmentIntersectsCircle(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  r: number,
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq === 0) return (cx - ax) ** 2 + (cz - az) ** 2 <= r * r;
+  const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cz - az) * dz) / lenSq));
+  const px = ax + t * dx;
+  const pz = az + t * dz;
+  return (cx - px) ** 2 + (cz - pz) ** 2 <= r * r;
+}
+
 export class Sim {
   readonly systems: StarSystemBlueprint[];
   readonly blueprints: PlanetBlueprint[];
@@ -116,6 +146,7 @@ export class Sim {
   planets: PlanetSim[] = [];
   fleets: FleetSim[] = [];
   motherships: MothershipSim[] = [];
+  stations: StationSim[] = [];
   commanders = new Map<string, CommanderState>();
   events: SimEvent[] = [];
 
@@ -125,6 +156,7 @@ export class Sim {
   subLedger = 0;
   ledgerSeconds = DEFAULT_LEDGER_SECONDS;
   nextFleetId = 1;
+  private nextStationId = 1;
   difficulty = 1;
   totalBattles = 0;
 
@@ -505,6 +537,35 @@ export class Sim {
     return { fleet };
   }
 
+  deployStation(owner: string, x: number, z: number): { station?: StationSim; error?: string } {
+    const cmd = this.commanders.get(owner);
+    if (!cmd) return { error: 'Commander not found' };
+    if (cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25) {
+      return { error: 'Need 120 Alloy, 90 Crystal, 25 Flux' };
+    }
+    const aliveCount = this.stations.filter((st) => st.owner === owner && st.hp > 0).length;
+    if (aliveCount >= 3) {
+      return { error: 'Maximum 3 active Space Defense Stations' };
+    }
+    cmd.alloy -= 120;
+    cmd.crystal -= 90;
+    cmd.flux -= 25;
+    const cx = Math.max(-400, Math.min(400, Math.round(x)));
+    const cz = Math.max(-400, Math.min(400, Math.round(z)));
+    const station: StationSim = {
+      id: this.nextStationId++,
+      owner,
+      faction: cmd.faction,
+      x: cx,
+      z: cz,
+      hp: 24,
+      power: 12,
+      radius: 46,
+    };
+    this.stations.push(station);
+    return { station };
+  }
+
   resolveArrivalsAt(nowLedger = this.ledger, autoRevealStealth = true): number {
     const remaining: FleetSim[] = [];
     const arriving: FleetSim[] = [];
@@ -601,6 +662,25 @@ export class Sim {
           bonusF,
         });
         continue;
+      }
+
+      // Mid-flight interception by hostile Deep-Space Defense Stations
+      if (f.mission === 0 && (!f.isStealth || f.revealed)) {
+        const origPlanet = f.fromPlanet >= 0 ? this.planets[f.fromPlanet] : undefined;
+        const msOrigin = !origPlanet ? this.motherships.find((m) => m.alive && m.owner === f.owner) : undefined;
+        const ox = origPlanet ? origPlanet.def.x : msOrigin ? msOrigin.x : target.def.x;
+        const oz = origPlanet ? origPlanet.def.z : msOrigin ? msOrigin.z : target.def.z;
+        for (const st of this.stations) {
+          if (f.ships <= 0) break;
+          if (st.hp <= 0 || st.owner === f.owner) continue;
+          if (!segmentIntersectsCircle(ox, oz, target.def.x, target.def.z, st.x, st.z, st.radius)) continue;
+          const intercept = Math.min(f.ships, st.power, st.hp);
+          const hullDmg = Math.min(st.hp, Math.max(1, Math.floor(f.ships / 2)));
+          f.ships -= intercept;
+          st.hp -= hullDmg;
+        }
+        this.stations = this.stations.filter((st) => st.hp > 0);
+        if (f.ships <= 0) continue; // Fleet destroyed in deep space!
       }
 
       this.settlePlanet(target, f.arriveLedger);
@@ -803,6 +883,7 @@ export class Sim {
     planets: any[],
     fleets: any[],
     motherships?: any[],
+    stations?: any[],
   ): void {
     const hadBaseline = this.hasChainBaseline;
     const prevPlanets = this.planets.map((p) => ({
@@ -980,6 +1061,21 @@ export class Sim {
         lastSpawnLedger: Number(m.last_spawn_ledger ?? m.lastSpawnLedger ?? 0),
         alive: Boolean(m.alive),
       }));
+    }
+
+    if (Array.isArray(stations)) {
+      this.stations = stations
+        .map((st) => ({
+          id: Number(st.id || 0),
+          owner: String(st.owner || ''),
+          faction: ((Number(st.faction) as FactionId) || 1) as FactionId,
+          x: Number(st.x || 0),
+          z: Number(st.z || 0),
+          hp: Number(st.hp || 0),
+          power: Number(st.power ?? 12),
+          radius: Number(st.radius ?? 46),
+        }))
+        .filter((st) => st.hp > 0);
     }
 
     const usedPrevIdx = new Set<number>();

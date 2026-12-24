@@ -104,7 +104,7 @@ fn test_spiral_galaxy_explore_and_conquer() {
     assert_eq!(sent_neutral, 10);
 
     // Advance ledgers so Alice's Expansionist delegated fleet captures neutral planet 3 on-chain!
-    env.ledger().with_mut(|li| li.sequence_number += 20);
+    env.ledger().with_mut(|li| li.sequence_number += 32);
     let snap = client.get_galaxy();
     assert_eq!(snap.planets.get(3).unwrap().owner, Some(alice.clone()));
 
@@ -410,9 +410,151 @@ fn test_onchain_neural_admiral_inference_and_execution() {
     assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 0);
 
     // Advance ledgers and confirm Alice's earlier NN-dispatched fleet conquered neutral planet 3!
-    env.ledger().with_mut(|li| li.sequence_number += 20);
+    env.ledger().with_mut(|li| li.sequence_number += 32);
     assert_eq!(
         client.get_galaxy().planets.get(3).unwrap().owner,
         Some(alice.clone())
     );
+}
+
+#[test]
+fn test_space_station_interception_and_slower_transit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 50_000);
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 1,
+            x: -20,
+            z: 0,
+            biome: 4, // High-yield Relic homeworld for fast resource harvesting
+            neutral_ships: 10,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 2,
+            x: 200,
+            z: 0,
+            biome: 0, // Bob's rival homeworld
+            neutral_ships: 10,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 3,
+            x: 0,
+            z: 0,
+            biome: 0, // Neutral planet directly behind Alice's station at (100, 0)
+            neutral_ships: 5,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 4,
+            x: -380,
+            z: -380,
+            biome: 0, // Far-rim world for testing slower long-range transit (4..=28 ledgers)
+            neutral_ships: 5,
+            richness: 1,
+        },
+    ];
+
+    client.init_galaxy(&admin, &2028u64, &inits);
+    client.join_galaxy(&alice, &1, &1); // Starts with 140A / 110C / 35F
+    client.join_galaxy(&bob, &2, &2);
+
+    // 1. Slower transit check: short hop is clamped >= 4 ledgers, cross-galaxy hop > 14 and <= 28 ledgers!
+    let short_hop = client.dispatch_fleet(&alice, &1, &3, &1, &1); // dist = 20, scout speed_div = 72 -> clamp(4, 28) = 4
+    assert_eq!(short_hop.arrive_ledger - short_hop.start_ledger, 4);
+    let long_hop = client.dispatch_fleet(&bob, &2, &4, &1, &0); // dist = 693, normal speed_div = 48 -> 15 ledgers (> 14, <= 28)
+    let long_dur = long_hop.arrive_ledger - long_hop.start_ledger;
+    assert!(long_dur > 14 && long_dur <= 28);
+
+    // 2. `deploy_station` deducts exact `120A / 90C / 25F` and enforces max 3 stations per commander
+    let st1 = client.deploy_station(&alice, &100, &0);
+    assert_eq!(st1.id, 1);
+    assert_eq!(st1.hp, 24);
+    assert_eq!(st1.power, 12);
+    assert_eq!(st1.radius, 46);
+    let cmd_after = client.get_commander(&alice).unwrap();
+    assert_eq!(cmd_after.alloy, 20);
+    assert_eq!(cmd_after.crystal, 20);
+    assert_eq!(cmd_after.flux, 10);
+
+    // Immediately deploying a 2nd station before harvesting fails with InsufficientResources
+    assert_eq!(
+        client.try_deploy_station(&alice, &100, &260),
+        Err(Ok(ConquestError::InsufficientResources))
+    );
+
+    // Advance ledgers & harvest so Alice can afford stations #2, #3, and attempt a rejected #4
+    env.ledger().with_mut(|li| li.sequence_number += 40);
+    client.harvest_planet(&alice, &1);
+    let st2 = client.deploy_station(&alice, &100, &260);
+    let st3 = client.deploy_station(&alice, &500, &-500); // Also verifies -400..=400 coordinate clamping
+    assert_eq!(st2.id, 2);
+    assert_eq!(st3.x, 400);
+    assert_eq!(st3.z, -400);
+    assert_eq!(client.get_galaxy().stations.len(), 3);
+
+    // 4th live station MUST be rejected with MaxUpgradeReached!
+    assert_eq!(
+        client.try_deploy_station(&alice, &0, &260),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // 3. Large enemy fleet (20 ships) flying from Bob (200, 0) -> Neutral Planet 3 (0, 0) crosses
+    //    Alice's Station #1 at (100, 0): loses 12 ships mid-flight (20 -> 8) and damages station HP (24 -> 14)!
+    client.harvest_planet(&bob, &2);
+    let big_attack = client.dispatch_fleet(&bob, &2, &3, &20, &0);
+    env.ledger().with_mut(|li| li.sequence_number = big_attack.arrive_ledger);
+    let snap_after_big = client.get_galaxy();
+
+    // 8 surviving ships defeat 5 neutral defenders on Planet 3 -> 3 survivors (not 15!)
+    let p3 = snap_after_big
+        .planets
+        .iter()
+        .find(|p| p.id == 3)
+        .unwrap();
+    assert_eq!(p3.owner, Some(bob.clone()));
+    assert_eq!(p3.ships, 3);
+
+    // Station #1 took `hull_dmg = 20 / 2 = 10`, leaving `24 - 10 = 14` HP
+    let st1_after_big = snap_after_big
+        .stations
+        .iter()
+        .find(|s| s.id == st1.id)
+        .unwrap();
+    assert_eq!(st1_after_big.hp, 14);
+
+    // 4. Small enemy fleet (<= 12 ships: 10 ships) flying from Bob (200, 0) -> Alice's Planet 1 (-20, 0)
+    //    crosses Alice's Station #1 at (100, 0) and is COMPLETELY DESTROYED before reaching the planet!
+    let battles_before = snap_after_big.total_battles;
+    let small_attack = client.dispatch_fleet(&bob, &2, &1, &10, &0);
+    env.ledger().with_mut(|li| li.sequence_number = small_attack.arrive_ledger);
+    let snap_after_small = client.get_galaxy();
+
+    // Zero planet battles occurred (fleet wiped out in deep space!) and Alice still holds Planet 1 untouched
+    assert_eq!(snap_after_small.total_battles, battles_before);
+    let p1 = snap_after_small
+        .planets
+        .iter()
+        .find(|p| p.id == 1)
+        .unwrap();
+    assert_eq!(p1.owner, Some(alice.clone()));
+
+    // Station #1 took `hull_dmg = 10 / 2 = 5`, leaving `14 - 5 = 9` HP
+    let st1_after_small = snap_after_small
+        .stations
+        .iter()
+        .find(|s| s.id == st1.id)
+        .unwrap();
+    assert_eq!(st1_after_small.hp, 9);
 }

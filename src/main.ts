@@ -15,7 +15,7 @@ import {
 import { calcTravelLedgers, checkBlackHoleHazard, effectiveDefense } from './galaxy';
 import { computeFleetCommitment, randomSaltHex } from './crypto';
 import { SpaceSound } from './audio';
-import { Sim, type PlanetSim, type SimEvent } from './sim';
+import { Sim, segmentIntersectsCircle, type PlanetSim, type SimEvent } from './sim';
 import {
   StellarBridge,
   explorerAccountUrl,
@@ -55,7 +55,7 @@ let enrolledOwner = '';
 let enrolledContractId = '';
 let difficulty = 1;
 let dispatchRatio = 0.5;
-let targetMode: 'none' | 'attack' | 'scout' | 'stealth' | 'nomad-invade' = 'none';
+let targetMode: 'none' | 'attack' | 'scout' | 'stealth' | 'nomad-invade' | 'station' = 'none';
 let selected = new Set<number>();
 let hovered = -1;
 
@@ -1103,7 +1103,7 @@ stellar.onTxUpdate = (tx: TxRecord) => {
 stellar.onChainSnapshot = (snap) => {
   // Always keep the live galaxy up to date in title, spectator, AND persistent play!
   if (stellar.status.mode === 'contract' && (mode !== 'play' || gameKind === 'persistent')) {
-    sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets, snap.motherships);
+    sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets, snap.motherships, snap.stations);
     if (snap.commander && mode === 'play') {
       const cmd = sim.commanders.get(myAddr());
       if (cmd) {
@@ -1445,6 +1445,42 @@ async function issueMoveMothership(x: number, z: number): Promise<void> {
   snd.fx('launch');
   view.focusPoint(myMs.x, 9, myMs.z, 125);
   toast(`🚀 Nomad Mothership relocated to (${myMs.x}, ${myMs.z})`, 2.6);
+}
+
+async function issueDeployStation(x: number, z: number): Promise<void> {
+  if (signing) return;
+  const owner = myAddr();
+  const cmd = sim.commanders.get(owner);
+  if (!cmd || cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25) {
+    snd.fx('no');
+    toast('Need 120 Alloy · 90 Crystal · 25 Flux to deploy a Defense Station.', 2.8);
+    return;
+  }
+  if (sim.stations.filter((st) => st.owner === owner && st.hp > 0).length >= 3) {
+    snd.fx('no');
+    toast('Maximum 3 active Space Defense Stations reached.', 2.8);
+    return;
+  }
+  signing = true;
+  try {
+    const res = await stellar.confirmAndDeployStation(x, z);
+    if (!res.ok) {
+      snd.fx('no');
+      toast(res.rejected ? 'Station deployment cancelled.' : res.error || 'Deploy Station failed', 2.8);
+      return;
+    }
+    const placed = sim.deployStation(owner, x, z);
+    if (placed.error) {
+      snd.fx('no');
+      toast(placed.error, 2.8);
+      return;
+    }
+    snd.fx('upgrade');
+    toast('Space Defense Station online!', 2.8);
+    updateDock();
+  } finally {
+    signing = false;
+  }
 }
 
 async function issueMothershipInvade(toId: number): Promise<void> {
@@ -2495,6 +2531,11 @@ function updateDock(): void {
   $('#btn-scout').textContent = targetMode === 'scout' ? 'Click to Explore…' : 'Explore Planet';
   $('#btn-stealth').classList.toggle('armed', targetMode === 'stealth');
   $('#btn-stealth').textContent = targetMode === 'stealth' ? 'Click Stealth Target…' : 'Stealth Ambush';
+  const btnStation = document.querySelector<HTMLButtonElement>('#btn-station');
+  if (btnStation) {
+    btnStation.classList.toggle('armed', targetMode === 'station');
+    btnStation.textContent = targetMode === 'station' ? 'Click Space…' : '+ Station';
+  }
 
   const cmd = sim.commanders.get(myAddr());
   $('#actions').querySelectorAll<HTMLButtonElement>('.act-btn').forEach((btn) => {
@@ -2810,17 +2851,44 @@ function updateHudFrame(): void {
   }
 
   // Live Trajectory Preview Arc
-  const previewSrc = ptr.dragOriginPlanet >= 0 ? ptr.dragOriginPlanet : targetMode !== 'none' && targetMode !== 'nomad-invade' && selected.size > 0 ? [...selected][0] : -1;
+  const previewSrc =
+    ptr.dragOriginPlanet >= 0
+      ? ptr.dragOriginPlanet
+      : targetMode !== 'none' && targetMode !== 'nomad-invade' && targetMode !== 'station' && selected.size > 0
+        ? [...selected][0]
+        : -1;
   const routeTip = $('#route-tip');
-  if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc && view.surfacePlanetId < 0) {
+  if (mode === 'play' && targetMode === 'station' && view.surfacePlanetId < 0) {
+    view.setPreviewRoute(-1, -1, 0);
+    routeTip.hidden = false;
+    routeTip.style.left = `${Math.min(innerWidth - 285, ptr.x + 18)}px`;
+    routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
+    routeTip.innerHTML =
+      '<b>Deploy Space Defense Station</b><br>Click open space to deploy Space Defense Station (120A · 90C · 25F · Intercepts enemy fleets)';
+  } else if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc && view.surfacePlanetId < 0) {
     const src = sim.planets[previewSrc];
     const dst = sim.planets[hovered];
+    const srcLive = view.planetLivePos[previewSrc];
+    const dstLive = view.planetLivePos[hovered];
+    const sx = srcLive ? srcLive.x : src.def.x;
+    const sz = srcLive ? srcLive.z : src.def.z;
+    const dx = dstLive ? dstLive.x : dst.def.x;
+    const dz = dstLive ? dstLive.z : dst.def.z;
     const isScout = targetMode === 'scout';
-    const hazard = checkBlackHoleHazard(src.def.x, src.def.z, dst.def.x, dst.def.z, sim.blackHoles);
+    const hazard = checkBlackHoleHazard(sx, sz, dx, dz, sim.blackHoles);
     view.setPreviewRoute(previewSrc, hovered, hazard.hit ? 0xf43f5e : isScout ? 0x38bdf8 : FACTIONS[playerFaction].hex);
-    const eta = calcTravelLedgers(src.def.x, src.def.z, dst.def.x, dst.def.z, src.warpGate > 0, isScout);
+    const eta = calcTravelLedgers(sx, sz, dx, dz, src.warpGate > 0, isScout);
     const send = isScout ? Math.min(3, Math.max(1, src.ships - 1)) : Math.max(1, Math.min(src.ships - 1, Math.round((src.ships - 1) * dispatchRatio)));
     const def = effectiveDefense(dst.ships, dst.shield, dst.def.biome);
+    const ownerAddr = myAddr();
+    const blockingStations = sim.stations.filter(
+      (st) => st.hp > 0 && st.owner !== ownerAddr && segmentIntersectsCircle(sx, sz, dx, dz, st.x, st.z, st.radius),
+    );
+    const estLoss = blockingStations.reduce((sum, st) => sum + Math.min(send, st.power, st.hp), 0);
+    const stationWarn =
+      blockingStations.length > 0 && !isScout
+        ? `<span class="route-warn">⚠ Enemy Defense Station in path (~${estLoss} ships intercepted)!</span>`
+        : '';
     const verdict = hazard.hit
       ? `⚠ ${hazard.hit.name}: ~${Math.round(hazard.lossFraction * 100)}% fleet loss!`
       : isScout
@@ -2835,7 +2903,7 @@ function updateHudFrame(): void {
     routeTip.hidden = false;
     routeTip.style.left = `${Math.min(innerWidth - 265, ptr.x + 18)}px`;
     routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
-    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name} (${playerTag(dst.owner, dst.faction)})<br>ETA: <b>${eta} Ledgers</b> (${Math.round(eta * sim.ledgerSeconds * 1000)}ms) · ${verdict}`;
+    routeTip.innerHTML = `<b>${isScout ? 'Explore' : 'Launch'} ${send} ships</b> → ${dst.def.name} (${playerTag(dst.owner, dst.faction)})<br>ETA: <b>${eta} Ledgers</b> (${Math.round(eta * sim.ledgerSeconds * 1000)}ms) · ${verdict}${stationWarn}`;
   } else {
     view.setPreviewRoute(-1, -1, 0);
     routeTip.hidden = true;
@@ -2894,6 +2962,15 @@ addEventListener('pointerup', (e) => {
     return;
   }
   if (btn === 0 && !wasMoved) {
+    if (mode === 'play' && targetMode === 'station') {
+      const pt = typeof (view as any).pickSpacePoint === 'function' ? (view as any).pickSpacePoint(e.clientX, e.clientY) : null;
+      targetMode = 'none';
+      updateDock();
+      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.z)) {
+        void issueDeployStation(pt.x, pt.z);
+      }
+      return;
+    }
     if (mode === 'play' && targetMode === 'nomad-invade' && hit >= 0) {
       targetMode = 'none';
       void issueMothershipInvade(hit);
@@ -2997,6 +3074,7 @@ $('#ratio-bar').querySelectorAll<HTMLButtonElement>('button[data-r]').forEach((b
 $('#btn-target').onclick = () => { targetMode = targetMode === 'attack' ? 'none' : 'attack'; updateDock(); };
 $('#btn-scout').onclick = () => { targetMode = targetMode === 'scout' ? 'none' : 'scout'; updateDock(); };
 $('#btn-stealth').onclick = () => { targetMode = targetMode === 'stealth' ? 'none' : 'stealth'; updateDock(); };
+$('#btn-station').onclick = () => { targetMode = targetMode === 'station' ? 'none' : 'station'; updateDock(); };
 $('#btn-harvest').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueHarvest(pid); };
 $('#btn-astral-boost').onclick = () => { const pid = [...selected][0]; if (pid !== undefined) void issueAstralBoost(pid); };
 $('#btn-surface').onclick = () => {

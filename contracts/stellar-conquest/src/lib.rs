@@ -44,9 +44,11 @@ pub enum DataKey {
     Admin,
     Seed,
     NextFleetId,
+    NextStationId,
     Planets,
     Fleets,
     Motherships,
+    Stations,
     Commander(Address),
     CommanderList,
     TotalBattles,
@@ -54,6 +56,19 @@ pub enum DataKey {
     AstralTotalSupply,
     NextShardId,
     Doctrine(Address),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpaceStation {
+    pub id: u64,
+    pub owner: Address,
+    pub faction: u32,
+    pub x: i32,
+    pub z: i32,
+    pub hp: u32,
+    pub power: u32,
+    pub radius: i32,
 }
 
 #[contracttype]
@@ -163,6 +178,7 @@ pub struct GalaxySnapshot {
     pub planets: Vec<PlanetState>,
     pub fleets: Vec<Fleet>,
     pub motherships: Vec<Mothership>,
+    pub stations: Vec<SpaceStation>,
 }
 
 pub(crate) fn isqrt(n: i64) -> i64 {
@@ -176,6 +192,52 @@ pub(crate) fn isqrt(n: i64) -> i64 {
         y = (x + n / x) / 2;
     }
     x
+}
+
+fn calc_travel_ledgers(dist: i64, warp_gate: u32, mission: u32) -> u32 {
+    let speed_div: i64 = if warp_gate > 0 {
+        82
+    } else if mission == 1 {
+        72
+    } else {
+        48
+    };
+    (((dist + speed_div - 1) / speed_div) as u32).clamp(4, 28)
+}
+
+/// Pure-integer segment-circle intersection check (`AB` vs circle at `C` with radius `r`).
+/// Uses `i128` dot-product projection clamped to `[0, len_sq]` without floats or division truncation.
+pub(crate) fn segment_hits_circle(
+    ax: i64,
+    az: i64,
+    bx: i64,
+    bz: i64,
+    cx: i64,
+    cz: i64,
+    r: i64,
+) -> bool {
+    if r < 0 {
+        return false;
+    }
+    let abx = (bx - ax) as i128;
+    let abz = (bz - az) as i128;
+    let acx = (cx - ax) as i128;
+    let acz = (cz - az) as i128;
+    let r128 = r as i128;
+    let r_sq = r128 * r128;
+
+    let len_sq = abx * abx + abz * abz;
+    if len_sq == 0 {
+        return acx * acx + acz * acz <= r_sq;
+    }
+
+    let dot = acx * abx + acz * abz;
+    let proj = dot.clamp(0, len_sq);
+    let dx_scaled = acx * len_sq - abx * proj;
+    let dz_scaled = acz * len_sq - abz * proj;
+    let dist_sq_scaled = dx_scaled * dx_scaled + dz_scaled * dz_scaled;
+    let limit_scaled = r_sq * len_sq * len_sq;
+    dist_sq_scaled <= limit_scaled
 }
 
 fn biome_rates(biome: u32, richness: u32) -> (i128, i128, i128, u32) {
@@ -247,6 +309,7 @@ fn bump_global_ttl(env: &Env) {
         DataKey::Planets,
         DataKey::Fleets,
         DataKey::Motherships,
+        DataKey::Stations,
         DataKey::CommanderList,
         DataKey::AstralTotalSupply,
     ] {
@@ -314,6 +377,7 @@ impl StellarConquestContract {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Seed, &seed);
         env.storage().instance().set(&DataKey::NextFleetId, &1u64);
+        env.storage().instance().set(&DataKey::NextStationId, &1u64);
         env.storage().instance().set(&DataKey::TotalBattles, &0u32);
         env.storage().persistent().set(&DataKey::Planets, &planets);
         env.storage()
@@ -322,6 +386,9 @@ impl StellarConquestContract {
         env.storage()
             .persistent()
             .set(&DataKey::Motherships, &Vec::<Mothership>::new(&env));
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stations, &Vec::<SpaceStation>::new(&env));
         env.storage()
             .persistent()
             .set(&DataKey::CommanderList, &Vec::<Address>::new(&env));
@@ -629,8 +696,7 @@ impl StellarConquestContract {
         let dx = (target.x - ms.x) as i64;
         let dz = (target.z - ms.z) as i64;
         let dist = isqrt(dx * dx + dz * dz);
-        let speed_div: i64 = 95;
-        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+        let travel_ledgers = calc_travel_ledgers(dist, 0, 0);
 
         let fleet_id: u64 = env
             .storage()
@@ -920,6 +986,81 @@ impl StellarConquestContract {
         Ok(planet)
     }
 
+    /// Deploy an automated Deep-Space Defense Station (`120 Alloy + 90 Crystal + 25 Flux`, max 3 live stations).
+    /// Intercepts and damages hostile offensive fleets whose flight corridor crosses its `46`-unit radius.
+    pub fn deploy_station(
+        env: Env,
+        owner: Address,
+        x: i32,
+        z: i32,
+    ) -> Result<SpaceStation, ConquestError> {
+        owner.require_auth();
+        Self::crank_arrivals(&env)?;
+
+        let cmd_key = DataKey::Commander(owner.clone());
+        let mut cmd: Commander = env
+            .storage()
+            .persistent()
+            .get(&cmd_key)
+            .ok_or(ConquestError::CommanderNotRegistered)?;
+
+        if cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25 {
+            return Err(ConquestError::InsufficientResources);
+        }
+
+        let mut stations: Vec<SpaceStation> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stations)
+            .unwrap_or(Vec::new(&env));
+
+        let owned_live = stations
+            .iter()
+            .filter(|st| st.owner == owner && st.hp > 0)
+            .count();
+        if owned_live >= 3 {
+            return Err(ConquestError::MaxUpgradeReached);
+        }
+
+        cmd.alloy -= 120;
+        cmd.crystal -= 90;
+        cmd.flux -= 25;
+        env.storage().persistent().set(&cmd_key, &cmd);
+
+        let cx = x.clamp(-400, 400);
+        let cz = z.clamp(-400, 400);
+        let id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextStationId)
+            .unwrap_or(1);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextStationId, &(id + 1));
+
+        let station = SpaceStation {
+            id,
+            owner: owner.clone(),
+            faction: cmd.faction,
+            x: cx,
+            z: cz,
+            hp: 24,
+            power: 12,
+            radius: 46,
+        };
+
+        stations.push_back(station.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stations, &stations);
+        bump_global_ttl(&env);
+        bump_player_ttl(&env, &owner);
+
+        env.events()
+            .publish((symbol_short!("station"), owner), (id, cx, cz));
+        Ok(station)
+    }
+
     /// Dispatch a fleet (mission 0 = Conquer/Reinforce, mission 1 = Explore/Scout for bonus resources).
     /// Travel duration depends strictly on Stellar ledger sequence numbers.
     pub fn dispatch_fleet(
@@ -978,9 +1119,7 @@ impl StellarConquestContract {
         let dx = (target.x - origin.x) as i64;
         let dz = (target.z - origin.z) as i64;
         let dist = isqrt(dx * dx + dz * dz);
-        let base_div = if origin.warp_gate > 0 { 115 } else { 76 };
-        let speed_div = if mission == 1 { base_div + 35 } else { base_div };
-        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+        let travel_ledgers = calc_travel_ledgers(dist, origin.warp_gate, mission.min(1));
 
         let fleet_id: u64 = env
             .storage()
@@ -1088,8 +1227,7 @@ impl StellarConquestContract {
         let dx = (target.x - origin.x) as i64;
         let dz = (target.z - origin.z) as i64;
         let dist = isqrt(dx * dx + dz * dz);
-        let speed_div = if origin.warp_gate > 0 { 140 } else { 95 };
-        let travel_ledgers = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+        let travel_ledgers = calc_travel_ledgers(dist, origin.warp_gate, mission.min(1));
 
         let fleet_id: u64 = env.storage().instance().get(&DataKey::NextFleetId).unwrap_or(1);
         env.storage().instance().set(&DataKey::NextFleetId, &(fleet_id + 1));
@@ -1232,6 +1370,11 @@ impl StellarConquestContract {
             .persistent()
             .get(&DataKey::Motherships)
             .unwrap_or(Vec::new(&env));
+        let stations: Vec<SpaceStation> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stations)
+            .unwrap_or(Vec::new(&env));
         let seed: u64 = env.storage().instance().get(&DataKey::Seed).unwrap_or(0);
         let total_battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
@@ -1244,6 +1387,7 @@ impl StellarConquestContract {
             planets,
             fleets,
             motherships,
+            stations,
         })
     }
 
@@ -1679,8 +1823,7 @@ impl StellarConquestContract {
                 let dx = (target.x - origin.x) as i64;
                 let dz = (target.z - origin.z) as i64;
                 let dist = isqrt(dx * dx + dz * dz);
-                let speed_div = if origin.warp_gate > 0 { 140 } else { 95 };
-                let travel = (((dist + speed_div - 1) / speed_div) as u32).clamp(2, 14);
+                let travel = calc_travel_ledgers(dist, origin.warp_gate, 0);
                 let fid: u64 = env.storage().instance().get(&DataKey::NextFleetId).unwrap_or(1);
                 env.storage().instance().set(&DataKey::NextFleetId, &(fid + 1));
 
@@ -1797,13 +1940,19 @@ impl StellarConquestContract {
             .persistent()
             .get(&DataKey::Fleets)
             .unwrap_or(Vec::new(env));
+        let mut stations: Vec<SpaceStation> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Stations)
+            .unwrap_or(Vec::new(env));
+        let mut stations_modified = false;
 
         let now = env.ledger().sequence();
         let mut remaining = Vec::new(env);
         let mut resolved = 0u32;
         let mut battles: u32 = env.storage().instance().get(&DataKey::TotalBattles).unwrap_or(0);
 
-        for f in fleets.iter() {
+        for mut f in fleets.iter() {
             // Unrevealed stealth fleets remain hidden in orbit until their owner proves the commitment
             if f.arrive_ledger > now || f.is_stealth {
                 remaining.push_back(f);
@@ -1850,6 +1999,54 @@ impl StellarConquestContract {
                         (f.to_planet, f.arrive_ledger),
                     );
                     continue;
+                }
+
+                // Mid-flight Deep-Space Defense Station interception for offensive fleets
+                if f.mission == 0 && f.ships > 0 && !stations.is_empty() {
+                    let (ox, oz) = if f.from_planet != u32::MAX {
+                        if let Some(opos) = planets.iter().position(|p| p.id == f.from_planet) {
+                            let orig = planets.get(opos as u32).unwrap();
+                            (orig.x, orig.z)
+                        } else {
+                            (target.x + 120, target.z)
+                        }
+                    } else {
+                        (target.x + 120, target.z)
+                    };
+
+                    for s_idx in 0..stations.len() {
+                        let mut st = stations.get(s_idx).unwrap();
+                        if st.hp > 0
+                            && st.owner != f.owner
+                            && segment_hits_circle(
+                                ox as i64,
+                                oz as i64,
+                                target.x as i64,
+                                target.z as i64,
+                                st.x as i64,
+                                st.z as i64,
+                                st.radius as i64,
+                            )
+                        {
+                            let intercept = f.ships.min(st.power).min(st.hp);
+                            let hull_dmg = (f.ships / 2).max(1).min(st.hp);
+                            f.ships = f.ships.saturating_sub(intercept);
+                            st.hp = st.hp.saturating_sub(hull_dmg);
+                            stations.set(s_idx, st.clone());
+                            stations_modified = true;
+                            env.events().publish(
+                                (symbol_short!("st_hit"), st.owner.clone()),
+                                (st.id, intercept, st.hp),
+                            );
+                            if f.ships == 0 {
+                                break;
+                            }
+                        }
+                    }
+
+                    if f.ships == 0 {
+                        continue;
+                    }
                 }
 
                 // Settle defender before combat
@@ -1906,6 +2103,18 @@ impl StellarConquestContract {
                 }
                 planets.set(idx, target);
             }
+        }
+
+        if stations_modified {
+            let mut live_stations = Vec::new(env);
+            for st in stations.iter() {
+                if st.hp > 0 {
+                    live_stations.push_back(st);
+                }
+            }
+            env.storage()
+                .persistent()
+                .set(&DataKey::Stations, &live_stations);
         }
 
         if resolved > 0 {
