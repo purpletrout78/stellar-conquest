@@ -7,6 +7,9 @@ import {
   DIFFICULTIES,
   FACTIONS,
   RELIC_HOLD_LEDGERS,
+  STATION_COST,
+  STATION_MAX_RANGE,
+  maxStationsForPlanets,
   upgradeCost,
   type FactionId,
   type FleetMission,
@@ -1451,14 +1454,30 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
   if (signing) return;
   const owner = myAddr();
   const cmd = sim.commanders.get(owner);
-  if (!cmd || cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25) {
+  if (!cmd || cmd.alloy < STATION_COST.alloy || cmd.crystal < STATION_COST.crystal || cmd.flux < STATION_COST.flux) {
     snd.fx('no');
-    toast('Need 120 Alloy · 90 Crystal · 25 Flux to deploy a Defense Station.', 2.8);
+    toast(`Need ${STATION_COST.alloy} Alloy · ${STATION_COST.crystal} Crystal · ${STATION_COST.flux} Flux to deploy a Defense Station.`, 2.8);
     return;
   }
-  if (sim.stations.filter((st) => st.owner === owner && st.hp > 0).length >= 3) {
+  const ownedPlanets = sim.planets.filter((p) => p.owner === owner);
+  if (ownedPlanets.length === 0) {
     snd.fx('no');
-    toast('Maximum 3 active Space Defense Stations reached.', 2.8);
+    toast('You must control at least 1 planet to deploy a Station.', 2.8);
+    return;
+  }
+  const maxStations = maxStationsForPlanets(ownedPlanets.length);
+  const liveStations = sim.stations.filter((st) => st.owner === owner && st.hp > 0).length;
+  if (liveStations >= maxStations) {
+    snd.fx('no');
+    toast(`Station limit reached (${liveStations}/${maxStations} for ${ownedPlanets.length} worlds — conquer more planets).`, 3.0);
+    return;
+  }
+  const cx = Math.max(-400, Math.min(400, Math.round(x)));
+  const cz = Math.max(-400, Math.min(400, Math.round(z)));
+  const inRange = ownedPlanets.some((p) => Math.hypot(cx - p.def.x, cz - p.def.z) <= STATION_MAX_RANGE);
+  if (!inRange) {
+    snd.fx('no');
+    toast(`Too far from your territory — deploy within ${STATION_MAX_RANGE}u of an owned planet.`, 3.0);
     return;
   }
   signing = true;
@@ -2484,6 +2503,10 @@ function buildActionButtons(): void {
 }
 
 function updateDock(): void {
+  (view as { setStationBuildMode?: (active: boolean, ownerAddr: string) => void }).setStationBuildMode?.(
+    mode === 'play' && targetMode === 'station',
+    myAddr(),
+  );
   const dock = $('#dock');
   const pid = [...selected][0];
   if (pid === undefined || (mode !== 'play' && mode !== 'spectate')) {
@@ -2533,8 +2556,13 @@ function updateDock(): void {
   $('#btn-stealth').textContent = targetMode === 'stealth' ? 'Click Stealth Target…' : 'Stealth Ambush';
   const btnStation = document.querySelector<HTMLButtonElement>('#btn-station');
   if (btnStation) {
+    const owner = myAddr();
+    const ownedCount = sim.planets.filter((pl) => pl.owner === owner).length;
+    const maxStations = maxStationsForPlanets(ownedCount);
+    const liveStations = sim.stations.filter((st) => st.owner === owner && st.hp > 0).length;
     btnStation.classList.toggle('armed', targetMode === 'station');
-    btnStation.textContent = targetMode === 'station' ? 'Click Space…' : '+ Station';
+    btnStation.textContent = targetMode === 'station' ? 'Click in Range…' : `+ Station (${liveStations}/${maxStations})`;
+    btnStation.title = `Deploy Space Defense Station · ${STATION_COST.alloy}A · ${STATION_COST.crystal}C · ${STATION_COST.flux}F · Within ${STATION_MAX_RANGE}u of owned planet · Cap: 1 per 2 worlds (max 6)`;
   }
 
   const cmd = sim.commanders.get(myAddr());
@@ -2864,7 +2892,7 @@ function updateHudFrame(): void {
     routeTip.style.left = `${Math.min(innerWidth - 285, ptr.x + 18)}px`;
     routeTip.style.top = `${Math.max(18, ptr.y - 16)}px`;
     routeTip.innerHTML =
-      '<b>Deploy Space Defense Station</b><br>Click open space to deploy Space Defense Station (120A · 90C · 25F · Intercepts enemy fleets)';
+      `<b>Deploy Space Defense Station</b><br>Click open space within ${STATION_MAX_RANGE}u of an owned world (${STATION_COST.alloy}A · ${STATION_COST.crystal}C · ${STATION_COST.flux}F · Intercepts enemy fleets)`;
   } else if (previewSrc >= 0 && hovered >= 0 && hovered !== previewSrc && view.surfacePlanetId < 0) {
     const src = sim.planets[previewSrc];
     const dst = sim.planets[hovered];

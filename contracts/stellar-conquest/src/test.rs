@@ -346,8 +346,8 @@ fn test_onchain_neural_admiral_inference_and_execution() {
     client.join_galaxy(&alice, &1, &1); // Alice owns planet 1 (30 ships, 140 alloy, 40 $ASTRAL)
     client.join_galaxy(&bob, &2, &2);   // Bob owns planet 2
 
-    // 1. Expansionist posture (posture = 1, ratio = 75%, max_alloy = 30, max_astral = 25)
-    client.set_admiral_doctrine(&alice, &agent, &true, &1, &75, &30, &25, &500);
+    // 1. Expansionist posture (posture = 1, ratio = 75%, max_alloy = 75, max_astral = 25)
+    client.set_admiral_doctrine(&alice, &agent, &true, &1, &75, &75, &25, &500);
 
     // 1a. Unauthorized caller MUST be rejected by `execute_neural_admiral_turn`!
     assert_eq!(
@@ -377,8 +377,8 @@ fn test_onchain_neural_admiral_inference_and_execution() {
     assert_eq!(post_expand.fleets.get(0).unwrap().to_planet, 3);
     assert!(post_expand.planets.get(1).unwrap().ships >= 10);
 
-    // 2. Defensive posture (posture = 0) with 30 Alloy cap & 25 $ASTRAL cap:
-    client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &30, &25, &500);
+    // 2. Defensive posture (posture = 0) with 75 Alloy cap & 25 $ASTRAL cap:
+    client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &75, &25, &500);
 
     // 2a. With no incoming attack, Defensive Neural Admiral upgrades Aegis Shield (`action_kind = 2`)
     let def_preview = client.preview_neural_admiral(&alice).expect("expected shield upgrade");
@@ -386,9 +386,9 @@ fn test_onchain_neural_admiral_inference_and_execution() {
     assert_eq!(def_preview.1, 1);
     assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 1); // shield lvl -> 1
     assert_eq!(client.get_galaxy().planets.get(1).unwrap().shield, 1);
-    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 30);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 75);
 
-    // 2b. Alloy cap (30) is now exhausted and there is no threat -> NN cleanly chooses Hold (`None` / `Ok(0)`)!
+    // 2b. Alloy cap (75) is now exhausted and there is no threat -> NN cleanly chooses Hold (`None` / `Ok(0)`)!
     assert_eq!(client.preview_neural_admiral(&alice), None);
     assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 0);
 
@@ -405,7 +405,7 @@ fn test_onchain_neural_admiral_inference_and_execution() {
     assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 15);
     assert_eq!(client.get_admiral_doctrine(&alice).unwrap().astral_spent, 25);
 
-    // 2d. Both Alloy (30/30) and $ASTRAL (25/25) caps are now exhausted -> NN strictly respects caps and Holds!
+    // 2d. Both Alloy (75/75) and $ASTRAL (25/25) caps are now exhausted -> NN strictly respects caps and Holds!
     assert_eq!(client.preview_neural_admiral(&alice), None);
     assert_eq!(client.execute_neural_admiral_turn(&agent, &alice), 0);
 
@@ -421,7 +421,7 @@ fn test_onchain_neural_admiral_inference_and_execution() {
 fn test_space_station_interception_and_slower_transit() {
     let env = Env::default();
     env.mock_all_auths();
-    env.ledger().with_mut(|li| li.sequence_number = 50_000);
+    env.ledger().with_mut(|li| li.sequence_number = 49_996);
 
     let contract_id = env.register(StellarConquestContract, ());
     let client = StellarConquestContractClient::new(&env, &contract_id);
@@ -478,6 +478,16 @@ fn test_space_station_interception_and_slower_transit() {
     client.join_galaxy(&alice, &1, &1); // Starts with 140A / 110C / 35F
     client.join_galaxy(&bob, &2, &2);
 
+    // Immediately deploying before harvesting fails with InsufficientResources (cost is 240A / 180C / 55F)
+    assert_eq!(
+        client.try_deploy_station(&alice, &100, &0),
+        Err(Ok(ConquestError::InsufficientResources))
+    );
+
+    // Advance 4 ledgers to 50_000 and harvest Relic homeworld -> 261A / 231C / 85F
+    env.ledger().with_mut(|li| li.sequence_number = 50_000);
+    client.harvest_planet(&alice, &1);
+
     // 1. Slower transit check: short hop is clamped >= 4 ledgers, cross-galaxy hop > 14 and <= 28 ledgers!
     let short_hop = client.dispatch_fleet(&alice, &1, &3, &1, &1); // dist = 20, scout speed_div = 72 -> clamp(4, 28) = 4
     assert_eq!(short_hop.arrive_ledger - short_hop.start_ledger, 4);
@@ -485,7 +495,17 @@ fn test_space_station_interception_and_slower_transit() {
     let long_dur = long_hop.arrive_ledger - long_hop.start_ledger;
     assert!(long_dur > 14 && long_dur <= 28);
 
-    // 2. `deploy_station` deducts exact `120A / 90C / 25F` and sets `ready_ledger = now + 10`
+    // Deploying farther than 135 units from Alice's owned Planet 1 (-20, 0) MUST fail with StationOutOfRange
+    assert_eq!(
+        client.try_deploy_station(&alice, &116, &0), // dist = 136 > 135
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+    assert_eq!(
+        client.try_deploy_station(&alice, &100, &260),
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+
+    // 2. `deploy_station` at (100, 0) (dist = 120 <= 135) deducts exact `240A / 180C / 55F` and sets `ready_ledger = now + 10`
     let st_early = client.deploy_station(&alice, &100, &0);
     assert_eq!(st_early.id, 1);
     assert_eq!(st_early.hp, 24);
@@ -493,15 +513,9 @@ fn test_space_station_interception_and_slower_transit() {
     assert_eq!(st_early.radius, 46);
     assert_eq!(st_early.ready_ledger, 50_010);
     let cmd_after = client.get_commander(&alice).unwrap();
-    assert_eq!(cmd_after.alloy, 20);
-    assert_eq!(cmd_after.crystal, 20);
-    assert_eq!(cmd_after.flux, 10);
-
-    // Immediately deploying a 2nd station before harvesting fails with InsufficientResources
-    assert_eq!(
-        client.try_deploy_station(&alice, &100, &260),
-        Err(Ok(ConquestError::InsufficientResources))
-    );
+    assert_eq!(cmd_after.alloy, 21);
+    assert_eq!(cmd_after.crystal, 51);
+    assert_eq!(cmd_after.flux, 30);
 
     // 3. Attacking a station BEFORE `ready_ledger` (`now < st.ready_ledger`):
     //    - Station cannot fire lasers (`intercept = 0` -> 0 attacker ship losses!)
@@ -537,21 +551,17 @@ fn test_space_station_interception_and_slower_transit() {
     assert_eq!(p3_reinforced.ships, 17);
     assert_eq!(snap_early_2.stations.len(), 0);
 
-    // 4. Advance ledgers & harvest so Alice can deploy 3 new stations (and verify 4th is rejected)
+    // 4. Advance ledgers & harvest so Alice has abundant resources, deploy 1 station within 135 units,
+    //    and verify 2nd live station is rejected while Alice owns only 1 planet (cap = 1 for 1..=2 planets)!
     env.ledger().with_mut(|li| li.sequence_number += 40);
     client.harvest_planet(&alice, &1);
     let st1 = client.deploy_station(&alice, &100, &0);
-    let st2 = client.deploy_station(&alice, &100, &260);
-    let st3 = client.deploy_station(&alice, &500, &-500); // Also verifies -400..=400 coordinate clamping
     assert_eq!(st1.id, 2);
-    assert_eq!(st2.id, 3);
-    assert_eq!(st3.x, 400);
-    assert_eq!(st3.z, -400);
-    assert_eq!(client.get_galaxy().stations.len(), 3);
+    assert_eq!(client.get_galaxy().stations.len(), 1);
 
-    // 4th live station MUST be rejected with MaxUpgradeReached!
+    // 2nd live station when owning only 1 planet MUST be rejected with MaxUpgradeReached!
     assert_eq!(
-        client.try_deploy_station(&alice, &0, &260),
+        client.try_deploy_station(&alice, &0, &0),
         Err(Ok(ConquestError::MaxUpgradeReached))
     );
 
@@ -606,4 +616,211 @@ fn test_space_station_interception_and_slower_transit() {
         .find(|s| s.id == st1.id)
         .unwrap();
     assert_eq!(st1_after_small.hp, 9);
+}
+
+#[test]
+fn test_station_range_dynamic_caps_and_higher_upgrade_costs() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 60_000);
+
+    let contract_id = env.register(StellarConquestContract, ());
+    let client = StellarConquestContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let nomad = Address::generate(&env);
+    let agent = Address::generate(&env);
+
+    let inits = vec![
+        &env,
+        PlanetInit {
+            id: 1,
+            x: 0,
+            z: 0,
+            biome: 4, // Alice's Relic homeworld at origin
+            neutral_ships: 10,
+            richness: 3,
+        },
+        PlanetInit {
+            id: 2,
+            x: 90,
+            z: 0,
+            biome: 0,
+            neutral_ships: 5,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 3,
+            x: 360,
+            z: -360,
+            biome: 0, // Near galactic rim for testing (-400..=400) clamping + range check
+            neutral_ships: 5,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 4,
+            x: -90,
+            z: 0,
+            biome: 0,
+            neutral_ships: 5,
+            richness: 2,
+        },
+        PlanetInit {
+            id: 5,
+            x: 0,
+            z: 90,
+            biome: 0,
+            neutral_ships: 5,
+            richness: 2,
+        },
+    ];
+
+    client.init_galaxy(&admin, &2029u64, &inits);
+    client.join_galaxy(&alice, &1, &1);
+    client.rejoin_as_nomad(&nomad); // 0 owned planets
+
+    // Accrue large resource treasury on Alice's Relic homeworld
+    env.ledger().with_mut(|li| li.sequence_number += 200);
+    client.harvest_planet(&alice, &1);
+
+    // 1. Range checks (`135` units from an owned planet)
+    // Nomad owns 0 planets -> StationOutOfRange
+    assert_eq!(
+        client.try_deploy_station(&nomad, &0, &0),
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+    // Farther than 135 units along axis (136 > 135) and diagonal (96^2 + 96^2 = 18_432 > 18_225)
+    assert_eq!(
+        client.try_deploy_station(&alice, &136, &0),
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+    assert_eq!(
+        client.try_deploy_station(&alice, &96, &96),
+        Err(Ok(ConquestError::StationOutOfRange))
+    );
+    // Exact boundary (135^2 + 0^2 == 135^2) succeeds!
+    let s1 = client.deploy_station(&alice, &135, &0);
+    assert_eq!(s1.x, 135);
+    assert_eq!(s1.z, 0);
+
+    // 2. Dynamic station cap scaling with owned planets:
+    // 1 owned planet -> max 1 station (2nd station fails)
+    assert_eq!(
+        client.try_deploy_station(&alice, &-50, &0),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // Conquer Planet 2 -> 2 owned planets -> max is STILL 1 station (`((2 + 1) / 2) = 1`)
+    let f2 = client.dispatch_fleet(&alice, &1, &2, &20, &0);
+    env.ledger().with_mut(|li| li.sequence_number = f2.arrive_ledger);
+    assert_eq!(
+        client.get_galaxy().planets.iter().find(|p| p.id == 2).unwrap().owner,
+        Some(alice.clone())
+    );
+    assert_eq!(
+        client.try_deploy_station(&alice, &90, &50),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // Conquer Planet 3 (360, -360) -> 3 owned planets -> max becomes 2 stations!
+    let f3 = client.dispatch_fleet(&alice, &1, &3, &20, &0);
+    env.ledger().with_mut(|li| li.sequence_number = f3.arrive_ledger);
+    // Deploying at (500, -500) clamps to (400, -400), dist^2 = 40^2 + 40^2 = 3200 <= 18_225 -> succeeds!
+    let s2 = client.deploy_station(&alice, &500, &-500);
+    assert_eq!(s2.x, 400);
+    assert_eq!(s2.z, -400);
+    // 3rd station fails while owning 3 planets (cap = 2)
+    assert_eq!(
+        client.try_deploy_station(&alice, &0, &50),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // Conquer Planet 4 & Planet 5 -> 5 owned planets -> max becomes 3 stations!
+    let f4 = client.dispatch_fleet(&alice, &1, &4, &20, &0);
+    let f5 = client.dispatch_fleet(&alice, &1, &5, &20, &0);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = f4.arrive_ledger.max(f5.arrive_ledger);
+    });
+    let s3 = client.deploy_station(&alice, &0, &90);
+    assert_eq!(s3.z, 90);
+    assert_eq!(client.get_galaxy().stations.len(), 3);
+    assert_eq!(
+        client.try_deploy_station(&alice, &-90, &0),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // 3. Verify all updated `upgrade_planet` costs on newly captured Planet 2 (all upgrades start at lvl 0)
+    client.harvest_planet(&alice, &2); // settle Planet 2 to current ledger so deltas measure exact upgrade cost
+    let assert_upgrade_cost = |kind: u32, exp_a: i128, exp_c: i128, exp_f: i128| {
+        let before = client.get_commander(&alice).unwrap();
+        let p = client.upgrade_planet(&alice, &2, &kind);
+        let after = client.get_commander(&alice).unwrap();
+        assert_eq!(before.alloy - after.alloy, exp_a);
+        assert_eq!(before.crystal - after.crystal, exp_c);
+        assert_eq!(before.flux - after.flux, exp_f);
+        p
+    };
+
+    // kind 0: Extractor (max 3) -> (80, 50, 0), (180, 115, 15), (340, 220, 40)
+    assert_eq!(assert_upgrade_cost(0, 80, 50, 0).extractor, 1);
+    assert_eq!(assert_upgrade_cost(0, 180, 115, 15).extractor, 2);
+    assert_eq!(assert_upgrade_cost(0, 340, 220, 40).extractor, 3);
+    assert_eq!(
+        client.try_upgrade_planet(&alice, &2, &0),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // kind 1: Shipyard (max 3) -> (100, 65, 0), (220, 145, 20), (420, 280, 50)
+    assert_eq!(assert_upgrade_cost(1, 100, 65, 0).shipyard, 1);
+    assert_eq!(assert_upgrade_cost(1, 220, 145, 20).shipyard, 2);
+    assert_eq!(assert_upgrade_cost(1, 420, 280, 50).shipyard, 3);
+    assert_eq!(
+        client.try_upgrade_planet(&alice, &2, &1),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // kind 2: Aegis Shield (max 3) -> (75, 105, 0), (170, 230, 15), (320, 420, 45)
+    assert_eq!(assert_upgrade_cost(2, 75, 105, 0).shield, 1);
+    assert_eq!(assert_upgrade_cost(2, 170, 230, 15).shield, 2);
+    assert_eq!(assert_upgrade_cost(2, 320, 420, 45).shield, 3);
+    assert_eq!(
+        client.try_upgrade_planet(&alice, &2, &2),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // kind 3: Warp Gate (max 1) -> (180, 210, 55)
+    assert_eq!(assert_upgrade_cost(3, 180, 210, 55).warp_gate, 1);
+    assert_eq!(
+        client.try_upgrade_planet(&alice, &2, &3),
+        Err(Ok(ConquestError::MaxUpgradeReached))
+    );
+
+    // kind 4: Fleet Surge (+12 ships) -> (110, 75, 10)
+    let ships_before_surge = client
+        .get_galaxy()
+        .planets
+        .iter()
+        .find(|p| p.id == 2)
+        .unwrap()
+        .ships;
+    assert_eq!(
+        assert_upgrade_cost(4, 110, 75, 10).ships,
+        ships_before_surge + 12
+    );
+
+    // kind 5: Overdrive (+20 ships) -> (80, 80, 70)
+    assert_eq!(
+        assert_upgrade_cost(5, 80, 80, 70).ships,
+        ships_before_surge + 32
+    );
+
+    // 4. Verify AI Admiral Doctrine Auto-Build Shield (action 2) uses (75, 170, 320) Alloy on Planet 4
+    client.set_admiral_doctrine(&alice, &agent, &true, &0, &50, &565, &0, &500);
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &2, &4, &4, &0), 1);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 75);
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &2, &4, &4, &0), 2);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 245); // 75 + 170
+    assert_eq!(client.execute_doctrine_order(&agent, &alice, &2, &4, &4, &0), 3);
+    assert_eq!(client.get_admiral_doctrine(&alice).unwrap().alloy_spent, 565); // 75 + 170 + 320
 }

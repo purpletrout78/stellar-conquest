@@ -172,7 +172,7 @@ const DEFAULT_HORIZON =
   'https://horizon-testnet.stellar.org';
 const DEFAULT_CONTRACT =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_CONTRACT_ID) ||
-  'CCXF36D34EXDTCH5GAZZTCKEVS2XXRPENVGSEP5Q7IRHR6LBJB4X5S3R';
+  'CDFFZHKMPPA52BHJZKQV7A6IUJZZKGJCN4RUU64M2TNAFWQUKHGLGSO7';
 const DEFAULT_PASSPHRASE =
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_STELLAR_NETWORK_PASSPHRASE) ||
   Networks.TESTNET;
@@ -1259,7 +1259,7 @@ export class StellarBridge {
       dataVal: `${xi},${zi}`,
       details: [
         `Coordinates: (${xi}, ${zi})`,
-        'Cost: 120 Alloy · 90 Crystal · 25 Flux',
+        'Cost: 240 Alloy · 180 Crystal · 55 Flux (within 135u of an owned world)',
         'HP: 24 · Laser Power: 12 · Radius: 46',
       ],
       contractArgs: this.ownerAddress

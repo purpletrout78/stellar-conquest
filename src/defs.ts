@@ -187,24 +187,36 @@ export const ACTIONS: ActionDef[] = [
   { kind: 5, key: '6', name: 'Overdrive', desc: 'Spend Flux for +20 Elite Ships', maxLvl: 0 },
 ];
 
+export const STATION_MAX_RANGE = 135;
+export const STATION_COST = { alloy: 240, crystal: 180, flux: 55 } as const;
+
+export function maxStationsForPlanets(ownedPlanets: number): number {
+  return ownedPlanets <= 0 ? 0 : Math.min(6, Math.floor((ownedPlanets + 1) / 2));
+}
+
 export function upgradeCost(
   kind: UpgradeKind,
   currentLvl: number,
 ): { alloy: number; crystal: number; flux: number } {
-  const next = currentLvl + 1;
   switch (kind) {
     case 0:
-      return { alloy: 35 * next, crystal: 20 * next, flux: 0 };
+      if (currentLvl <= 0) return { alloy: 80, crystal: 50, flux: 0 };
+      if (currentLvl === 1) return { alloy: 180, crystal: 115, flux: 15 };
+      return { alloy: 340, crystal: 220, flux: 40 };
     case 1:
-      return { alloy: 45 * next, crystal: 25 * next, flux: 0 };
+      if (currentLvl <= 0) return { alloy: 100, crystal: 65, flux: 0 };
+      if (currentLvl === 1) return { alloy: 220, crystal: 145, flux: 20 };
+      return { alloy: 420, crystal: 280, flux: 50 };
     case 2:
-      return { alloy: 30 * next, crystal: 45 * next, flux: 0 };
+      if (currentLvl <= 0) return { alloy: 75, crystal: 105, flux: 0 };
+      if (currentLvl === 1) return { alloy: 170, crystal: 230, flux: 15 };
+      return { alloy: 320, crystal: 420, flux: 45 };
     case 3:
-      return { alloy: 60, crystal: 70, flux: 15 };
+      return { alloy: 180, crystal: 210, flux: 55 };
     case 4:
-      return { alloy: 40, crystal: 25, flux: 0 };
+      return { alloy: 110, crystal: 75, flux: 10 };
     case 5:
-      return { alloy: 20, crystal: 20, flux: 30 };
+      return { alloy: 80, crystal: 80, flux: 70 };
   }
 }
 

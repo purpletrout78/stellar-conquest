@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { FACTIONS } from './defs';
+import { FACTIONS, STATION_MAX_RANGE } from './defs';
 import { GALAXY_RADIUS, getBlackHoleOrbitPos, getPlanetOrbitPos, getStationOrbitPos, getSystemOrbitPos } from './galaxy';
 import { buildPlanetVisual, buildShipGeometry, type PlanetVisual } from './models';
 import { rng } from './rng';
@@ -146,6 +146,15 @@ export class GalaxyView {
   private stationPosVec = new T.Vector3();
   private previewArc!: T.Line;
   private previewArcGeo!: T.BufferGeometry;
+
+  private stationBuildActive = false;
+  private stationBuildOwner = '';
+  private stationRangeGroup = new T.Group();
+  private stationRangePool: T.Group[] = [];
+  private stationRangeRingGeo!: T.BufferGeometry;
+  private stationRangeLineGeo!: T.BufferGeometry;
+  private stationRangeRingMat!: T.MeshBasicMaterial;
+  private stationRangeLineMat!: T.LineDashedMaterial;
 
   private fx: Particle[] = [];
   private beamList: LaserBeam[] = [];
@@ -752,6 +761,59 @@ export class GalaxyView {
       this.scene.add(stVis.group);
       this.scene.add(stVis.orbitPath);
     }
+
+    // Reusable pool of Deep-Space Defense Station deployment-range perimeters (135-unit radius on XZ plane)
+    const rangeR = STATION_MAX_RANGE || 135;
+    this.stationRangeRingGeo = new T.RingGeometry(Math.max(1, rangeR - 3), rangeR, 64).rotateX(-Math.PI / 2);
+    const rangeSegs = 96;
+    const rangePts = new Float32Array(rangeSegs * 3);
+    for (let k = 0; k < rangeSegs; k++) {
+      const ang = (k / rangeSegs) * Math.PI * 2;
+      rangePts[k * 3] = Math.cos(ang) * rangeR;
+      rangePts[k * 3 + 1] = 0.05;
+      rangePts[k * 3 + 2] = Math.sin(ang) * rangeR;
+    }
+    this.stationRangeLineGeo = new T.BufferGeometry();
+    this.stationRangeLineGeo.setAttribute('position', new T.BufferAttribute(rangePts, 3));
+
+    this.stationRangeRingMat = new T.MeshBasicMaterial({
+      color: 0x2dd4bf,
+      transparent: true,
+      opacity: 0.28,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.stationRangeLineMat = new T.LineDashedMaterial({
+      color: 0x5eead4,
+      dashSize: 7,
+      gapSize: 4,
+      transparent: true,
+      opacity: 0.48,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    this.stationRangeGroup.visible = false;
+    this.scene.add(this.stationRangeGroup);
+    const initialRangeCount = Math.max(24, this.planetVisuals.length);
+    for (let i = 0; i < initialRangeCount; i++) {
+      const ringGrp = this.createStationRangeRing();
+      this.stationRangePool.push(ringGrp);
+      this.stationRangeGroup.add(ringGrp);
+    }
+  }
+
+  private createStationRangeRing(): T.Group {
+    const grp = new T.Group();
+    const band = new T.Mesh(this.stationRangeRingGeo, this.stationRangeRingMat);
+    const outline = new T.LineLoop(this.stationRangeLineGeo, this.stationRangeLineMat);
+    if (!this.stationRangeLineGeo.attributes.lineDistance) {
+      outline.computeLineDistances();
+    }
+    grp.add(band, outline);
+    grp.visible = false;
+    return grp;
   }
 
   private buildStationVis(
@@ -1087,6 +1149,14 @@ export class GalaxyView {
     return out;
   }
 
+  setStationBuildMode(active: boolean, ownerAddr: string): void {
+    this.stationBuildActive = active;
+    this.stationBuildOwner = ownerAddr;
+    if (!active || !ownerAddr) {
+      this.stationRangeGroup.visible = false;
+    }
+  }
+
   setPreviewRoute(fromId: number, toId: number, colorHex: number): void {
     if (fromId < 0 || toId < 0 || fromId === toId || this.surfacePlanetId >= 0) {
       this.previewArc.visible = false;
@@ -1420,6 +1490,34 @@ export class GalaxyView {
         vis.perimeterMat.opacity = 0.26;
         activeStations.push({ st, vis });
       }
+    }
+
+    // Station deployment-range indicators around each owned planet's base orbital anchor (p.def.x, 0.25, p.def.z)
+    if (this.stationBuildActive && this.stationBuildOwner && this.surfacePlanetId < 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.6);
+      this.stationRangeRingMat.opacity = 0.2 + 0.14 * pulse;
+      this.stationRangeLineMat.opacity = 0.36 + 0.22 * pulse;
+
+      let rangeIdx = 0;
+      for (let i = 0; i < sim.planets.length; i++) {
+        const p = sim.planets[i];
+        if (p.owner !== this.stationBuildOwner) continue;
+        let ringGrp = this.stationRangePool[rangeIdx];
+        if (!ringGrp) {
+          ringGrp = this.createStationRangeRing();
+          this.stationRangePool.push(ringGrp);
+          this.stationRangeGroup.add(ringGrp);
+        }
+        ringGrp.position.set(p.def.x, 0.25, p.def.z);
+        ringGrp.visible = true;
+        rangeIdx++;
+      }
+      for (let i = rangeIdx; i < this.stationRangePool.length; i++) {
+        this.stationRangePool[i].visible = false;
+      }
+      this.stationRangeGroup.visible = rangeIdx > 0;
+    } else {
+      this.stationRangeGroup.visible = false;
     }
 
     // Active fleets following live orbiting endpoints

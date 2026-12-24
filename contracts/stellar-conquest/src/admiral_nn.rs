@@ -307,7 +307,11 @@ pub fn decide_best_order(
 
                 // Action 2: Aegis Shield Upgrade (+1 shield level on origin)
                 if settled_origin.shield < 3 {
-                    let cost_a = 30i128 * ((settled_origin.shield + 1) as i128);
+                    let cost_a = match settled_origin.shield {
+                        0 => 75i128,
+                        1 => 170i128,
+                        _ => 320i128,
+                    };
                     let alloy_ok = settled_cmd
                         .as_ref()
                         .map(|c| c.alloy >= cost_a)

@@ -36,6 +36,7 @@ pub enum ConquestError {
     NomadCooldown = 20,
     HasPlanets = 21,
     NoMothership = 22,
+    StationOutOfRange = 23,
 }
 
 #[contracttype]
@@ -922,36 +923,33 @@ impl StellarConquestContract {
         settle_planet(&mut planet, &mut opt_cmd, now);
         let mut updated_cmd = opt_cmd.unwrap();
 
-        let (cost_a, cost_c, cost_f) = match kind {
-            0 => {
-                if planet.extractor >= 3 {
-                    return Err(ConquestError::MaxUpgradeReached);
-                }
-                let lvl = (planet.extractor + 1) as i128;
-                (35 * lvl, 20 * lvl, 0)
-            }
-            1 => {
-                if planet.shipyard >= 3 {
-                    return Err(ConquestError::MaxUpgradeReached);
-                }
-                let lvl = (planet.shipyard + 1) as i128;
-                (45 * lvl, 25 * lvl, 0)
-            }
-            2 => {
-                if planet.shield >= 3 {
-                    return Err(ConquestError::MaxUpgradeReached);
-                }
-                let lvl = (planet.shield + 1) as i128;
-                (30 * lvl, 45 * lvl, 0)
-            }
+        let (cost_a, cost_c, cost_f): (i128, i128, i128) = match kind {
+            0 => match planet.extractor {
+                0 => (80, 50, 0),
+                1 => (180, 115, 15),
+                2 => (340, 220, 40),
+                _ => return Err(ConquestError::MaxUpgradeReached),
+            },
+            1 => match planet.shipyard {
+                0 => (100, 65, 0),
+                1 => (220, 145, 20),
+                2 => (420, 280, 50),
+                _ => return Err(ConquestError::MaxUpgradeReached),
+            },
+            2 => match planet.shield {
+                0 => (75, 105, 0),
+                1 => (170, 230, 15),
+                2 => (320, 420, 45),
+                _ => return Err(ConquestError::MaxUpgradeReached),
+            },
             3 => {
                 if planet.warp_gate >= 1 {
                     return Err(ConquestError::MaxUpgradeReached);
                 }
-                (60, 70, 15)
+                (180, 210, 55)
             }
-            4 => (40, 25, 0),
-            5 => (20, 20, 30),
+            4 => (110, 75, 10),
+            5 => (80, 80, 70),
             _ => return Err(ConquestError::InvalidUpgrade),
         };
 
@@ -987,7 +985,8 @@ impl StellarConquestContract {
         Ok(planet)
     }
 
-    /// Deploy an automated Deep-Space Defense Station (`120 Alloy + 90 Crystal + 25 Flux`, max 3 live stations).
+    /// Deploy an automated Deep-Space Defense Station (`240 Alloy + 180 Crystal + 55 Flux`, within `135` units
+    /// of an owned planet, max `((owned_planets + 1) / 2).min(6)` live stations).
     /// Intercepts and damages hostile offensive fleets whose flight corridor crosses its `46`-unit radius.
     pub fn deploy_station(
         env: Env,
@@ -998,6 +997,12 @@ impl StellarConquestContract {
         owner.require_auth();
         Self::crank_arrivals(&env)?;
 
+        let planets: Vec<PlanetState> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Planets)
+            .ok_or(ConquestError::NotInitialized)?;
+
         let cmd_key = DataKey::Commander(owner.clone());
         let mut cmd: Commander = env
             .storage()
@@ -1005,8 +1010,21 @@ impl StellarConquestContract {
             .get(&cmd_key)
             .ok_or(ConquestError::CommanderNotRegistered)?;
 
-        if cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25 {
-            return Err(ConquestError::InsufficientResources);
+        let (cx, cz) = (x.clamp(-400, 400), z.clamp(-400, 400));
+        let mut owned_planets: usize = 0;
+        let mut in_range = false;
+        for p in planets.iter() {
+            if p.owner == Some(owner.clone()) {
+                owned_planets += 1;
+                let dx = (cx as i64) - (p.x as i64);
+                let dz = (cz as i64) - (p.z as i64);
+                if dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) <= 135 * 135 {
+                    in_range = true;
+                }
+            }
+        }
+        if !in_range {
+            return Err(ConquestError::StationOutOfRange);
         }
 
         let mut stations: Vec<SpaceStation> = env
@@ -1019,17 +1037,23 @@ impl StellarConquestContract {
             .iter()
             .filter(|st| st.owner == owner && st.hp > 0)
             .count();
-        if owned_live >= 3 {
+        let max_stations = if owned_planets == 0 {
+            0
+        } else {
+            ((owned_planets + 1) / 2).min(6)
+        };
+        if owned_live >= max_stations {
             return Err(ConquestError::MaxUpgradeReached);
         }
 
-        cmd.alloy -= 120;
-        cmd.crystal -= 90;
-        cmd.flux -= 25;
-        env.storage().persistent().set(&cmd_key, &cmd);
+        if cmd.alloy < 240 || cmd.crystal < 180 || cmd.flux < 55 {
+            return Err(ConquestError::InsufficientResources);
+        }
 
-        let cx = x.clamp(-400, 400);
-        let cz = z.clamp(-400, 400);
+        cmd.alloy -= 240;
+        cmd.crystal -= 180;
+        cmd.flux -= 55;
+        env.storage().persistent().set(&cmd_key, &cmd);
         let id: u64 = env
             .storage()
             .instance()
@@ -1901,7 +1925,11 @@ impl StellarConquestContract {
                 if planet.shield >= 3 {
                     return Err(ConquestError::MaxUpgradeReached);
                 }
-                let cost_a = 30i128 * ((planet.shield + 1) as i128);
+                let cost_a = match planet.shield {
+                    0 => 75i128,
+                    1 => 170i128,
+                    _ => 320i128,
+                };
                 if doc.alloy_spent + cost_a > doc.max_alloy_spend {
                     return Err(ConquestError::DoctrineCapExceeded);
                 }

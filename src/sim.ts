@@ -5,7 +5,10 @@ import {
   DIFFICULTIES,
   FACTIONS,
   RELIC_HOLD_LEDGERS,
+  STATION_COST,
+  STATION_MAX_RANGE,
   SUPREMACY_RATIO,
+  maxStationsForPlanets,
   upgradeCost,
   type FactionId,
   type FleetMission,
@@ -541,18 +544,27 @@ export class Sim {
   deployStation(owner: string, x: number, z: number): { station?: StationSim; error?: string } {
     const cmd = this.commanders.get(owner);
     if (!cmd) return { error: 'Commander not found' };
-    if (cmd.alloy < 120 || cmd.crystal < 90 || cmd.flux < 25) {
-      return { error: 'Need 120 Alloy, 90 Crystal, 25 Flux' };
+    if (cmd.alloy < STATION_COST.alloy || cmd.crystal < STATION_COST.crystal || cmd.flux < STATION_COST.flux) {
+      return { error: `Need ${STATION_COST.alloy} Alloy, ${STATION_COST.crystal} Crystal, ${STATION_COST.flux} Flux` };
     }
+    const ownedPlanets = this.planets.filter((p) => p.owner === owner);
+    if (ownedPlanets.length === 0) {
+      return { error: 'You must control at least 1 planet to deploy a Station' };
+    }
+    const maxStations = maxStationsForPlanets(ownedPlanets.length);
     const aliveCount = this.stations.filter((st) => st.owner === owner && st.hp > 0).length;
-    if (aliveCount >= 3) {
-      return { error: 'Maximum 3 active Space Defense Stations' };
+    if (aliveCount >= maxStations) {
+      return { error: `Station limit reached (${aliveCount}/${maxStations} for ${ownedPlanets.length} worlds — conquer more planets)` };
     }
-    cmd.alloy -= 120;
-    cmd.crystal -= 90;
-    cmd.flux -= 25;
     const cx = Math.max(-400, Math.min(400, Math.round(x)));
     const cz = Math.max(-400, Math.min(400, Math.round(z)));
+    const inRange = ownedPlanets.some((p) => Math.hypot(cx - p.def.x, cz - p.def.z) <= STATION_MAX_RANGE);
+    if (!inRange) {
+      return { error: `Too far from your territory — deploy within ${STATION_MAX_RANGE}u of an owned planet` };
+    }
+    cmd.alloy -= STATION_COST.alloy;
+    cmd.crystal -= STATION_COST.crystal;
+    cmd.flux -= STATION_COST.flux;
     const station: StationSim = {
       id: this.nextStationId++,
       owner,
