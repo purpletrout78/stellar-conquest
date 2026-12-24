@@ -5,6 +5,7 @@ import {
   getBlackHoleOrbitPos,
   getPlanetOrbitPos,
   getStationOrbitPos,
+  getStationSystemRadius,
   getSystemOrbitPos,
   type BlackHoleBlueprint,
   type StarSystemBlueprint,
@@ -101,6 +102,7 @@ const q4 = new T.Quaternion();
 const v1 = new T.Vector3();
 const v2 = new T.Vector3();
 const v3 = new T.Vector3();
+const _followPos = new T.Vector3();
 const upY = new T.Vector3(0, 1, 0);
 const fwdZ = new T.Vector3(0, 0, 1);
 const shipZero = new T.Vector3(0, 0, 0);
@@ -137,6 +139,7 @@ export class GalaxyView {
   surfacePlanetId = -1;
   private surfaceScene = new PlanetSurfaceScene();
 
+  public followPlanetId = -1;
   public shipCamFleetId = -1;
   private shipLookYaw = 0;
   private shipLookPitch = 0;
@@ -1413,6 +1416,10 @@ export class GalaxyView {
     this.surfacePlanetId = -1;
   }
 
+  public setFollowPlanet(planetId: number): void {
+    this.followPlanetId = planetId;
+  }
+
   focusPlanet(sim: Sim, planetId: number, zoomDist = 92): void {
     const pos = this.planetLivePos[planetId];
     if (!pos || !sim.planets[planetId]) return;
@@ -1425,6 +1432,7 @@ export class GalaxyView {
   focusPoint(x: number, y: number, z: number, zoomDist = 115): void {
     if (this.shipCamFleetId >= 0) this.exitShipCam();
     this.exitSurfaceView();
+    this.followPlanetId = -1;
     this.camGoal.set(x, y, z);
     this.goalDist = zoomDist;
   }
@@ -1437,6 +1445,9 @@ export class GalaxyView {
     if (this.surfacePlanetId >= 0) {
       this.lookSurface(dxScreen, dyScreen);
       return;
+    }
+    if (this.followPlanetId >= 0 && Math.abs(dxScreen) + Math.abs(dyScreen) > 1.5) {
+      this.followPlanetId = -1;
     }
     const scale = this.camDist * 0.00145;
     const rightX = Math.cos(this.camYaw);
@@ -1941,6 +1952,9 @@ export class GalaxyView {
           }
           getSystemOrbitPos(sys, this.time, v1, sim.blackHoles);
           ringGrp.position.set(v1.x, v1.y + 0.25, v1.z);
+          const safeR = getStationSystemRadius(originP.def, sys, STATION_MAX_RANGE);
+          const rangeScale = safeR / (STATION_MAX_RANGE || 135);
+          ringGrp.scale.set(rangeScale, 1, rangeScale);
           ringGrp.visible = true;
           rangeIdx = 1;
         }
@@ -1962,6 +1976,9 @@ export class GalaxyView {
           }
           getSystemOrbitPos(sys, this.time, v1, sim.blackHoles);
           ringGrp.position.set(v1.x, v1.y + 0.25, v1.z);
+          const safeR = getStationSystemRadius(p.def, sys, STATION_MAX_RANGE);
+          const rangeScale = safeR / (STATION_MAX_RANGE || 135);
+          ringGrp.scale.set(rangeScale, 1, rangeScale);
           ringGrp.visible = true;
           rangeIdx++;
         }
@@ -2258,7 +2275,20 @@ export class GalaxyView {
         this.shipBridgeGroup.visible = false;
         this.cam.up.set(0, 1, 0);
         const k = 1 - Math.exp(-dt * 11);
-        this.camTarget.lerp(this.camGoal, k);
+        if (this.followPlanetId >= 0 && this.surfacePlanetId < 0 && this.shipCamFleetId < 0) {
+          const bp = sim.blueprints[this.followPlanetId];
+          const sys = bp ? sim.systems[bp.systemId] : undefined;
+          if (bp && sys) {
+            getPlanetOrbitPos(bp, sys, this.elapsedSec, _followPos, sim.blackHoles);
+            this.camGoal.copy(_followPos);
+            this.camTarget.lerp(_followPos, 1 - Math.exp(-dt * 12));
+          } else {
+            this.followPlanetId = -1;
+            this.camTarget.lerp(this.camGoal, k);
+          }
+        } else {
+          this.camTarget.lerp(this.camGoal, k);
+        }
         this.camYaw += (this.goalYaw - this.camYaw) * k;
         this.camPitch += (this.goalPitch - this.camPitch) * k;
         this.camDist += (this.goalDist - this.camDist) * k;

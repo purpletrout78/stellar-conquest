@@ -175,7 +175,7 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
     for (let j = 0; j < 2; j++) {
       const orbitRadius = sunRadius + 14 + j * 13;
       const orbitAngle0 = r() * Math.PI * 2;
-      const orbitSpeed = (0.14 / Math.sqrt(orbitRadius / 18)) * (r() > 0.15 ? 1 : -1);
+      const orbitSpeed = (0.045 / Math.sqrt(orbitRadius / 18)) * (r() > 0.15 ? 1 : -1);
       const isRelic = j === 0;
       const biome: BiomeId = isRelic ? 4 : ((i % 2) + 1) as BiomeId;
       const bp: PlanetBlueprint = {
@@ -249,7 +249,7 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
       for (let j = 0; j < numPlanets; j++) {
         const orbitRadius = sunRadius + 13 + j * 11.5;
         const orbitAngle0 = (j / numPlanets) * Math.PI * 2 + r() * 0.9;
-        const orbitSpeed = (0.16 / Math.sqrt(orbitRadius / 16)) * (r() > 0.1 ? 1 : -1);
+        const orbitSpeed = (0.051 / Math.sqrt(orbitRadius / 16)) * (r() > 0.1 ? 1 : -1);
         const isHome = step === 1 && j === 0;
         const biomePool: BiomeId[] = [0, 1, 2, 3];
         const biome: BiomeId = isHome ? 0 : biomePool[(arm + step + j * 2) % biomePool.length];
@@ -325,7 +325,7 @@ export function buildGalaxyLayout(galaxySeed = 2026): GalaxyLayout {
       bestSys.parentBhId = bh.id;
       bestSys.bhOrbitRadius = bh.dangerRadius + maxPlanetOrbit + 18;
       bestSys.bhOrbitAngle = Math.atan2(bestSys.z - bh.z, bestSys.x - bh.x);
-      bestSys.bhOrbitSpeed = 0.036 + r() * 0.014;
+      bestSys.bhOrbitSpeed = (0.036 + r() * 0.014) * 0.35;
       bestSys.x = Math.round(bh.x + Math.cos(bestSys.bhOrbitAngle) * bestSys.bhOrbitRadius);
       bestSys.y = bh.y + (r() - 0.5) * 6;
       bestSys.z = Math.round(bh.z + Math.sin(bestSys.bhOrbitAngle) * bestSys.bhOrbitRadius);
@@ -432,7 +432,7 @@ export function getSystemOrbitPos(
     return;
   }
   const ang0 = Math.atan2(sys.z, sys.x);
-  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const omega = 0.95 / Math.pow(Math.max(40, r), 1.15);
   const ang = ang0 + tSec * omega;
   out.x = Math.cos(ang) * r;
   out.y = sys.y;
@@ -457,7 +457,7 @@ export function getBlackHoleOrbitPos(
     return;
   }
   const ang0 = Math.atan2(bh.z, bh.x);
-  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const omega = 0.95 / Math.pow(Math.max(40, r), 1.15);
   const ang = ang0 + tSec * omega;
   out.x = Math.cos(ang) * r;
   out.y = bh.y;
@@ -488,7 +488,7 @@ export function getStationOrbitPos(
       getSystemOrbitPos(sys, tSec, _sysPos, blackHoles);
       const r = Math.max(sys.sunRadius + 8, Math.min(135, Math.hypot(st.x - sys.x, st.z - sys.z)));
       const ang0 = Math.atan2(st.z - sys.z, st.x - sys.x);
-      const omega = 0.24 / Math.pow(Math.max(12, r) / 28, 1.3);
+      const omega = 0.085 / Math.pow(Math.max(12, r) / 28, 1.3);
       out.x = _sysPos.x + Math.cos(ang0 + tSec * omega) * r;
       out.y = _sysPos.y;
       out.z = _sysPos.z + Math.sin(ang0 + tSec * omega) * r;
@@ -503,11 +503,20 @@ export function getStationOrbitPos(
     return;
   }
   const ang0 = Math.atan2(st.z, st.x);
-  const omega = 3.2 / Math.pow(Math.max(40, r), 1.15);
+  const omega = 0.95 / Math.pow(Math.max(40, r), 1.15);
   const ang = ang0 + tSec * omega;
   out.x = Math.cos(ang) * r;
   out.y = 0;
   out.z = Math.sin(ang) * r;
+}
+
+export function getStationSystemRadius(
+  origin: { x: number; z: number },
+  sys: { x: number; z: number },
+  maxContractRange = 135,
+): number {
+  const offset = Math.ceil(Math.hypot(origin.x - sys.x, origin.z - sys.z));
+  return Math.max(48, maxContractRange - offset);
 }
 
 /** Live orbital world position of a planet around its moving parent Sun at elapsed time `tSec`. */

@@ -1386,7 +1386,11 @@ export class StellarBridge {
 
         const simRes = await this.rpcServer.simulateTransaction(built);
         if (!rpc.Api.isSimulationSuccess(simRes)) {
-          throw new Error((simRes as any).error || 'Soroban simulation failed');
+          const rawErr = String((simRes as any).error || 'Soroban simulation failed');
+          const hint = rawErr.includes('UnexpectedSize')
+            ? ' (Contract version mismatch — verify VITE_STELLAR_CONTRACT_ID is set to CAER37GSHOQSLGTX6KVJG24IFRUYWYW7N5I6W52ADRGNQDRQ72FMYQOD and hard-refresh.)'
+            : '';
+          throw new Error(`${rawErr}${hint}`);
         }
         const assembled = rpc.assembleTransaction(built, simRes).build();
 

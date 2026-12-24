@@ -1175,13 +1175,14 @@ function enterSpectatorMode(): void {
   feedItems.length = 0;
   closeMenu();
   hud.hidden = false;
+  hud.classList.add('spectating');
   $('#tl').hidden = false;
   $('#res').hidden = true;
   $('#tr').hidden = false;
   $('#top-actions').hidden = true;
   $('#admiral-box').hidden = true;
   $('#feed').hidden = false;
-  $('#tc').hidden = false;
+  $('#tc').hidden = true;
   $('#spectate-bar').hidden = false;
   $('#hint').textContent =
     'Spectator Mode · Left-drag Pan · Right-drag Orbit · Scroll Zoom · Click planet to inspect · Double-click (or click Surface View) to land';
@@ -1249,6 +1250,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   selected.clear();
   feedItems.length = 0;
 
+  hud.classList.remove('spectating');
   $('#tl').hidden = false;
   $('#res').hidden = false;
   $('#tr').hidden = false;
@@ -1331,6 +1333,7 @@ function returnToTitle(): void {
   snd.playing = false;
   setHudUiHidden(false);
   hud.hidden = true;
+  hud.classList.remove('spectating');
   $('#spectate-bar').hidden = true;
   selected.clear();
   showTitleMenu();
@@ -1488,9 +1491,13 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
   }
   contractX = Math.max(-400, Math.min(400, contractX));
   contractZ = Math.max(-400, Math.min(400, contractZ));
-  if (Math.hypot(contractX - origin.def.x, contractZ - origin.def.z) > STATION_MAX_RANGE) {
+  const offset = sys ? Math.ceil(Math.hypot(origin.def.x - sys.x, origin.def.z - sys.z)) : 0;
+  const safeR = Math.max(48, STATION_MAX_RANGE - offset);
+  const distToSys = Math.hypot(contractX - (sys ? sys.x : origin.def.x), contractZ - (sys ? sys.z : origin.def.z));
+  const distToOrigin = Math.hypot(contractX - origin.def.x, contractZ - origin.def.z);
+  if (distToSys > safeR && distToOrigin > STATION_MAX_RANGE) {
     snd.fx('no');
-    toast(`Too far from ${origin.def.name} — deploy within ${STATION_MAX_RANGE}u of your anchor world.`, 3.0);
+    toast(`Too far from ${origin.def.name}'s star system — click inside the glowing cyan perimeter ring.`, 3.0);
     return;
   }
   signing = true;
@@ -1912,6 +1919,7 @@ function handleEvent(ev: SimEvent): void {
 
 // ---- Menus ----
 function openMenu(mid: boolean, card: HTMLElement): void {
+  hud.classList.remove('spectating');
   menu.className = mid ? 'on mid' : 'on';
   menu.replaceChildren(card);
 }
@@ -2554,6 +2562,25 @@ function buildActionButtons(): void {
   }
 }
 
+type FollowView = { followPlanetId?: number; setFollowPlanet?: (id: number) => void };
+
+function syncFollowButton(pid: number): void {
+  const followId = (view as FollowView).followPlanetId ?? -1;
+  const followBtn = $('#btn-follow');
+  const isFollowing = followId === pid;
+  followBtn.classList.toggle('armed', isFollowing);
+  followBtn.textContent = isFollowing ? '◎ Following' : '◎ Follow';
+}
+
+function toggleFollowSelectedPlanet(): void {
+  const pid = [...selected][0];
+  if (pid === undefined) return;
+  const fv = view as FollowView;
+  const nextId = fv.followPlanetId === pid ? -1 : pid;
+  fv.setFollowPlanet?.(nextId);
+  updateDock();
+}
+
 function updateDock(): void {
   const selectedId = [...selected][0];
   (view as { setStationBuildMode?: (active: boolean, ownerAddr: string, originPlanetId?: number) => void }).setStationBuildMode?.(
@@ -2597,6 +2624,7 @@ function updateDock(): void {
   $('#p-def').textContent = `ARMOR ${100 + p.shield * 28 + b.defenseBonus}%`;
 
   $('#btn-surface').textContent = view.surfacePlanetId === p.id ? 'Exit Surface' : 'Surface View';
+  syncFollowButton(p.id);
 
   const controls = $('#dock-controls');
   controls.hidden = !isMine;
@@ -2842,9 +2870,12 @@ function updateHudFrame(): void {
     sBar.hidden = true;
   }
   if (mode === 'spectate') {
+    const claimed = sim.planets.length - counts[0];
     const activeFleets = sim.fleets.length;
-    $('#spec-meta').textContent = `L#${sim.ledger.toLocaleString()} · ${activeFleets} active fleet${activeFleets === 1 ? '' : 's'} · Click planet or double-click for Surface View`;
+    $('#spec-meta').textContent = `L#${sim.ledger.toLocaleString()} · ${claimed}/${sim.planets.length} Worlds · ${relicsOwned}/4 Relics · ${activeFleets} Fleet${activeFleets === 1 ? '' : 's'}`;
   }
+  const selPid = [...selected][0];
+  if (selPid !== undefined) syncFollowButton(selPid);
 
   // Group incoming fleets per planet so players see resources & active exploration BEFORE clicking!
   const incStats = new Map<number, { atk: number; scout: number; stealth: number; stealthReadyMine: boolean }>();
@@ -3193,6 +3224,10 @@ addEventListener('keydown', (e) => {
   }
   else if (e.code === 'KeyL') { toggleLabels(); }
   else if (e.code === 'KeyH') { toggleHudUi(); }
+  else if (e.code === 'KeyF') {
+    const shipCamId = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+    if (view.surfacePlanetId < 0 && shipCamId < 0) toggleFollowSelectedPlanet();
+  }
   else if (mode === 'play' && e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
     const pid = [...selected][0];
@@ -3224,6 +3259,7 @@ $('#btn-surface').onclick = () => {
   else view.enterSurfaceView(sim, pid);
   updateDock();
 };
+$('#btn-follow').onclick = () => toggleFollowSelectedPlanet();
 $('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
 $('#btn-exit-ship-cam').onclick = () => exitShipBridge();
 $('#btn-recall-fleet').onclick = () => {

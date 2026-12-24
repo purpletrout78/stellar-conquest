@@ -395,21 +395,27 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #spectate-bar {
   position: absolute;
   left: 50%;
-  top: 14px;
+  top: 12px;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
   background: var(--panel);
   border: 1.5px solid var(--cyan);
   border-radius: 99px;
-  padding: 7px 14px;
+  padding: 6px 12px;
   pointer-events: auto;
   z-index: 20;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  white-space: nowrap;
+}
+#hud.spectating #tl,
+#hud.spectating #tr {
+  top: 66px;
 }
 #spectate-bar .spec-dot {
   width: 9px;
