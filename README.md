@@ -34,8 +34,8 @@ Every feature below is genuinely implemented in [`contracts/stellar-conquest/src
 7. **Varial Wallet (`@stellar/varial-sdk` v7) + Instant Testnet Key** — Every on-chain gameplay action opens an explicit confirmation popup before signing and broadcasting to Stellar Testnet.
 
 ### What Is Client-Side vs On-Chain
-- **On-Chain (Soroban Testnet)**: Planet ownership, garrison counts, upgrades, fleet launches & arrivals, Nomad Mothership movement/invasion/destruction & 12-ledger respawn cooldown, SHA-256 stealth commit–reveal with ship escrow, battle settlement (`resolve_arrivals` + lazy settlement in `get_galaxy`), `$ASTRAL` balances, commander resource ledgers, and AI Admiral Doctrine guardrails.
-- **Client-Side (Three.js)**: 3D spiral galaxy rendering (16 star systems, 42 orbiting worlds, 4 Black Holes), dedicated aerial **Planet Surface View** (`src/surface.ts`), sub-ledger visual interpolation, procedural Web Audio SFX, and the isolated **Practice vs AI Bots** sandbox mode.
+- **On-Chain (Soroban Testnet)**: Planet ownership, garrison counts, escalated upgrades & economy, fleet launches, mid-flight proportional fleet recall (`cancel_fleet`), star-system-anchored Space Defense Stations (`deploy_station` with `origin_planet`, `135u` range, planet-scaled cap, 10-ledger vulnerable build period, and mid-flight laser interception), Nomad Mothership movement/invasion/destruction & 12-ledger respawn cooldown, SHA-256 stealth commit–reveal with ship escrow, battle settlement (`resolve_arrivals` + lazy settlement in `get_galaxy`), `$ASTRAL` balances, commander resource ledgers, and On-Chain `8 → 8 ReLU → 4` Integer Neural Network Admiral inference & doctrine guardrails.
+- **Client-Side (Three.js)**: 3D barred-spiral galaxy rendering (16 star systems, 42 orbiting worlds, 4 Black Holes with gravitational lensing shaders), watertight 360° **First-Person Commander Starship Bridge View**, dedicated aerial **Planet Surface View** (`src/surface.ts` with axial Day/Night rotation, live galaxy sky, seeded biome fauna & multi-part buildings), `◎ Follow` planet camera lock, sub-ledger visual interpolation, procedural Web Audio SFX, and the isolated **Practice vs AI Bots** sandbox mode.
 
 ---
 
@@ -58,13 +58,15 @@ Open the local URL printed by Vite (typically `http://localhost:5173`):
 2. Click **Enter Persistent Galaxy** to claim an unclaimed world on Stellar Testnet, **Spectate Live Galaxy** for read-only viewing, or **Practice vs AI Bots** for an isolated local match.
 
 ### Controls
-- **Left-click** planet: Select & inspect resources/yields.
-- **Drag planet → target** (or Right-click target / **Send Fleet**): Dispatch fleet with live **Ledger ETA** and **Black Hole Hazard** preview.
-- **Explore Planet**: Send fast scout fleet to survey unclaimed worlds for bonus resources & `$ASTRAL`.
-- **Stealth Ambush**: Commit a cloaked SHA-256 fleet with escrowed decoy ships, then click **`◈ Reveal`** on arrival.
-- **`$ASTRAL` Pill / `$ASTRAL Drop`**: Click the top-left `$ASTRAL` pill (or **Menu → Claim `$ASTRAL`**) to claim earned rewards, or burn `25 $ASTRAL` for +15 Vanguard ships.
+- **Left-click** planet: Select & inspect resources/yields; hover any button or upgrade card for rich instant tooltips.
+- **Click any in-flight ship or fleet badge**: Enter the **360° First-Person Commander Starship Bridge View** (drag to look around the enclosed cockpit, click **`↩ Recall Fleet`** to sign `cancel_fleet` on-chain with proportional return time, or press **`Esc`** to exit).
+- **Drag planet → target** (or Right-click target / **`🚀 Send`**): Dispatch fleet with live **Ledger ETA**, **Station Intercept**, and **Black Hole Hazard** preview.
+- **`🛰 Base`**: Deploy a star-system-orbiting **Space Defense Station** inside the moving cyan perimeter ring (`240A · 180C · 55F`, cap `1 per 2 worlds` up to 6 max, `10`-ledger vulnerable build window).
+- **`🔭 Scout` / `◈ Stealth`**: Send fast scout fleets for resource caches, or commit a cloaked SHA-256 fleet with escrowed decoy ships and click **`◈ Reveal`** on arrival.
+- **`$ASTRAL` Pill / `✦ +15`**: Click the top-left `$ASTRAL` pill (or **Menu → Claim `$ASTRAL`**) to claim earned rewards, or burn `25 $ASTRAL` for +15 Vanguard ships.
 - **AI Admiral**: Arm your On-Chain Soroban Neural Admiral (`Cloud 24/7`, `Browser Tab`, or `External CLI`) with hard posture, garrison floor, and spending caps.
-- **Double-click planet / Surface View / Scroll all the way in**: Land on the planet's aerial surface vista (`WASD` look-relative flight, mouse drag 360° look, live per-planet day/night sky & lensed Black Holes).
+- **`🌍 Surface` / Double-click planet**: Land on the planet's clean aerial surface vista (`WASD` look-relative flight, mouse drag 360° look, live per-planet day/night sky & lensed Black Holes).
+- **`◎ Follow` (`F`)**: Lock camera onto a moving planet's orbit while freely orbiting/zooming around it.
 - **`1`–`6`**: Upgrade **Extractor**, **Shipyard**, **Aegis Shield**, **Warp Gate**, **Fleet Surge (+12)**, or **Overdrive (+20)**.
 - **`WASD` / Left-drag**: Pan · **Right-drag / `Q E`**: Orbit · **Scroll**: Zoom · **`Space`**: Homeworld · **`Tab`**: Cycle My Worlds · **`L`**: Toggle Labels · **`H`**: Hide HUD.
 
@@ -106,7 +108,7 @@ OWNER_ADDRESS=G... AGENT_SECRET=S... pnpm agent -- --watch
 ## Verification & Tests
 
 ```bash
-# 1. Soroban Rust unit tests (5/5: idempotent join, stealth escrow, Nomad Mothership, On-Chain Integer Neural Network, Space Defense Stations & transit)
+# 1. Soroban Rust unit tests (7/7: idempotent join, stealth escrow, Nomad Mothership, On-Chain Integer Neural Network, Space Defense Stations, range/cap/economy & proportional fleet recall)
 cd contracts && cargo test
 
 # 2. Frontend TypeScript check + production bundle

@@ -970,131 +970,26 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 }
 .act-btn.is-maxed .act-cost { color: var(--mint); font-weight: 700; }
 
-/* Reusable Pure-CSS Floating Tooltips ([data-tip]) */
-#tl:hover, #tr:hover, #dock:hover { z-index: 35; }
-#hud [data-tip],
-#menu [data-tip],
-#wallet-modal [data-tip] { position: relative; }
-#menu [data-tip]:hover,
-#menu [data-tip]:focus-visible,
-#wallet-modal [data-tip]:hover,
-#wallet-modal [data-tip]:focus-visible { z-index: 125; }
-[data-tip]:not([data-tip=""])::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%) translateY(4px);
-  width: max-content;
-  max-width: 250px;
-  white-space: normal;
-  text-align: center;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(6, 10, 24, 0.97);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--cyan);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.82);
-  color: var(--text);
-  font: 500 11px/1.35 'Rubik Variable', sans-serif;
-  letter-spacing: 0.01em;
+/* Root-level Fixed Tooltip Portal (#global-tip) */
+#global-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 99999;
   pointer-events: none;
-  z-index: 120;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s;
-}
-[data-tip]:not([data-tip=""]):hover::after,
-[data-tip]:not([data-tip=""]):focus-visible::after,
-.ratio-seg[data-tip]:focus-within::after {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(-50%) translateY(0);
-}
-#tl [data-tip]::after {
-  bottom: auto;
-  top: calc(100% + 8px);
-  left: 0;
+  max-width: 260px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgba(6, 11, 28, 0.96);
+  border: 1px solid var(--cyan);
+  color: #eef5ff;
+  font: 500 11.5px/1.35 'Rubik Variable', sans-serif;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(56, 189, 248, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  white-space: normal;
   text-align: left;
-  transform: translateY(-4px);
-}
-#tl [data-tip]:hover::after,
-#tl [data-tip]:focus-visible::after {
-  transform: translateY(0);
-}
-#tr [data-tip]::after {
-  bottom: auto;
-  top: calc(100% + 8px);
-  left: auto;
-  right: 0;
-  text-align: right;
-  transform: translateY(-4px);
-}
-#tr [data-tip]:hover::after,
-#tr [data-tip]:focus-visible::after {
-  transform: translateY(0);
-}
-#actions .act-btn:first-child::after,
-#menu .seg button:first-child::after,
-#menu .faction-grid button:first-child::after,
-#menu .diff-grid button:first-child::after,
-#menu .wp-actions .btn:first-child::after {
-  left: 0;
-  text-align: left;
-  transform: translateY(4px);
-}
-#actions .act-btn:first-child:hover::after,
-#actions .act-btn:first-child:focus-visible::after,
-#menu .seg button:first-child:hover::after,
-#menu .seg button:first-child:focus-visible::after,
-#menu .faction-grid button:first-child:hover::after,
-#menu .faction-grid button:first-child:focus-visible::after,
-#menu .diff-grid button:first-child:hover::after,
-#menu .diff-grid button:first-child:focus-visible::after,
-#menu .wp-actions .btn:first-child:hover::after,
-#menu .wp-actions .btn:first-child:focus-visible::after {
-  transform: translateY(0);
-}
-#actions .act-btn:last-child::after,
-#btn-toggle-dock::after,
-#menu .seg button:last-child::after,
-#menu .faction-grid button:last-child::after,
-#menu .diff-grid button:last-child::after,
-#wallet-modal .wm-btns .btn:last-child::after,
-#wallet-modal #wm-net::after,
-#wallet-modal .wm-meta > div:last-child::after {
-  left: auto;
-  right: 0;
-  text-align: right;
-  transform: translateY(4px);
-}
-#actions .act-btn:last-child:hover::after,
-#actions .act-btn:last-child:focus-visible::after,
-#btn-toggle-dock:hover::after,
-#btn-toggle-dock:focus-visible::after,
-#menu .seg button:last-child:hover::after,
-#menu .seg button:last-child:focus-visible::after,
-#menu .faction-grid button:last-child:hover::after,
-#menu .faction-grid button:last-child:focus-visible::after,
-#menu .diff-grid button:last-child:hover::after,
-#menu .diff-grid button:last-child:focus-visible::after,
-#wallet-modal .wm-btns .btn:last-child:hover::after,
-#wallet-modal .wm-btns .btn:last-child:focus-visible::after,
-#wallet-modal #wm-net:hover::after,
-#wallet-modal #wm-net:focus-visible::after,
-#wallet-modal .wm-meta > div:last-child:hover::after,
-#wallet-modal .wm-meta > div:last-child:focus-visible::after {
-  transform: translateY(0);
-}
-.tx-list .tx-item:first-child [data-tip]::after {
-  bottom: auto;
-  top: calc(100% + 6px);
-  transform: translateX(-50%) translateY(-4px);
-}
-.tx-list .tx-item:first-child [data-tip]:hover::after,
-.tx-list .tx-item:first-child [data-tip]:focus-visible::after {
-  transform: translateX(-50%) translateY(0);
+  transition: opacity 0.12s ease;
 }
 
 /* Clean Cinematic Ship Bridge View (#hud.ship-cam) */
@@ -1744,7 +1639,7 @@ body.calm .seg button,
 body.calm .faction-card,
 body.calm .diff-card,
 body.calm .toggle-pill,
-body.calm [data-tip]::after {
+body.calm #global-tip {
   transition: none !important;
   transform: none !important;
 }

@@ -42,6 +42,87 @@ const canvas = $('#c') as HTMLCanvasElement;
 const hud = $('#hud');
 const menu = $('#menu');
 
+function initGlobalTooltips(): void {
+  const tipEl = document.getElementById('global-tip');
+  if (!tipEl) return;
+
+  let activeTarget: HTMLElement | null = null;
+
+  const hideTip = () => {
+    activeTarget = null;
+    tipEl.hidden = true;
+    tipEl.style.opacity = '0';
+  };
+
+  const showTip = (target: HTMLElement) => {
+    const text = target.getAttribute('data-tip');
+    if (!text) {
+      hideTip();
+      return;
+    }
+
+    const rect = target.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      hideTip();
+      return;
+    }
+
+    activeTarget = target;
+    tipEl.textContent = text;
+    tipEl.hidden = false;
+    tipEl.style.opacity = '1';
+
+    const tipW = tipEl.offsetWidth;
+    const tipH = tipEl.offsetHeight;
+    const maxLeft = Math.max(10, window.innerWidth - tipW - 10);
+    const left = Math.max(10, Math.min(rect.left + rect.width / 2 - tipW / 2, maxLeft));
+
+    let top = rect.top - tipH - 8;
+    if (top < 10) {
+      top = Math.min(rect.bottom + 8, Math.max(10, window.innerHeight - tipH - 10));
+    }
+
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  };
+
+  const findTipTarget = (node: EventTarget | null): HTMLElement | null => {
+    if (!(node instanceof Element)) return null;
+    return node.closest<HTMLElement>('[data-tip]:not([data-tip=""])');
+  };
+
+  document.addEventListener('pointerover', (e) => {
+    const target = findTipTarget(e.target);
+    if (!target) {
+      if (activeTarget) hideTip();
+      return;
+    }
+    if (target !== activeTarget) showTip(target);
+  });
+
+  document.addEventListener('pointerout', (e) => {
+    if (!activeTarget) return;
+    if (e.relatedTarget instanceof Node && activeTarget.contains(e.relatedTarget)) return;
+    hideTip();
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = findTipTarget(e.target);
+    if (target) showTip(target);
+  });
+
+  document.addEventListener('focusout', (e) => {
+    if (!activeTarget) return;
+    if (e.relatedTarget instanceof Node && activeTarget.contains(e.relatedTarget)) return;
+    hideTip();
+  });
+
+  document.addEventListener('pointerdown', hideTip);
+  document.addEventListener('scroll', hideTip, { capture: true, passive: true });
+}
+
+initGlobalTooltips();
+
 const snd = new SpaceSound();
 const stellar = new StellarBridge();
 
