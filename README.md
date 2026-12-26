@@ -120,3 +120,9 @@ pnpm test
 # 4. Live Stellar Testnet RPC check
 pnpm testnet:verify
 ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

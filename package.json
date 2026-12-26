@@ -2,6 +2,7 @@
   "name": "stellar-conquest",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Real-time ledger-synchronized 3D galaxy RTS on Stellar Soroban",
   "type": "module",
   "scripts": {
