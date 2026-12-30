@@ -1078,15 +1078,15 @@ export class PlanetSurfaceScene {
           vec3 gndHem = mix(uHor * 0.58, uGround * 0.56 + vec3(0.04, 0.05, 0.08), smoothstep(0.0, 0.65, max(0.0, -y)));
           vec3 c = y >= 0.0 ? skyHem : gndHem;
           // Soft luminous horizon scattering belt
-          c += uHor * exp(-abs(y) * 8.5) * 0.24;
-          // Bright HDR solar specular disc + atmospheric corona
+          c += uHor * exp(-abs(y) * 8.5) * 0.12;
+          // Calmed solar specular disc + subtle atmospheric corona (no harsh metallic glare)
           vec3 sunP = normalize(vec3(0.55, 0.56, 0.62));
           float sd = max(0.0, dot(d, sunP));
-          c += uSunCol * (smoothstep(0.972, 0.996, sd) * 5.2 + pow(sd, 14.0) * 1.45 + pow(sd, 3.0) * 0.26);
-          // Cool opposite-hemisphere cosmic rim fill so metals glint from every viewing angle
+          c += uSunCol * (smoothstep(0.972, 0.996, sd) * 1.35 + pow(sd, 14.0) * 0.40 + pow(sd, 3.0) * 0.12);
+          // Cool opposite-hemisphere cosmic rim fill for subtle satin contrast
           vec3 rimP = normalize(vec3(-0.62, 0.34, -0.71));
           float rd = max(0.0, dot(d, rimP));
-          c += vec3(0.38, 0.58, 0.96) * (pow(rd, 8.0) * 0.52 + pow(rd, 2.0) * 0.14);
+          c += vec3(0.38, 0.58, 0.96) * (pow(rd, 8.0) * 0.22 + pow(rd, 2.0) * 0.08);
           gl_FragColor = vec4(c, 1.0);
         }
       `,
@@ -2014,14 +2014,15 @@ export class PlanetSurfaceScene {
     props.instanceMatrix.needsUpdate = true;
     this.worldGroup.add(props);
 
-    // Shared building vertex-colored standard material (metallic PMREM reflections + crisp shadows)
+    // Shared building vertex-colored standard material (grounded satin metallic reflections + crisp shadows)
     const bldgMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        metalness: 0.48,
-        roughness: 0.32,
+        metalness: 0.36,
+        roughness: 0.56,
+        envMapIntensity: 0.35,
         emissive: pal.atmo,
-        emissiveIntensity: 0.22,
+        emissiveIntensity: 0.10,
         flatShading: true,
       }),
     );
@@ -2059,7 +2060,7 @@ export class PlanetSurfaceScene {
           uTime: { value: 0 },
           uColA: { value: new T.Color(0xffd670) },
           uColB: { value: new T.Color(pal.atmo).lerp(new T.Color(0x5ce6ff), 0.55) },
-          uIntensity: { value: 0.38 },
+          uIntensity: { value: 0.22 },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -2102,7 +2103,7 @@ export class PlanetSurfaceScene {
           map: this.glowTex,
           color: 0xffe49e,
           transparent: true,
-          opacity: 0.62,
+          opacity: 0.36,
           blending: T.AdditiveBlending,
           depthWrite: false,
           fog: false,
@@ -2136,10 +2137,11 @@ export class PlanetSurfaceScene {
     this.extractorMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        metalness: 0.52,
-        roughness: 0.3,
+        metalness: 0.40,
+        roughness: 0.52,
+        envMapIntensity: 0.35,
         emissive: pal.gem,
-        emissiveIntensity: 0.28,
+        emissiveIntensity: 0.14,
         flatShading: true,
       }),
     );
@@ -2312,10 +2314,11 @@ export class PlanetSurfaceScene {
     const troopMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.34,
-        metalness: 0.38,
+        roughness: 0.54,
+        metalness: 0.28,
+        envMapIntensity: 0.35,
         emissive: 0x1e3a5f,
-        emissiveIntensity: 0.22,
+        emissiveIntensity: 0.12,
       }),
     );
     this.troopMat = troopMat;
@@ -2419,7 +2422,7 @@ export class PlanetSurfaceScene {
     // 10. Orbiting Defense Starfighters
     const shuttleGeo = this.keepGeo(buildShipGeometry().scale(0.85, 0.85, 0.85));
     const shuttleMat = this.keepMat(
-      new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.38, flatShading: true }),
+      new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.32, envMapIntensity: 0.35, flatShading: true }),
     );
     this.orbitShuttles = new T.InstancedMesh(shuttleGeo, shuttleMat, 14);
     this.orbitShuttles.frustumCulled = false;
@@ -2489,34 +2492,34 @@ export class PlanetSurfaceScene {
     this.skyMat.uniforms.uSunElev.value = sunDot;
     this.skyMat.uniforms.uDay.value = this.dayFactor;
 
-    // Smooth day -> golden-amber twilight -> cosmic midnight light & PMREM modulation
+    // Smooth day -> golden-amber twilight -> cosmic midnight light & calm PMREM modulation
     this.sunLight.color.copy(this.baseSunColor).lerp(this.sunsetTintColor, twilightGlow * 0.58);
-    this.sunLight.intensity = T.MathUtils.smoothstep(sunDot, -0.12, 0.25) * 2.45;
+    this.sunLight.intensity = T.MathUtils.smoothstep(sunDot, -0.12, 0.25) * 1.95;
     this.sunLight.castShadow = sunDot > -0.1;
 
     this.hemiLight.color.copy(this.nightHemiSky).lerp(this.biomeSkyHor, this.dayFactor);
     this.hemiLight.groundColor.copy(this.nightHemiGround).lerp(this.biomeGround, this.dayFactor * 0.72);
-    this.hemiLight.intensity = 0.36 + this.dayFactor * 0.72;
-    this.scene.environmentIntensity = 0.55 + this.dayFactor * 0.5;
+    this.hemiLight.intensity = 0.32 + this.dayFactor * 0.58;
+    this.scene.environmentIntensity = 0.28 + this.dayFactor * 0.22;
 
-    // Animate ocean wave shimmer & pulsing molten volcanic lava veins ([0.65 .. 1.05])
+    // Animate ocean wave shimmer & pulsing molten volcanic lava veins ([0.55 .. 0.80])
     if (this.seaShaderUniforms) this.seaShaderUniforms.uTime.value = this.time;
     if (this.seaIsLava && this.seaMat) {
-      this.seaMat.emissiveIntensity = 0.85 + Math.sin(this.time * 1.8) * 0.2;
+      this.seaMat.emissiveIntensity = 0.65 + Math.sin(this.time * 1.8) * 0.14;
     }
 
-    // Animate Command Citadel colony guidance beacon glow (subtly stronger on twilight/night side)
+    // Animate Command Citadel colony guidance beacon glow (soft, comfortable intensity)
     if (this.citadelBeaconMat) {
       this.citadelBeaconMat.uniforms.uTime.value = this.time;
-      this.citadelBeaconMat.uniforms.uIntensity.value = 0.32 + nightFactor * 0.16;
+      this.citadelBeaconMat.uniforms.uIntensity.value = 0.18 + nightFactor * 0.10;
     }
     if (this.citadelBeaconGlow) {
-      const gp = 3.2 + Math.sin(this.time * 2.4) * 0.35;
+      const gp = 2.6 + Math.sin(this.time * 2.4) * 0.25;
       this.citadelBeaconGlow.scale.setScalar(gp);
     }
 
     // Subtle night-side accent readability boost on Troopers & Wildlife (never flat black silhouettes)
-    if (this.troopMat) this.troopMat.emissiveIntensity = 0.2 + nightFactor * 0.16;
+    if (this.troopMat) this.troopMat.emissiveIntensity = 0.10 + nightFactor * 0.12;
     if (this.wildMat) this.wildMat.emissiveIntensity = this.wildBaseEmissive + nightFactor * 0.16;
     if (this.flyerMat) this.flyerMat.emissiveIntensity = this.flyerBaseEmissive + nightFactor * 0.14;
 

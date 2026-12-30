@@ -305,7 +305,7 @@ export class GalaxyView {
   constructor(public canvas: HTMLCanvasElement, sim: Sim) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.92;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
 
     this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
@@ -339,7 +339,7 @@ export class GalaxyView {
       composer.setSize(w, h);
 
       const renderPass = new RenderPass(this.scene, this.cam);
-      const bloomPass = new UnrealBloomPass(new T.Vector2(w, h), this.calm ? 0.18 : 0.36, 0.55, 0.96);
+      const bloomPass = new UnrealBloomPass(new T.Vector2(w, h), this.calm ? 0.06 : 0.13, 0.30, 1.28);
       const outputPass = new OutputPass();
 
       composer.addPass(renderPass);
@@ -363,13 +363,13 @@ export class GalaxyView {
       this.renderPass.scene = targetScene;
       this.renderPass.camera = targetCam;
       if (isSurface) {
-        this.bloomPass.strength = this.calm ? 0.14 : 0.2;
-        this.bloomPass.threshold = 1.06;
-        this.bloomPass.radius = 0.45;
+        this.bloomPass.strength = this.calm ? 0.04 : 0.07;
+        this.bloomPass.threshold = 1.38;
+        this.bloomPass.radius = 0.22;
       } else {
-        this.bloomPass.strength = this.calm ? 0.18 : 0.36;
-        this.bloomPass.threshold = 0.96;
-        this.bloomPass.radius = 0.55;
+        this.bloomPass.strength = this.calm ? 0.06 : 0.13;
+        this.bloomPass.threshold = 1.28;
+        this.bloomPass.radius = 0.30;
       }
       this.composer.render();
       return;
@@ -401,7 +401,7 @@ export class GalaxyView {
             vec3 base = mix(nadir, zenith, smoothstep(-0.85, 0.85, d.y));
             float band = exp(-pow(d.y * 3.2, 2.0));
             vec3 galBand = mix(vec3(0.09, 0.18, 0.36), vec3(0.20, 0.12, 0.28), 0.5 + 0.5 * d.x);
-            base += galBand * band * 0.72;
+            base += galBand * band * 0.32;
             gl_FragColor = vec4(base, 1.0);
           }
         `,
@@ -432,22 +432,22 @@ export class GalaxyView {
         envScene.add(mesh);
       };
 
-      // Warm golden sun lobe aligned with key directional light (180, 260, 140)
-      addLobe(2.4, [6.2, 8.8, 4.9], 0xffdfa8, 2.6);
-      addLobe(4.8, [6.2, 8.8, 4.9], 0xffb866, 0.85, 0.45);
+      // Warm golden sun lobe aligned with key directional light (180, 260, 140) — calmed ~65% for satin glints
+      addLobe(2.4, [6.2, 8.8, 4.9], 0xffdfa8, 0.90);
+      addLobe(4.8, [6.2, 8.8, 4.9], 0xffb866, 0.30, 0.45);
 
-      // Cool cyan nebula lobe opposite key for crisp starlight metallic contrast
-      addLobe(5.8, [-8.8, 3.6, -6.2], 0x38bdf8, 1.25, 0.65);
-      addLobe(4.2, [-4.2, -2.4, 8.4], 0x818cf8, 0.85, 0.55);
+      // Cool cyan nebula lobe opposite key for subtle starlight metallic contrast
+      addLobe(5.8, [-8.8, 3.6, -6.2], 0x38bdf8, 0.44, 0.65);
+      addLobe(4.2, [-4.2, -2.4, 8.4], 0x818cf8, 0.30, 0.55);
 
       // Subtle grazing starlight rim highlights for sleek titanium hull bevel glints
-      addLobe(1.45, [9.6, 1.4, -7.2], 0xdbeafe, 1.9);
-      addLobe(1.3, [-6.4, 7.6, 7.4], 0xe0f2fe, 1.65);
-      addLobe(2.2, [0.4, -5.2, -9.4], 0xfdba74, 0.95, 0.55);
+      addLobe(1.45, [9.6, 1.4, -7.2], 0xdbeafe, 0.66);
+      addLobe(1.3, [-6.4, 7.6, 7.4], 0xe0f2fe, 0.58);
+      addLobe(2.2, [0.4, -5.2, -9.4], 0xfdba74, 0.33, 0.55);
 
       this.envRT = pmrem.fromScene(envScene, 0.04);
       this.scene.environment = this.envRT.texture;
-      this.scene.environmentIntensity = 0.95;
+      this.scene.environmentIntensity = 0.55;
 
       for (const g of tempGeos) g.dispose();
       for (const m of tempMats) m.dispose();
@@ -644,12 +644,12 @@ export class GalaxyView {
     this.surfaceSky.visible = false;
     this.scene.add(this.surfaceSky);
 
-    this.scene.add(new T.HemisphereLight(0xb5d6ff, 0x241f42, 1.15));
-    const key = new T.DirectionalLight(0xfff1d6, 1.45);
+    this.scene.add(new T.HemisphereLight(0xb5d6ff, 0x241f42, 1.0));
+    const key = new T.DirectionalLight(0xfff1d6, 1.32);
     key.position.set(180, 260, 140);
     this.scene.add(key);
 
-    const coreLight = new T.PointLight(0xffb866, 5.5, 1100, 0.42);
+    const coreLight = new T.PointLight(0xffb866, 3.8, 1100, 0.42);
     coreLight.position.set(0, 6, 0);
     this.scene.add(coreLight);
   }
@@ -819,8 +819,8 @@ export class GalaxyView {
               vec3 outer = vec3(0.55, 0.15, 0.72);
               vec3 c = mix(hot, mid, smoothstep(0.0, 0.45, t));
               c = mix(c, outer, smoothstep(0.45, 1.0, t));
-              float alpha = (1.0 - t) * smoothstep(0.0, 0.15, t) * swirl * 0.95;
-              gl_FragColor = vec4(c * 1.4, alpha);
+              float alpha = (1.0 - t) * smoothstep(0.0, 0.15, t) * swirl * 0.82;
+              gl_FragColor = vec4(c * 1.02, alpha);
             }
           `,
         }),
@@ -866,8 +866,8 @@ export class GalaxyView {
             float shadowMask = smoothstep(1.06, 0.94, r);
 
             // 2. Razor-sharp golden-white Einstein photon ring + inner sub-ring
-            float photonRing = exp(-pow((r - 1.05) / 0.052, 2.0)) * 1.65;
-            float subRing = exp(-pow((r - 1.17) / 0.095, 2.0)) * 0.55;
+            float photonRing = exp(-pow((r - 1.05) / 0.052, 2.0)) * 1.18;
+            float subRing = exp(-pow((r - 1.17) / 0.095, 2.0)) * 0.42;
 
             // 3. Warped upper & lower bent-light accretion arches (Gargantua lensing signature)
             // Back side of the accretion disk bends over the top (p.y > 0) and under the bottom (p.y < 0)
@@ -877,12 +877,12 @@ export class GalaxyView {
             float topBoost = p.y >= 0.0 ? 1.18 : 0.78;
             float filaments = 0.62 + 0.38 * sin(ang * 7.0 - uTime * 2.6 + r * 8.5)
                             * (0.75 + 0.25 * sin(ang * 13.0 + uTime * 1.9 - r * 12.0));
-            float bentArch = archEnv * poleWeight * topBoost * filaments * (1.05 + 0.25 * uSupermassive);
+            float bentArch = archEnv * poleWeight * topBoost * filaments * (0.95 + 0.20 * uSupermassive);
 
             // 4. Subtle refractive Einstein halo shimmer around the lensing radius
             float shimmerWave = 0.72 + 0.28 * sin(ang * 5.0 + uTime * 1.5 - r * 3.0);
-            float refractHalo = exp(-pow((r - 1.58) / 0.62, 2.0)) * smoothstep(3.5, 1.2, r) * shimmerWave * 0.34;
-            float outerCaustic = exp(-pow((r - 2.15) / 0.14, 2.0)) * shimmerWave * 0.14;
+            float refractHalo = exp(-pow((r - 1.58) / 0.62, 2.0)) * smoothstep(3.5, 1.2, r) * shimmerWave * 0.24;
+            float outerCaustic = exp(-pow((r - 2.15) / 0.14, 2.0)) * shimmerWave * 0.10;
 
             vec3 whiteHot = vec3(1.0, 0.96, 0.84);
             vec3 amberGold = vec3(1.0, 0.56, 0.16);
@@ -891,7 +891,7 @@ export class GalaxyView {
             vec3 lightCol = vec3(0.0);
             lightCol += whiteHot * photonRing * doppler;
             lightCol += mix(whiteHot, amberGold, 0.55) * subRing * doppler;
-            lightCol += mix(amberGold, whiteHot, smoothstep(1.55, 1.08, r)) * bentArch * 1.35 * doppler;
+            lightCol += mix(amberGold, whiteHot, smoothstep(1.55, 1.08, r)) * bentArch * 1.02 * doppler;
             lightCol += mix(amberGold, deepViolet, smoothstep(1.35, 2.45, r)) * (refractHalo + outerCaustic);
 
             // Combine opaque black shadow core with luminous lensed rings & arches
@@ -1010,7 +1010,7 @@ export class GalaxyView {
 
       const sun = new T.Mesh(
         new T.IcosahedronGeometry(sys.sunRadius, 3),
-        new T.MeshBasicMaterial({ color: new T.Color(sys.color).multiplyScalar(1.36), toneMapped: false }),
+        new T.MeshBasicMaterial({ color: new T.Color(sys.color).multiplyScalar(1.18), toneMapped: false }),
       );
       sysGroup.add(sun);
 
@@ -1018,12 +1018,12 @@ export class GalaxyView {
         map: this.glowTex,
         color: sys.coronaColor,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.56,
         blending: T.AdditiveBlending,
         depthWrite: false,
       });
       const corona = new T.Sprite(coronaMat);
-      const baseCoronaScale = sys.sunRadius * 6.5;
+      const baseCoronaScale = sys.sunRadius * 4.8;
       corona.scale.setScalar(baseCoronaScale);
       sysGroup.add(corona);
       this.sunCoronas.push({
@@ -1071,7 +1071,7 @@ export class GalaxyView {
           blending: T.AdditiveBlending,
           uniforms: {
             uColor: { value: new T.Color(b.palette.atmo) },
-            uIntensity: { value: 0.86 },
+            uIntensity: { value: 0.56 },
           },
           vertexShader: `
             varying vec3 vNormal;
@@ -1090,7 +1090,7 @@ export class GalaxyView {
             varying vec3 vViewDir;
             void main() {
               float fresnel = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewDir)), 0.0), 3.0);
-              gl_FragColor = vec4(uColor * uIntensity, fresnel * 0.72);
+              gl_FragColor = vec4(uColor * uIntensity, fresnel * 0.62);
             }
           `,
         }),
@@ -1264,9 +1264,9 @@ export class GalaxyView {
       buildShipGeometry(),
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.34,
-        metalness: 0.52,
-        envMapIntensity: 1.15,
+        roughness: 0.58,
+        metalness: 0.42,
+        envMapIntensity: 0.36,
         flatShading: true,
       }),
       520,
@@ -1442,10 +1442,10 @@ export class GalaxyView {
     const hullMat = new T.MeshStandardMaterial({
       color: 0x334155,
       emissive: 0x0b1a2e,
-      emissiveIntensity: 0.42,
-      roughness: 0.38,
-      metalness: 0.74,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.24,
+      roughness: 0.60,
+      metalness: 0.48,
+      envMapIntensity: 0.36,
       flatShading: true,
     });
     const accentMat = new T.MeshBasicMaterial({
@@ -1549,10 +1549,10 @@ export class GalaxyView {
     const hullMat = new T.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x0b1a2e,
-      emissiveIntensity: 0.48,
-      roughness: 0.34,
-      metalness: 0.72,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.26,
+      roughness: 0.58,
+      metalness: 0.48,
+      envMapIntensity: 0.38,
       flatShading: true,
     });
     const thrusterMat = new T.MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false });
@@ -2091,66 +2091,66 @@ export class GalaxyView {
       color: 0x4b607e,
       emissive: 0x162338,
       emissiveMap: hullTex,
-      emissiveIntensity: 0.56,
-      roughness: 0.46,
-      metalness: 0.68,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.38,
+      roughness: 0.64,
+      metalness: 0.42,
+      envMapIntensity: 0.34,
     });
     const floorDeckMat = new T.MeshStandardMaterial({
       map: floorTex,
       color: 0x3c4f6b,
       emissive: 0x121e31,
       emissiveMap: floorTex,
-      emissiveIntensity: 0.58,
-      roughness: 0.56,
-      metalness: 0.62,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.38,
+      roughness: 0.72,
+      metalness: 0.36,
+      envMapIntensity: 0.32,
     });
     const ribFrameMat = new T.MeshStandardMaterial({
       color: 0x2f405c,
       emissive: 0x111e33,
-      emissiveIntensity: 0.5,
-      roughness: 0.4,
-      metalness: 0.78,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.34,
+      roughness: 0.60,
+      metalness: 0.48,
+      envMapIntensity: 0.36,
       flatShading: true,
     });
     const consoleTrimMat = new T.MeshStandardMaterial({
       color: 0x4e6686,
       emissive: 0x19283f,
-      emissiveIntensity: 0.48,
-      roughness: 0.38,
-      metalness: 0.74,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.32,
+      roughness: 0.58,
+      metalness: 0.46,
+      envMapIntensity: 0.38,
       flatShading: true,
     });
     const bowMat = new T.MeshStandardMaterial({
       color: 0x2e4058,
       emissive: 0x0b182c,
-      emissiveIntensity: 0.44,
-      roughness: 0.42,
-      metalness: 0.76,
-      envMapIntensity: 1.15,
+      emissiveIntensity: 0.28,
+      roughness: 0.62,
+      metalness: 0.50,
+      envMapIntensity: 0.40,
       flatShading: true,
     });
     this.bridgeHoloTrimMat = new T.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.57,
       depthWrite: false,
       toneMapped: false,
     });
     this.bridgeAmberTrimMat = new T.MeshBasicMaterial({
       color: 0xf59e0b,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.57,
       depthWrite: false,
       toneMapped: false,
     });
     const holoGlassMat = new T.MeshBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.13,
+      opacity: 0.08,
       blending: T.AdditiveBlending,
       depthWrite: false,
       side: T.DoubleSide,
@@ -2161,12 +2161,12 @@ export class GalaxyView {
       toneMapped: false,
     });
 
-    // Dedicated local cockpit interior lighting so metallic bevels, ribs & controls always shine cleanly in deep space
-    const consoleBounceLight = new T.PointLight(0x7dd3fc, 2.3, 4.6, 1.4);
+    // Dedicated local cockpit interior lighting calmed ~55% so satin titanium bevels read crisply without glare
+    const consoleBounceLight = new T.PointLight(0x7dd3fc, 1.04, 4.6, 1.4);
     consoleBounceLight.position.set(0, -0.15, -0.82);
     this.shipBridgeGroup.add(consoleBounceLight);
 
-    const cabinFillLight = new T.PointLight(0xffb86b, 1.35, 4.6, 1.4);
+    const cabinFillLight = new T.PointLight(0xffb86b, 0.60, 4.6, 1.4);
     cabinFillLight.position.set(0, 0.56, 0.55);
     this.shipBridgeGroup.add(cabinFillLight);
 
@@ -2586,7 +2586,7 @@ export class GalaxyView {
       color: 0x38bdf8,
       wireframe: true,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.46,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -2594,7 +2594,7 @@ export class GalaxyView {
     this.bridgeHoloCoreMat = new T.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.09,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -2602,7 +2602,7 @@ export class GalaxyView {
     this.bridgeHoloRingMat = new T.MeshBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.50,
       blending: T.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -2610,7 +2610,7 @@ export class GalaxyView {
     this.bridgeHoloScanMat = new T.MeshBasicMaterial({
       color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.34,
       side: T.DoubleSide,
       blending: T.AdditiveBlending,
       depthWrite: false,
@@ -2651,7 +2651,7 @@ export class GalaxyView {
       new T.MeshBasicMaterial({
         color: 0x38bdf8,
         transparent: true,
-        opacity: 0.11,
+        opacity: 0.07,
         side: T.DoubleSide,
         blending: T.AdditiveBlending,
         depthWrite: false,
@@ -2677,7 +2677,7 @@ export class GalaxyView {
       map: glareTex,
       color: 0xbbe6ff,
       transparent: true,
-      opacity: 0.06,
+      opacity: 0.025,
       blending: T.AdditiveBlending,
       depthWrite: false,
       side: T.DoubleSide,
@@ -3275,7 +3275,7 @@ export class GalaxyView {
       if (this.calm) {
         if (!sc.lastCalm) {
           sc.corona.scale.setScalar(sc.baseScale);
-          sc.mat.opacity = 0.86;
+          sc.mat.opacity = 0.56;
           sc.lastCalm = true;
         }
       } else {
@@ -3283,8 +3283,8 @@ export class GalaxyView {
         const wave =
           Math.sin(this.time * sc.speed + sc.phase) * 0.65 +
           Math.sin(this.time * sc.speed * 1.73 + sc.phase * 2.1) * 0.35;
-        sc.corona.scale.setScalar(sc.baseScale * (1.0 + wave * 0.085));
-        sc.mat.opacity = 0.82 + wave * 0.12;
+        sc.corona.scale.setScalar(sc.baseScale * (1.0 + wave * 0.06));
+        sc.mat.opacity = 0.52 + wave * 0.06;
       }
     }
 
@@ -3857,9 +3857,9 @@ export class GalaxyView {
           this.shipBridgeGroup.quaternion.copy(qLook).invert();
 
           // Animate subtle holographic trim pulse, amber telemetry, radar sweep & yoke feel
-          const holoPulse = 0.8 + 0.15 * Math.sin(this.time * 3.1);
+          const holoPulse = 0.52 + 0.09 * Math.sin(this.time * 3.1);
           this.bridgeHoloTrimMat.opacity = holoPulse;
-          this.bridgeAmberTrimMat.opacity = 0.78 + 0.16 * Math.sin(this.time * 2.3 + 1.3);
+          this.bridgeAmberTrimMat.opacity = 0.50 + 0.10 * Math.sin(this.time * 2.3 + 1.3);
           this.bridgeRadarSweep.rotation.z -= dt * (this.calm ? 0.25 : 1.45);
           this.bridgeYokeGroup.rotation.z = this.calm
             ? 0
@@ -3898,8 +3898,8 @@ export class GalaxyView {
             for (let i = 0; i < this.bridgeLedsData.length; i++) {
               const led = this.bridgeLedsData[i];
               const pulse = this.calm
-                ? 0.85
-                : 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(this.time * led.speed + led.phase));
+                ? 0.68
+                : 0.32 + 0.42 * (0.5 + 0.5 * Math.sin(this.time * led.speed + led.phase));
               col.copy(led.baseCol).multiplyScalar(pulse);
               this.bridgeLedMesh.setColorAt(i, col);
             }
