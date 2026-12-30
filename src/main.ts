@@ -42,19 +42,57 @@ const canvas = $('#c') as HTMLCanvasElement;
 const hud = $('#hud');
 const menu = $('#menu');
 
+// Promote #toast to document.body so Title Screen & Modal notifications are never hidden inside #hud[hidden]
+const toastPortal = document.getElementById('toast');
+if (toastPortal && toastPortal.parentElement !== document.body) {
+  document.body.appendChild(toastPortal);
+}
+
+let hideGlobalTip: () => void = () => {};
+let checkGlobalTipTarget: () => void = () => {};
+
 function initGlobalTooltips(): void {
   const tipEl = document.getElementById('global-tip');
   if (!tipEl) return;
 
   let activeTarget: HTMLElement | null = null;
 
+  const isTargetInvalid = (target: HTMLElement): boolean => {
+    if (!target.isConnected) return true;
+    if ((target as HTMLButtonElement).disabled || target.matches(':disabled')) return true;
+    if (target.getAttribute('aria-disabled') === 'true') return true;
+    if (target.hidden || target.closest('[hidden]') !== null) return true;
+    if (target.getClientRects().length === 0) return true;
+    return false;
+  };
+
   const hideTip = () => {
     activeTarget = null;
     tipEl.hidden = true;
     tipEl.style.opacity = '0';
+    tipEl.textContent = '';
+  };
+
+  hideGlobalTip = hideTip;
+  checkGlobalTipTarget = () => {
+    if (!activeTarget) return;
+    if (isTargetInvalid(activeTarget)) {
+      hideTip();
+      return;
+    }
+    const text = activeTarget.getAttribute('data-tip');
+    if (!text) {
+      hideTip();
+    } else if (tipEl.textContent !== text) {
+      tipEl.textContent = text;
+    }
   };
 
   const showTip = (target: HTMLElement) => {
+    if (isTargetInvalid(target)) {
+      hideTip();
+      return;
+    }
     const text = target.getAttribute('data-tip');
     if (!text) {
       hideTip();
@@ -88,7 +126,9 @@ function initGlobalTooltips(): void {
 
   const findTipTarget = (node: EventTarget | null): HTMLElement | null => {
     if (!(node instanceof Element)) return null;
-    return node.closest<HTMLElement>('[data-tip]:not([data-tip=""])');
+    const target = node.closest<HTMLElement>('[data-tip]:not([data-tip=""])');
+    if (!target || isTargetInvalid(target)) return null;
+    return target;
   };
 
   document.addEventListener('pointerover', (e) => {
@@ -117,8 +157,18 @@ function initGlobalTooltips(): void {
     hideTip();
   });
 
-  document.addEventListener('pointerdown', hideTip);
+  document.addEventListener('pointerdown', hideTip, { capture: true });
+  document.addEventListener('click', hideTip, { capture: true });
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape') hideTip();
+    },
+    { capture: true },
+  );
   document.addEventListener('scroll', hideTip, { capture: true, passive: true });
+  window.addEventListener('blur', hideTip);
+  window.addEventListener('resize', hideTip);
 }
 
 initGlobalTooltips();
@@ -128,6 +178,40 @@ const stellar = new StellarBridge();
 
 let sim = new Sim(2026, 6_394_500, 1);
 const view = new GalaxyView(canvas, sim);
+
+const rawEnterSurfaceView = view.enterSurfaceView.bind(view);
+const rawExitSurfaceView = view.exitSurfaceView.bind(view);
+
+view.enterSurfaceView = (simArg: Sim, planetId: number): void => {
+  if (!simArg.planets[planetId]) return;
+  hideGlobalTip();
+  if (view.shipCamFleetId >= 0 || hud.classList.contains('ship-cam')) {
+    view.exitShipCam();
+    hud.classList.remove('ship-cam');
+    $('#ship-cam-bar').hidden = true;
+  }
+  view.setFollowPlanet(-1);
+  targetMode = 'none';
+  ptr.dragOriginPlanet = -1;
+  $('#route-tip').hidden = true;
+  rawEnterSurfaceView(simArg, planetId);
+  hud.classList.toggle('surface-cam', view.surfacePlanetId >= 0);
+  updateNomadBar();
+  updateDock();
+};
+
+view.exitSurfaceView = (): void => {
+  const wasSurface = view.surfacePlanetId >= 0 || hud.classList.contains('surface-cam');
+  rawExitSurfaceView();
+  hud.classList.remove('surface-cam');
+  $('#surface-bar').hidden = true;
+  if (wasSurface) {
+    hideGlobalTip();
+    if (view.goalDist < 28) view.goalDist = 95;
+    updateNomadBar();
+    updateDock();
+  }
+};
 
 let mode: 'title' | 'spectate' | 'play' = 'title';
 let gameKind: 'persistent' | 'practice' = 'persistent';
@@ -772,6 +856,7 @@ function toggleLabels(): void {
 
 /** Set whether the HUD panels are hidden for a clean galaxy view. */
 function setHudUiHidden(next: boolean): void {
+  hideGlobalTip();
   hideHudUi = next;
   hud.classList.toggle('hud-hidden', hideHudUi);
   $('#btn-show-ui').hidden = !hideHudUi;
@@ -801,6 +886,9 @@ function focusPlanet(planetId: number, zoomDist = 135): void {
 function selectAndFocusPlanet(planetId: number, zoomDist = 135): void {
   selected.clear();
   selected.add(planetId);
+  if (view.followPlanetId >= 0 && view.followPlanetId !== planetId) {
+    view.setFollowPlanet(-1);
+  }
   if (view.surfacePlanetId >= 0) view.exitSurfaceView();
   focusPlanet(planetId, zoomDist);
   snd.fx('select');
@@ -1109,6 +1197,7 @@ function updateMyWorldsPanel(): void {
 // ---- Mandatory Wallet Confirmation Popup ----
 stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
   new Promise<boolean>((resolve) => {
+    hideGlobalTip();
     signing = true;
     const modal = $('#wallet-modal');
     $('#wm-net').textContent = req.network;
@@ -1126,6 +1215,7 @@ stellar.onConfirmPrompt = (req: WalletPromptRequest) =>
     modal.hidden = false;
 
     const finish = (ok: boolean) => {
+      hideGlobalTip();
       modal.hidden = true;
       signing = false;
       resolve(ok);
@@ -1193,6 +1283,20 @@ stellar.onChainSnapshot = (snap) => {
   // Always keep the live galaxy up to date in title, spectator, AND persistent play!
   if (stellar.status.mode === 'contract' && (mode !== 'play' || gameKind === 'persistent')) {
     sim.applyOnChainSnapshot(snap.ledger, snap.totalBattles, snap.planets, snap.fleets, snap.motherships, snap.stations);
+    const me = myAddr();
+    for (const fl of sim.fleets) {
+      if (fl.isStealth && !fl.revealed && fl.owner === me && (!fl.saltHex || fl.ships <= 0)) {
+        const commitLower = fl.commitHash?.toLowerCase();
+        const sec =
+          (commitLower ? stealthSecrets.find((s) => s.commitHash.toLowerCase() === commitLower) : undefined) ??
+          stealthSecrets.find((s) => s.toPlanet === fl.toPlanet);
+        if (sec) {
+          fl.saltHex = sec.saltHex;
+          if (sec.ships > 0) fl.ships = sec.ships;
+          if (!fl.commitHash && sec.commitHash) fl.commitHash = sec.commitHash;
+        }
+      }
+    }
     if (snap.commander && mode === 'play') {
       const cmd = sim.commanders.get(myAddr());
       if (cmd) {
@@ -1247,15 +1351,32 @@ function rememberStealthSecret(sec: StealthSecret): void {
   persistStealthSecrets();
 }
 
+/** Reset all transient camera sub-modes (Ship Bridge, Surface, Follow, Station/Target preview) cleanly. */
+function resetCameraModes(): void {
+  hideGlobalTip();
+  view.exitShipCam();
+  view.exitSurfaceView();
+  view.setFollowPlanet(-1);
+  view.setPreviewRoute(-1, -1, 0);
+  view.setStationBuildMode(false, '');
+  targetMode = 'none';
+  ptr.down = false;
+  ptr.dragOriginPlanet = -1;
+  hud.classList.remove('ship-cam', 'surface-cam');
+  $('#ship-cam-bar').hidden = true;
+  $('#surface-bar').hidden = true;
+  $('#route-tip').hidden = true;
+}
+
 // ---- Match Lifecycle ----
 function enterSpectatorMode(): void {
   snd.start();
-  view.exitSurfaceView();
+  resetCameraModes();
+  setHudUiHidden(false);
   mode = 'spectate';
   gameKind = 'persistent';
   stellar.practiceLocalOnly = false;
   paused = false;
-  targetMode = 'none';
   selected.clear();
   seenSpectatorEventIds.clear();
   feedItems.length = 0;
@@ -1270,6 +1391,8 @@ function enterSpectatorMode(): void {
   $('#feed').hidden = false;
   $('#tc').hidden = true;
   $('#spectate-bar').hidden = false;
+  $('#nomad-bar').hidden = true;
+  lastNomadKey = 'hidden';
   $('#hint').textContent =
     'Spectator Mode · Left-drag Pan · Right-drag Orbit · Scroll Zoom · Click planet to inspect · Double-click (or click Surface View) to land';
   const claimed = sim.planets.filter((p) => p.faction !== 0).length;
@@ -1302,6 +1425,21 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   let homeId = candidateSim.homeworldForFaction(playerFaction);
   let homeName = candidateSim.planets[homeId].def.name;
 
+  if (
+    kind === 'persistent' &&
+    stellar.status.mode === 'contract' &&
+    sim.planets[homeId]?.owner &&
+    sim.planets[homeId]?.owner !== addr
+  ) {
+    const freeHome =
+      sim.planets.find((p) => p.owner === null && p.def.biome !== 4) ??
+      sim.planets.find((p) => p.owner === null);
+    if (freeHome) {
+      homeId = freeHome.id;
+      homeName = freeHome.def.name;
+    }
+  }
+
   let alreadyJoinedWithPlanets = false;
   let joinTxHash: string | undefined;
 
@@ -1320,13 +1458,18 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
     // Require explicit wallet confirmation to claim your homeworld & enter the galaxy!
     const res = await stellar.confirmAndJoinGalaxy(playerFaction, homeId, homeName);
     if (!res.ok) {
-      toast(res.rejected ? 'Join cancelled in wallet.' : res.error || 'Could not confirm join TX', 3);
+      toast(res.rejected ? 'Join cancelled in wallet.' : res.error || 'Could not confirm join TX', 3.4);
       return;
     }
     joinTxHash = res.txHash;
     sim = candidateSim;
+    if (kind === 'persistent' && stellar.status.mode === 'contract') {
+      enrolledFaction = playerFaction;
+    }
   }
 
+  resetCameraModes();
+  setHudUiHidden(false);
   snd.playing = true;
   paused = false;
   admiralBusy = false;
@@ -1336,7 +1479,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
   selected.clear();
   feedItems.length = 0;
 
-  hud.classList.remove('spectating');
+  hud.classList.remove('spectating', 'ship-cam', 'surface-cam');
   $('#tl').hidden = false;
   $('#res').hidden = false;
   $('#tr').hidden = false;
@@ -1412,8 +1555,7 @@ async function startNewMatch(kind: 'persistent' | 'practice' = 'persistent'): Pr
 }
 
 function returnToTitle(): void {
-  (view as { exitShipCam?: () => void }).exitShipCam?.();
-  view.exitSurfaceView();
+  resetCameraModes();
   mode = 'title';
   stellar.practiceLocalOnly = false;
   paused = false;
@@ -1422,7 +1564,13 @@ function returnToTitle(): void {
   hud.hidden = true;
   hud.classList.remove('spectating', 'ship-cam', 'surface-cam');
   $('#ship-cam-bar').hidden = true;
+  $('#surface-bar').hidden = true;
   $('#spectate-bar').hidden = true;
+  $('#nomad-bar').hidden = true;
+  lastNomadKey = 'hidden';
+  $('#dock').hidden = true;
+  bannerUntilMs = 0;
+  $('#banner').classList.remove('on');
   selected.clear();
   showTitleMenu();
   if (stellar.status.contractId) void stellar.fetchContractGalaxy();
@@ -1566,9 +1714,7 @@ async function issueDeployStation(x: number, z: number): Promise<void> {
   const selectedId = [...selected][0];
   const origin = ownedPlanets.find((p) => p.id === selectedId) ?? ownedPlanets[0];
   const sys = sim.systems[origin.def.systemId];
-  const liveSys = (
-    view as { getSystemLivePos?: (sysId: number) => { x: number; z: number } | null | undefined }
-  ).getSystemLivePos?.(origin.def.systemId);
+  const liveSys = view.getSystemLivePos(origin.def.systemId);
   let contractX = Math.round(x);
   let contractZ = Math.round(z);
   if (sys && liveSys) {
@@ -1621,8 +1767,11 @@ async function issueCancelFleet(fleetId: number): Promise<void> {
     toast('Fleet is no longer eligible for recall.', 2.4);
     return;
   }
-  const originPlanet = sim.planets[f.fromPlanet];
-  const originName = originPlanet ? originPlanet.def.name : `P#${f.fromPlanet}`;
+  const origFrom = f.fromPlanet;
+  const origTo = f.toPlanet;
+  const preRecallPos = view.getFleetLivePos(f.id) ?? undefined;
+  const originPlanet = sim.planets[origFrom];
+  const originName = originPlanet ? originPlanet.def.name : `P#${origFrom}`;
   const returnLedgers = Math.max(1, sim.ledger - f.startLedger);
   signing = true;
   try {
@@ -1632,9 +1781,20 @@ async function issueCancelFleet(fleetId: number): Promise<void> {
       toast(res.rejected ? 'Fleet recall cancelled.' : res.error || 'Recall failed', 2.8);
       return;
     }
-    const livePos = (
-      view as { getFleetWorldPos?: (id: number) => { x: number; y: number; z: number } | undefined }
-    ).getFleetWorldPos?.(f.id);
+    const curFleet = sim.fleets.find((fl) => fl.id === f.id && fl.owner === owner);
+    const livePos =
+      (curFleet && curFleet.fromPlanet === origFrom ? view.getFleetLivePos(f.id) : null) ?? preRecallPos;
+    if (curFleet && curFleet.fromPlanet === origTo && curFleet.toPlanet === origFrom) {
+      // On-chain snapshot already reversed the fleet during TX confirmation — preserve turnaround point!
+      curFleet.recalledFromPos = curFleet.recalledFromPos ?? livePos;
+      snd.fx('dispatch');
+      toast(
+        `Fleet #${f.id} recalled — returning to ${originName} in ~${Math.max(1, curFleet.arriveLedger - sim.ledger)} ledgers`,
+        3.2,
+      );
+      updateShipCamHud();
+      return;
+    }
     const cancelled = sim.cancelFleet(owner, f.id, livePos);
     if (cancelled.error) {
       snd.fx('no');
@@ -1761,15 +1921,23 @@ async function issueAstralBoost(planetId: number): Promise<void> {
   }
 }
 
-async function issueRevealStealth(): Promise<void> {
+const revealingFleetIds = new Set<number>();
+
+async function issueRevealStealth(fleetId?: number): Promise<void> {
   if (signing) return;
-  const readyFleet = sim.fleets.find(
-    (f) => f.isStealth && !f.revealed && f.owner === myAddr() && f.arriveLedger <= sim.ledger,
-  );
+  const me = myAddr();
+  const readyFleet =
+    fleetId !== undefined
+      ? sim.fleets.find(
+          (f) => f.id === fleetId && f.isStealth && !f.revealed && f.owner === me && f.arriveLedger <= sim.ledger,
+        )
+      : sim.fleets.find((f) => f.isStealth && !f.revealed && f.owner === me && f.arriveLedger <= sim.ledger);
   if (!readyFleet) {
     toast('No arrived stealth fleets waiting to reveal.');
     return;
   }
+  if (revealingFleetIds.has(readyFleet.id)) return;
+
   const fleetCommit = readyFleet.commitHash?.toLowerCase();
   let secretIdx = fleetCommit
     ? stealthSecrets.findIndex((s) => s.commitHash.toLowerCase() === fleetCommit)
@@ -1778,9 +1946,9 @@ async function issueRevealStealth(): Promise<void> {
     secretIdx = stealthSecrets.findIndex((s) => s.toPlanet === readyFleet.toPlanet);
   }
   const sec = secretIdx >= 0 ? stealthSecrets[secretIdx] : undefined;
-  const strikeShips = sec ? sec.ships : readyFleet.ships;
-  const strikeSalt = sec ? sec.saltHex : readyFleet.saltHex || '';
-  if (!strikeSalt) {
+  const strikeShips = sec && sec.ships > 0 ? sec.ships : readyFleet.ships;
+  const strikeSalt = sec?.saltHex || readyFleet.saltHex || '';
+  if (!strikeSalt || strikeShips <= 0) {
     toast('Missing local salt for this stealth fleet.');
     return;
   }
@@ -1790,60 +1958,65 @@ async function issueRevealStealth(): Promise<void> {
   const prevOwner = targetPlanet?.owner ?? null;
   const pname = targetPlanet?.def.name || `P#${targetId}`;
 
-  const res = await stellar.confirmAndRevealStealth(readyFleet.id, pname, strikeShips, strikeSalt);
-  if (!res.ok) {
-    toast(res.rejected ? 'Reveal cancelled.' : res.error || 'Reveal TX failed');
-    return;
-  }
-
-  if (secretIdx >= 0) {
-    stealthSecrets.splice(secretIdx, 1);
-    persistStealthSecrets();
-  }
-
-  // Pull authoritative battle result from Soroban immediately when connected to contract
-  if (stellar.status.mode === 'contract' && gameKind === 'persistent') {
-    await stellar.fetchContractGalaxy();
-  }
-
-  // Local resolution fallback if fleet is still pending in local sim state
-  const stillPending = sim.fleets.find((f) => f.id === readyFleet.id);
-  if (stillPending) {
-    stillPending.ships = strikeShips;
-    stillPending.isStealth = false;
-    stillPending.revealed = true;
-    sim.resolveArrivalsAt(sim.ledger, true);
-  }
-  drainSimEvents();
-  updateDock();
-
-  const afterPlanet = sim.planets[targetId];
-  if (afterPlanet) {
-    if (afterPlanet.owner === myAddr() && prevOwner !== myAddr()) {
-      snd.fx('capture');
-      banner(
-        `◈ Stealth Strike at ${pname}: CAPTURED!`,
-        `${strikeShips} cloaked ships took the world · ${afterPlanet.ships} garrison holding`,
-        4.2,
-      );
-      toast(`◈ Stealth Strike at ${pname}: CAPTURED! (${afterPlanet.ships} holding)`, 3.6);
-    } else if (prevOwner === myAddr() && afterPlanet.owner === myAddr()) {
-      snd.fx('reinforce');
-      banner(
-        `◈ Stealth Reinforcements at ${pname}`,
-        `+${strikeShips} ships joined garrison (${afterPlanet.ships} total)`,
-        3.6,
-      );
-      toast(`◈ Stealth fleet reinforced ${pname} (+${strikeShips} ships)`, 3.2);
-    } else {
-      snd.fx('repel');
-      banner(
-        `◈ Stealth Strike at ${pname}: Repelled`,
-        `${strikeShips} attackers defeated · ${afterPlanet.ships} defenders left`,
-        4.2,
-      );
-      toast(`◈ Stealth Strike at ${pname}: Repelled (${afterPlanet.ships} defenders left)`, 3.6);
+  revealingFleetIds.add(readyFleet.id);
+  try {
+    const res = await stellar.confirmAndRevealStealth(readyFleet.id, pname, strikeShips, strikeSalt);
+    if (!res.ok) {
+      toast(res.rejected ? 'Reveal cancelled.' : res.error || 'Reveal TX failed');
+      return;
     }
+
+    if (secretIdx >= 0) {
+      stealthSecrets.splice(secretIdx, 1);
+      persistStealthSecrets();
+    }
+
+    // Pull authoritative battle result from Soroban immediately when connected to contract
+    if (stellar.status.mode === 'contract' && gameKind === 'persistent') {
+      await stellar.fetchContractGalaxy();
+    }
+
+    // Local resolution fallback if fleet is still pending in local sim state
+    const stillPending = sim.fleets.find((f) => f.id === readyFleet.id);
+    if (stillPending) {
+      stillPending.ships = strikeShips;
+      stillPending.isStealth = false;
+      stillPending.revealed = true;
+      sim.resolveArrivalsAt(sim.ledger, true);
+    }
+    drainSimEvents();
+    updateDock();
+
+    const afterPlanet = sim.planets[targetId];
+    if (afterPlanet) {
+      if (afterPlanet.owner === myAddr() && prevOwner !== myAddr()) {
+        snd.fx('capture');
+        banner(
+          `◈ Stealth Strike at ${pname}: CAPTURED!`,
+          `${strikeShips} cloaked ships took the world · ${afterPlanet.ships} garrison holding`,
+          4.2,
+        );
+        toast(`◈ Stealth Strike at ${pname}: CAPTURED! (${afterPlanet.ships} holding)`, 3.6);
+      } else if (prevOwner === myAddr() && afterPlanet.owner === myAddr()) {
+        snd.fx('reinforce');
+        banner(
+          `◈ Stealth Reinforcements at ${pname}`,
+          `+${strikeShips} ships joined garrison (${afterPlanet.ships} total)`,
+          3.6,
+        );
+        toast(`◈ Stealth fleet reinforced ${pname} (+${strikeShips} ships)`, 3.2);
+      } else {
+        snd.fx('repel');
+        banner(
+          `◈ Stealth Strike at ${pname}: Repelled`,
+          `${strikeShips} attackers defeated · ${afterPlanet.ships} defenders left`,
+          4.2,
+        );
+        toast(`◈ Stealth Strike at ${pname}: Repelled (${afterPlanet.ships} defenders left)`, 3.6);
+      }
+    }
+  } finally {
+    revealingFleetIds.delete(readyFleet.id);
   }
 }
 
@@ -1872,10 +2045,7 @@ async function issueCrankArrivals(): Promise<void> {
 
 function drainSimEvents(): void {
   const evs = sim.events.splice(0, sim.events.length);
-  const canAutoFocus =
-    mode === 'play' &&
-    view.surfacePlanetId < 0 &&
-    ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) < 0;
+  const canAutoFocus = mode === 'play' && view.surfacePlanetId < 0 && view.shipCamFleetId < 0;
   let arrivalPlanetId = -1;
   for (const ev of evs) {
     handleEvent(ev);
@@ -2085,13 +2255,23 @@ function buildFactionPicker(locked: boolean): HTMLElement {
 }
 
 function openMenu(mid: boolean, card: HTMLElement): void {
-  hud.classList.remove('spectating');
+  hideGlobalTip();
+  ptr.down = false;
+  ptr.dragOriginPlanet = -1;
+  $('#route-tip').hidden = true;
+  if (!mid) {
+    hud.classList.remove('spectating', 'ship-cam', 'surface-cam');
+    $('#ship-cam-bar').hidden = true;
+    $('#surface-bar').hidden = true;
+  }
   menu.className = mid ? 'on mid' : 'on';
   menu.replaceChildren(card);
 }
 function closeMenu(): void {
+  hideGlobalTip();
   menu.className = '';
   menu.replaceChildren();
+  hud.classList.toggle('spectating', mode === 'spectate');
 }
 
 function refreshTitleStatus(): void {
@@ -2956,6 +3136,13 @@ function showAdmiralModal(back: () => void): void {
 
 function showVictoryMenu(winnerFaction: FactionId, reason: 'supremacy' | 'relics'): void {
   paused = true;
+  if (view.shipCamFleetId >= 0 || hud.classList.contains('ship-cam')) {
+    exitShipBridge();
+  }
+  if (view.surfacePlanetId >= 0 || hud.classList.contains('surface-cam')) {
+    view.exitSurfaceView();
+  }
+  targetMode = 'none';
   const won = winnerFaction === playerFaction;
   const card = el('div', 'card');
 
@@ -3087,10 +3274,8 @@ function buildActionButtons(): void {
   });
 }
 
-type FollowView = { followPlanetId?: number; setFollowPlanet?: (id: number) => void };
-
 function syncFollowButton(pid: number): void {
-  const followId = (view as FollowView).followPlanetId ?? -1;
+  const followId = view.followPlanetId;
   const followBtn = $('#btn-follow');
   const isFollowing = followId === pid;
   followBtn.classList.toggle('armed', isFollowing);
@@ -3100,23 +3285,18 @@ function syncFollowButton(pid: number): void {
 function toggleFollowSelectedPlanet(): void {
   const pid = [...selected][0];
   if (pid === undefined) return;
-  const fv = view as FollowView;
-  const nextId = fv.followPlanetId === pid ? -1 : pid;
-  fv.setFollowPlanet?.(nextId);
+  const nextId = view.followPlanetId === pid ? -1 : pid;
+  view.setFollowPlanet(nextId);
   updateDock();
 }
 
 function updateDock(): void {
   hud.classList.toggle('surface-cam', view.surfacePlanetId >= 0);
   const selectedId = [...selected][0];
-  (view as { setStationBuildMode?: (active: boolean, ownerAddr: string, originPlanetId?: number) => void }).setStationBuildMode?.(
-    mode === 'play' && targetMode === 'station',
-    myAddr(),
-    selectedId,
-  );
+  view.setStationBuildMode(mode === 'play' && targetMode === 'station', myAddr(), selectedId);
   const dock = $('#dock');
   const pid = selectedId;
-  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  const inShipCam = view.shipCamFleetId >= 0;
   if (pid === undefined || inShipCam || (mode !== 'play' && mode !== 'spectate')) {
     dock.hidden = true;
     return;
@@ -3214,7 +3394,7 @@ let lastNomadKey = '';
 function updateNomadBar(): void {
   const bar = $('#nomad-bar');
   const dockOpen = !$('#dock').hidden;
-  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  const inShipCam = view.shipCamFleetId >= 0;
   if (mode !== 'play' || view.surfacePlanetId >= 0 || inShipCam) {
     if (lastNomadKey !== 'hidden') {
       bar.hidden = true;
@@ -3290,31 +3470,55 @@ function updateNomadBar(): void {
 }
 
 function enterShipBridge(fleetId: number): void {
-  (view as { enterShipCam?: (id: number) => void }).enterShipCam?.(fleetId);
-  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
+  const f = sim.fleets.find((fl) => fl.id === fleetId);
+  if (!f) return;
+  if (mode === 'play' && f.isStealth && !f.revealed && f.owner === myAddr() && f.arriveLedger <= sim.ledger) {
+    void issueRevealStealth(f.id);
+    return;
+  }
+  hideGlobalTip();
+  if (view.surfacePlanetId >= 0 || hud.classList.contains('surface-cam')) {
+    view.exitSurfaceView();
+  }
+  view.setFollowPlanet(-1);
+  targetMode = 'none';
+  ptr.dragOriginPlanet = -1;
+  $('#route-tip').hidden = true;
+  view.setPreviewRoute(-1, -1, 0);
+  view.setStationBuildMode(false, '');
+  view.enterShipCam(fleetId);
+  const inShipCam = view.shipCamFleetId >= 0;
+  hud.classList.remove('surface-cam');
+  $('#surface-bar').hidden = true;
   hud.classList.toggle('ship-cam', inShipCam);
   snd.fx('select');
+  updateNomadBar();
   updateDock();
   updateShipCamHud();
 }
 
 function exitShipBridge(): void {
-  (view as { exitShipCam?: () => void }).exitShipCam?.();
-  const inShipCam = ((view as { shipCamFleetId?: number }).shipCamFleetId ?? -1) >= 0;
-  hud.classList.toggle('ship-cam', inShipCam);
+  hideGlobalTip();
+  view.exitShipCam();
+  hud.classList.remove('ship-cam');
   $('#ship-cam-bar').hidden = true;
+  updateNomadBar();
   updateDock();
 }
 
 function updateShipCamHud(): void {
   const bar = $('#ship-cam-bar');
-  const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+  const fid = view.shipCamFleetId;
   const f = fid >= 0 ? sim.fleets.find((fl) => fl.id === fid) : undefined;
-  const inShipCam = fid >= 0 && Boolean(f);
+  if (fid >= 0 && !f) {
+    view.exitShipCam();
+  }
+  const inShipCam = view.shipCamFleetId >= 0 && Boolean(f);
   hud.classList.toggle('ship-cam', inShipCam);
   if (!inShipCam || !f) {
     if (!bar.hidden) {
       bar.hidden = true;
+      updateNomadBar();
       updateDock();
     }
     return;
@@ -3511,6 +3715,8 @@ function updateHudFrame(): void {
       node.className = `f-tag ${item.kind}`;
       node.style.transform = `translate(${item.x | 0}px, ${item.y | 0}px) translate(-50%, -100%)`;
       node.textContent = item.label;
+      node.onpointerdown = null;
+      node.onpointerup = null;
       node.onclick = null;
     }
   } else {
@@ -3523,11 +3729,12 @@ function updateHudFrame(): void {
       if (!proj.visible) { node.style.display = 'none'; continue; }
       const remNum = Math.ceil(f.arriveLedger - sim.smoothLedger);
       const remLabel = remNum <= 0 ? 'NOW' : `${remNum}L`;
-      node.style.display = 'block';
-      node.className = 'f-tag';
-      node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
       const isStealth = Boolean(f.isStealth && !f.revealed);
       const isMine = f.owner === myAddr();
+      const isArrivedMineStealth = mode === 'play' && isStealth && isMine && f.arriveLedger <= sim.ledger;
+      node.style.display = 'block';
+      node.className = isArrivedMineStealth ? 'f-tag stealth-ready' : 'f-tag';
+      node.style.transform = `translate(${proj.x | 0}px, ${proj.y | 0}px) translate(-50%, -100%)`;
       const fleetWho = isMine
         ? 'You'
         : f.owner.startsWith('G') && f.owner.length > 10
@@ -3536,14 +3743,24 @@ function updateHudFrame(): void {
       node.style.setProperty('--c', isStealth ? '#c084fc' : f.mission === 1 ? '#38bdf8' : FACTIONS[f.faction].color);
       node.textContent = isStealth
         ? isMine
-          ? `${fleetWho} · ◈ [${f.ships}] · ${remLabel}`
+          ? `${fleetWho} · ◈ [${f.ships}] · ${isArrivedMineStealth ? 'REVEAL' : remLabel}`
           : `${fleetWho} · ◈ ??? · ${remLabel}`
         : f.mission === 1
           ? `${fleetWho} · ◎ ${f.ships} · ${remLabel}`
           : `${fleetWho} · ⚔ ${f.ships} · ${remLabel}`;
+      node.onpointerdown = (ev) => {
+        ev.stopPropagation();
+      };
+      node.onpointerup = (ev) => {
+        ev.stopPropagation();
+      };
       node.onclick = (ev) => {
         ev.stopPropagation();
         if (mode !== 'play' && mode !== 'spectate') return;
+        if (f.isStealth && !f.revealed && f.owner === myAddr() && f.arriveLedger <= sim.ledger) {
+          void issueRevealStealth(f.id);
+          return;
+        }
         enterShipBridge(f.id);
       };
     }
@@ -3668,7 +3885,7 @@ addEventListener('pointerup', (e) => {
   }
   if (btn === 0 && !wasMoved) {
     if (mode === 'play' && targetMode === 'station') {
-      const pt = typeof (view as any).pickSpacePoint === 'function' ? (view as any).pickSpacePoint(e.clientX, e.clientY) : null;
+      const pt = view.pickSpacePoint(e.clientX, e.clientY);
       targetMode = 'none';
       updateDock();
       if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.z)) {
@@ -3692,9 +3909,21 @@ addEventListener('pointerup', (e) => {
       return;
     }
     targetMode = 'none';
-    const pickedFleetId = (view as { pickFleet?: (x: number, y: number) => number }).pickFleet?.(e.clientX, e.clientY) ?? -1;
+    const pickedFleetId = view.pickFleet(e.clientX, e.clientY);
     if (pickedFleetId >= 0) {
-      enterShipBridge(pickedFleetId);
+      const pickedFleet = sim.fleets.find((fl) => fl.id === pickedFleetId);
+      if (
+        mode === 'play' &&
+        pickedFleet &&
+        pickedFleet.isStealth &&
+        !pickedFleet.revealed &&
+        pickedFleet.owner === myAddr() &&
+        pickedFleet.arriveLedger <= sim.ledger
+      ) {
+        void issueRevealStealth(pickedFleet.id);
+      } else {
+        enterShipBridge(pickedFleetId);
+      }
       return;
     }
     if (hit >= 0) {
@@ -3735,11 +3964,13 @@ addEventListener('contextmenu', (e) => { if (mode === 'play' || mode === 'specta
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || signing) return;
   if (e.code === 'Escape') {
-    const shipCamId = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
-    if (shipCamId >= 0) { exitShipBridge(); }
-    else if (view.surfacePlanetId >= 0) { view.exitSurfaceView(); updateDock(); }
+    if (view.shipCamFleetId >= 0 || hud.classList.contains('ship-cam')) { exitShipBridge(); }
+    else if (view.surfacePlanetId >= 0 || hud.classList.contains('surface-cam')) { view.exitSurfaceView(); }
     else if (targetMode !== 'none') { targetMode = 'none'; updateDock(); }
-    else if (mode === 'spectate') { returnToTitle(); }
+    else if (mode === 'spectate') {
+      if (menu.classList.contains('on')) { paused = false; closeMenu(); }
+      else returnToTitle();
+    }
     else if (mode === 'play') {
       if (paused) { paused = false; closeMenu(); }
       else showPauseMenu();
@@ -3766,8 +3997,7 @@ addEventListener('keydown', (e) => {
   else if (e.code === 'KeyL') { toggleLabels(); }
   else if (e.code === 'KeyH') { toggleHudUi(); }
   else if (e.code === 'KeyF') {
-    const shipCamId = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
-    if (view.surfacePlanetId < 0 && shipCamId < 0) toggleFollowSelectedPlanet();
+    if (view.surfacePlanetId < 0 && view.shipCamFleetId < 0) toggleFollowSelectedPlanet();
   }
   else if (mode === 'play' && e.code.startsWith('Digit')) {
     const n = Number(e.code.slice(5));
@@ -3801,10 +4031,10 @@ $('#btn-surface').onclick = () => {
   updateDock();
 };
 $('#btn-follow').onclick = () => toggleFollowSelectedPlanet();
-$('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); updateDock(); };
+$('#btn-exit-surface').onclick = () => { view.exitSurfaceView(); };
 $('#btn-exit-ship-cam').onclick = () => exitShipBridge();
 $('#btn-recall-fleet').onclick = () => {
-  const fid = (view as { shipCamFleetId?: number }).shipCamFleetId ?? -1;
+  const fid = view.shipCamFleetId;
   if (fid >= 0) void issueCancelFleet(fid);
 };
 const astralPill = document.querySelector<HTMLElement>('.res-pill.astral');
@@ -3890,6 +4120,9 @@ function frame(now: number): void {
     }
   }
 
+  // Ensure #global-tip never lingers if its target became hidden, detached, or disabled
+  checkGlobalTipTarget();
+
   // Wall-clock banner/toast expiry at frame top so notifications can never stick
   if (toastUntilMs > 0 && now >= toastUntilMs) {
     toastUntilMs = 0;
@@ -3944,7 +4177,23 @@ setInterval(() => {
   if (mode === 'spectate') void loadSpectatorEvents();
 }, 15_000);
 
-(window as any).qa = { get sim() { return sim; }, get view() { return view; }, get stellar() { return stellar; }, get selected() { return selected; } };
+(window as any).qa = {
+  get sim() {
+    return sim;
+  },
+  get view() {
+    return view;
+  },
+  get stellar() {
+    return stellar;
+  },
+  get selected() {
+    return selected;
+  },
+  enterShipBridge,
+  exitShipBridge,
+  issueRevealStealth,
+};
 
 document.body.classList.toggle('calm', view.calm);
 buildActionButtons();

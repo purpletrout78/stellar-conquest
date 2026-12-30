@@ -1084,6 +1084,10 @@ export class Sim {
       if (raw instanceof Uint8Array || Array.isArray(raw)) {
         return Array.from(raw as ArrayLike<number>, (b) => (Number(b) & 0xff).toString(16).padStart(2, '0')).join('');
       }
+      if (ArrayBuffer.isView(raw)) {
+        const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        return Array.from(bytes, (b) => (b & 0xff).toString(16).padStart(2, '0')).join('');
+      }
       if (typeof raw === 'string') {
         const s = raw.trim().toLowerCase();
         if (/^[0-9a-f]{64}$/.test(s)) return s;
@@ -1137,10 +1141,19 @@ export class Sim {
       const startLedger = Number(f.start_ledger);
       const arriveLedger = Number(f.arrive_ledger);
       const isStealth = Boolean(f.is_stealth);
-      const commitHash = decodeCommitHash(f.commit_hash);
+      const decodedCommitHash = decodeCommitHash(f.commit_hash);
 
-      // Match existing fleet by on-chain ID or optimistic local dispatch
+      // Match existing fleet by on-chain ID, unique stealth commitment hash, or optimistic local dispatch
       let matchIdx = prevFleets.findIndex((pf, idx) => !usedPrevIdx.has(idx) && pf.id === id);
+      if (matchIdx < 0 && isStealth && decodedCommitHash) {
+        matchIdx = prevFleets.findIndex(
+          (pf, idx) =>
+            !usedPrevIdx.has(idx) &&
+            pf.isStealth &&
+            Boolean(pf.commitHash) &&
+            pf.commitHash!.toLowerCase() === decodedCommitHash.toLowerCase(),
+        );
+      }
       if (matchIdx < 0) {
         matchIdx = prevFleets.findIndex(
           (pf, idx) =>
@@ -1148,7 +1161,7 @@ export class Sim {
             pf.owner === owner &&
             pf.fromPlanet === fromPlanet &&
             pf.toPlanet === toPlanet &&
-            Math.abs(pf.startLedger - startLedger) <= 2,
+            Math.abs(pf.startLedger - startLedger) <= 6,
         );
       }
       const prevMatch = matchIdx >= 0 ? prevFleets[matchIdx] : undefined;
@@ -1168,13 +1181,25 @@ export class Sim {
             )
           : { hit: null, lossFraction: 0 };
 
+      const chainShips = Number(f.ships);
+      const preservedShips =
+        isStealth && prevMatch && prevMatch.ships > 0 && (Boolean(prevMatch.saltHex) || chainShips === 0)
+          ? prevMatch.ships
+          : chainShips;
+      const commitHash = decodedCommitHash || (isStealth ? prevMatch?.commitHash : undefined);
+      const saltHex = isStealth ? prevMatch?.saltHex : undefined;
+
+      if (id >= this.nextFleetId) {
+        this.nextFleetId = id + 1;
+      }
+
       const mapped: FleetSim = {
         id,
         owner,
         faction,
         fromPlanet,
         toPlanet,
-        ships: Number(f.ships),
+        ships: preservedShips,
         mission: (Number(f.mission) as FleetMission) || 0,
         startLedger,
         arriveLedger,
@@ -1184,10 +1209,11 @@ export class Sim {
         hazardLoss: hazard.lossFraction,
         isStealth,
         commitHash,
-        saltHex: prevMatch?.saltHex,
+        saltHex,
         revealed: !isStealth,
         readyNotified: prevMatch?.readyNotified,
         txHash: prevMatch?.txHash,
+        recalledFromPos: prevMatch?.recalledFromPos,
       };
 
       // 5. Emit dispatch event for newly launched fleets so spectators & rivals see live ship launches

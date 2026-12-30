@@ -365,6 +365,25 @@ export class StellarBridge {
     }
   }
 
+  /**
+   * Poll Soroban RPC until a newly funded Friendbot account is indexed (up to 8 × 750ms ≈ 6s max).
+   * Permanently prevents join_galaxy or delegated AI transactions from failing immediately after funding.
+   */
+  private async waitForRpcAccount(addr: string, maxAttempts = 8, intervalMs = 750): Promise<Account | null> {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const acct = await this.rpcServer.getAccount(addr);
+        this.rpcConnected = true;
+        return acct;
+      } catch {
+        if (attempt < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, intervalMs));
+        }
+      }
+    }
+    return null;
+  }
+
   async ensureDelegatedAgentKey(): Promise<{ publicKey: string; secret: string; funded: boolean }> {
     if (!this.agentKeypair) {
       const saved = this.readStorage(STORAGE_AGENT_SECRET);
@@ -388,10 +407,14 @@ export class StellarBridge {
     try {
       await this.horizon.loadAccount(publicKey);
       funded = true;
+      await this.waitForRpcAccount(publicKey, 8, 750);
     } catch {
       try {
         const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(publicKey)}`);
         funded = resp.ok;
+        if (funded) {
+          await this.waitForRpcAccount(publicKey, 8, 750);
+        }
       } catch {
         funded = false;
       }
@@ -489,12 +512,19 @@ export class StellarBridge {
     }
   }
 
+  async connectSessionWallet(fundIfNeeded = true): Promise<{ address: string; funded: boolean; error?: string }> {
+    return this.ensureTestnetSession(fundIfNeeded);
+  }
+
   async ensureTestnetSession(fundIfNeeded = true): Promise<{ address: string; funded: boolean; error?: string }> {
     if (!this.sessionKeypair) {
       this.sessionKeypair = Keypair.random();
       this.writeStorage(STORAGE_SECRET, this.sessionKeypair.secret());
     }
     const pub = this.sessionKeypair.publicKey();
+    if (this.ownerAddress !== pub) {
+      this.xlmBalance = '0';
+    }
     this.ownerAddress = pub;
     this.walletKind = 'session';
 
@@ -504,14 +534,23 @@ export class StellarBridge {
       if (Number(bal) < 10) {
         try {
           const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(pub)}`);
-          funded = resp.ok;
-          await this.refreshBalance(pub);
+          if (resp.ok) {
+            funded = true;
+          } else {
+            const recheckBal = await this.refreshBalance(pub);
+            funded = Number(recheckBal) >= 10;
+          }
+          if (funded) {
+            await this.waitForRpcAccount(pub, 8, 750);
+            await this.refreshBalance(pub);
+          }
         } catch (e: any) {
           this.emitStatus();
           return { address: pub, funded: false, error: e?.message || 'Friendbot unreachable' };
         }
       } else {
         funded = true;
+        await this.waitForRpcAccount(pub, 8, 750);
       }
     }
 
@@ -526,7 +565,11 @@ export class StellarBridge {
       this.xlmBalance = native ? Number(native.balance).toFixed(1) : '0';
       this.emitStatus();
       return this.xlmBalance;
-    } catch {
+    } catch (e: any) {
+      if (e?.response?.status === 404 || /not found/i.test(String(e?.message || ''))) {
+        this.xlmBalance = '0';
+        this.emitStatus();
+      }
       return this.xlmBalance;
     }
   }
@@ -1025,7 +1068,7 @@ export class StellarBridge {
       if (!agentAccount) {
         const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(agentPub)}`).catch(() => null);
         if (resp?.ok) {
-          agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+          agentAccount = await this.waitForRpcAccount(agentPub, 8, 750);
         }
       }
       if (!agentAccount) {
@@ -1053,7 +1096,7 @@ export class StellarBridge {
 
       const simRes = await this.rpcServer.simulateTransaction(built);
       if (!rpc.Api.isSimulationSuccess(simRes)) {
-        return { ok: false, error: (simRes as any).error || 'Soroban guardrail rejected order' };
+        return { ok: false, error: this.formatSorobanError((simRes as any).error, 'execute_doctrine_order') };
       }
 
       const assembled = rpc.assembleTransaction(built, simRes).build();
@@ -1066,7 +1109,8 @@ export class StellarBridge {
 
       for (let i = 0; i < 16; i++) {
         await new Promise((r) => setTimeout(r, 1100));
-        const check = await this.rpcServer.getTransaction(sent.hash);
+        const check = await this.rpcServer.getTransaction(sent.hash).catch(() => null);
+        if (!check) continue;
         if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
           const ledger = check.ledger || this.latestLedger;
           const rec: TxRecord = {
@@ -1117,7 +1161,7 @@ export class StellarBridge {
       if (!agentAccount) {
         const resp = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(agentPub)}`).catch(() => null);
         if (resp?.ok) {
-          agentAccount = await this.rpcServer.getAccount(agentPub).catch(() => null);
+          agentAccount = await this.waitForRpcAccount(agentPub, 8, 750);
         }
       }
       if (!agentAccount) {
@@ -1141,7 +1185,7 @@ export class StellarBridge {
 
       const simRes = await this.rpcServer.simulateTransaction(built);
       if (!rpc.Api.isSimulationSuccess(simRes)) {
-        return { ok: false, error: (simRes as any).error || 'Soroban neural admiral rejected turn' };
+        return { ok: false, error: this.formatSorobanError((simRes as any).error, 'execute_neural_admiral_turn') };
       }
 
       const neuralResult = simRes.result?.retval ? Number(scValToNative(simRes.result.retval)) : 0;
@@ -1159,7 +1203,8 @@ export class StellarBridge {
 
       for (let i = 0; i < 16; i++) {
         await new Promise((r) => setTimeout(r, 1100));
-        const check = await this.rpcServer.getTransaction(sent.hash);
+        const check = await this.rpcServer.getTransaction(sent.hash).catch(() => null);
+        if (!check) continue;
         if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
           const ledger = check.ledger || this.latestLedger;
           const rec: TxRecord = {
@@ -1314,6 +1359,72 @@ export class StellarBridge {
     });
   }
 
+  private isTransientRpcOrSeqError(msg: string): boolean {
+    return /failed to fetch|fetch failed|networkerror|network request failed|load failed|timeout|timed out|502|503|504|429|rate limit|too many requests|txbadseq|bad[_\s-]?seq|sequence|account not found|econnreset|try again/i.test(
+      msg,
+    );
+  }
+
+  private formatSorobanError(raw: unknown, operation: string): string {
+    const msg = String((raw as any)?.message ?? raw ?? 'Soroban transaction failed').trim();
+    if (!msg) return `Soroban transaction failed (${operation}).`;
+
+    if (msg.includes('UnexpectedSize')) {
+      return 'Contract version mismatch — verify Soroban Contract ID and hard-refresh.';
+    }
+    if (/429|rate limit|too many requests/i.test(msg)) {
+      return 'Soroban Testnet RPC is temporarily rate-limited — wait a few seconds and retry.';
+    }
+    if (/failed to fetch|fetch failed|networkerror|network request failed|load failed|502|503|504|timeout|timed out|econnreset/i.test(msg)) {
+      return 'Transient Stellar Testnet RPC connection error — check network and retry in a moment.';
+    }
+    if (/txbadseq|bad[_\s-]?seq|sequence/i.test(msg)) {
+      return 'Account sequence lag on Stellar Testnet — wait 1 ledger (~4s) and retry.';
+    }
+    if (/account not found/i.test(msg)) {
+      return 'Wallet account is still indexing on Soroban Testnet RPC (or unfunded) — wait a few seconds and retry.';
+    }
+
+    const contractErrMatch = msg.match(/Error\(Contract,\s*#(\d+)\)/i);
+    if (contractErrMatch) {
+      const code = Number(contractErrMatch[1]);
+      const contractMessages: Record<number, string> = {
+        1: 'Galaxy contract is already initialized.',
+        2: 'Galaxy contract is not initialized yet.',
+        3: 'Unauthorized signer for this commander or fleet.',
+        4: 'Target world not found on-chain.',
+        5: 'World is no longer under your command on-chain — syncing galaxy state.',
+        6: 'All candidate homeworlds are already claimed on-chain (use Nomad Mothership).',
+        7: 'Commander not enrolled on-chain yet — claim a homeworld first.',
+        8: 'Insufficient on-chain resources (harvest or wait 1 ledger).',
+        9: 'Insufficient garrison ships on-chain (at least 1 ship must remain).',
+        10: 'Invalid structure upgrade kind.',
+        11: 'Maximum upgrade tier or station limit reached on-chain.',
+        12: 'Origin and destination must be different.',
+        13: 'World has already been surveyed.',
+        14: 'Fleet already arrived or no longer exists on-chain — syncing galaxy state.',
+        15: 'Stealth reveal proof mismatch (SHA-256 salt/ships check failed).',
+        16: 'Stealth fleet has not reached its on-chain arrival ledger yet — wait 1 ledger.',
+        17: 'AI Admiral doctrine is currently inactive on-chain.',
+        18: 'AI Admiral doctrine TTL expired — re-arm in AI Admiral panel.',
+        19: 'AI Admiral epoch spending cap reached.',
+        20: 'Nomad Mothership warp is on cooldown — wait a few ledgers.',
+        21: 'You still control worlds on-chain — Nomad Mothership requires 0 worlds.',
+        22: 'No active Nomad Mothership found on-chain.',
+        23: 'Station coordinates are outside the anchor world perimeter.',
+      };
+      if (contractMessages[code]) return contractMessages[code];
+      return `Soroban contract rule rejected ${operation} (Contract Error #${code}).`;
+    }
+
+    if (/Error\(Auth,/i.test(msg)) {
+      return 'Soroban authorization check failed — verify your active wallet matches the commander.';
+    }
+
+    const firstLine = msg.split('\n')[0].replace(/\s+/g, ' ').trim();
+    return firstLine.length > 140 ? `${firstLine.slice(0, 137)}…` : firstLine;
+  }
+
   private async executeAction(opts: {
     title: string;
     operation: string;
@@ -1376,23 +1487,58 @@ export class StellarBridge {
     try {
       // 2A. Soroban Smart Contract Invocation
       if (this.contractId && opts.contractArgs.length >= 0) {
-        const account = await this.rpcServer.getAccount(this.ownerAddress);
-        const contract = new Contract(this.contractId);
-        const built = new TransactionBuilder(account, {
-          fee: '10000',
-          networkPassphrase: this.passphrase,
-        })
-          .addOperation(contract.call(opts.operation, ...opts.contractArgs))
-          .setTimeout(30)
-          .build();
+        let account = await this.rpcServer.getAccount(this.ownerAddress).catch(() => null);
+        if (!account) {
+          account = await this.waitForRpcAccount(this.ownerAddress, 6, 750);
+        }
+        if (!account) {
+          throw new Error(
+            'Account not found on Soroban Testnet RPC — still indexing after funding, wait a few seconds and retry.',
+          );
+        }
 
-        const simRes = await this.rpcServer.simulateTransaction(built);
+        const contract = new Contract(this.contractId);
+        const buildContractTx = (acct: Account) =>
+          new TransactionBuilder(acct, {
+            fee: '10000',
+            networkPassphrase: this.passphrase,
+          })
+            .addOperation(contract.call(opts.operation, ...opts.contractArgs))
+            .setTimeout(30)
+            .build();
+
+        let built = buildContractTx(account);
+        let simRes: rpc.Api.SimulateTransactionResponse;
+        try {
+          simRes = await this.rpcServer.simulateTransaction(built);
+          if (!rpc.Api.isSimulationSuccess(simRes)) {
+            const firstErr = String((simRes as any).error || '');
+            if (this.isTransientRpcOrSeqError(firstErr)) {
+              await new Promise((r) => setTimeout(r, 750));
+              const refreshedAcct = await this.rpcServer.getAccount(this.ownerAddress).catch(() => null);
+              if (refreshedAcct) built = buildContractTx(refreshedAcct);
+              simRes = await this.rpcServer.simulateTransaction(built);
+            }
+          }
+        } catch (simErr: any) {
+          const errMsg = String(simErr?.message || simErr || '');
+          if (!this.isTransientRpcOrSeqError(errMsg)) {
+            throw new Error(this.formatSorobanError(simErr, opts.operation));
+          }
+          await new Promise((r) => setTimeout(r, 750));
+          const refreshedAcct = await this.rpcServer.getAccount(this.ownerAddress).catch(() => null);
+          if (refreshedAcct) built = buildContractTx(refreshedAcct);
+          try {
+            simRes = await this.rpcServer.simulateTransaction(built);
+          } catch (retryErr: any) {
+            throw new Error(this.formatSorobanError(retryErr, opts.operation));
+          }
+        }
+
         if (!rpc.Api.isSimulationSuccess(simRes)) {
+          void this.fetchContractGalaxy();
           const rawErr = String((simRes as any).error || 'Soroban simulation failed');
-          const hint = rawErr.includes('UnexpectedSize')
-            ? ' (Contract version mismatch — verify VITE_STELLAR_CONTRACT_ID is set to CAER37GSHOQSLGTX6KVJG24IFRUYWYW7N5I6W52ADRGNQDRQ72FMYQOD and hard-refresh.)'
-            : '';
-          throw new Error(`${rawErr}${hint}`);
+          throw new Error(this.formatSorobanError(rawErr, opts.operation));
         }
         const assembled = rpc.assembleTransaction(built, simRes).build();
 
@@ -1417,11 +1563,18 @@ export class StellarBridge {
         rec.url = explorerTxUrl(sent.hash);
         this.onTxUpdate(rec);
 
-        if (sent.status === 'ERROR') throw new Error('Rejected by Soroban RPC');
+        if (sent.status === 'ERROR') {
+          void this.fetchContractGalaxy();
+          const errDetail = String((sent as any).errorResult?.result?.()?.switch?.()?.name || '');
+          throw new Error(
+            this.formatSorobanError(errDetail || 'Account sequence lag or rejected by Soroban RPC', opts.operation),
+          );
+        }
 
         for (let i = 0; i < 16; i++) {
           await new Promise((r) => setTimeout(r, 1100));
-          const check = await this.rpcServer.getTransaction(sent.hash);
+          const check = await this.rpcServer.getTransaction(sent.hash).catch(() => null);
+          if (!check) continue;
           if (check.status === rpc.Api.GetTransactionStatus.SUCCESS) {
             rec.status = 'confirmed';
             rec.ledger = check.ledger || this.latestLedger;
@@ -1431,7 +1584,8 @@ export class StellarBridge {
             return { ok: true, txHash: sent.hash, ledger: rec.ledger };
           }
           if (check.status === rpc.Api.GetTransactionStatus.FAILED) {
-            throw new Error('Transaction failed on ledger');
+            void this.fetchContractGalaxy();
+            throw new Error('Transaction failed during Soroban ledger execution — galaxy state refreshed.');
           }
         }
         rec.status = 'confirmed';
@@ -1481,7 +1635,7 @@ export class StellarBridge {
       return { ok: true, txHash: submitted.hash, ledger: rec.ledger };
     } catch (e: any) {
       rec.status = 'failed';
-      rec.error = e?.message || 'Transaction failed';
+      rec.error = this.formatSorobanError(e, opts.operation);
       this.onTxUpdate(rec);
       return { ok: false, error: rec.error };
     }

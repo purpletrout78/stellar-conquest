@@ -1,5 +1,9 @@
 import * as T from 'three';
-import { FACTIONS, STATION_MAX_RANGE } from './defs';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BIOMES, FACTIONS, STATION_MAX_RANGE } from './defs';
 import {
   GALAXY_RADIUS,
   getBlackHoleOrbitPos,
@@ -7,6 +11,7 @@ import {
   getStationOrbitPos,
   getStationSystemRadius,
   getSystemOrbitPos,
+  samplePlanetTerrain,
   type BlackHoleBlueprint,
   type StarSystemBlueprint,
 } from './galaxy';
@@ -97,6 +102,29 @@ interface CapturedStarOrbit {
   n: number;       // Keplerian mean angular motion (rad/s)
 }
 
+interface SunCoronaVis {
+  corona: T.Sprite;
+  mat: T.SpriteMaterial;
+  baseScale: number;
+  phase: number;
+  speed: number;
+  lastCalm: boolean;
+}
+
+interface PlanetExtraVis {
+  cloudMesh: T.Mesh | null;
+  cloudSpeed: number;
+  cityGroup: T.Group;
+  cityMat: T.ShaderMaterial;
+  lastCityFaction: number;
+}
+
+interface BridgeLedData {
+  baseCol: T.Color;
+  phase: number;
+  speed: number;
+}
+
 const m4 = new T.Matrix4();
 const q4 = new T.Quaternion();
 const v1 = new T.Vector3();
@@ -112,6 +140,9 @@ const qLook = new T.Quaternion();
 const shipEuler = new T.Euler(0, 0, 0, 'YXZ');
 const col = new T.Color();
 const BUILD_AMBER = new T.Color(0xf59e0b);
+const HOLO_CYAN_TINT = new T.Color(0x38bdf8);
+const HOLO_WHITE_TINT = new T.Color(0xe0f2fe);
+const KEY_LIGHT_DIR = new T.Vector3(180, 260, 140).normalize();
 const FACTION_COLS = FACTIONS.map((f) => new T.Color(f.hex));
 
 function mergeStaticGeos(geos: T.BufferGeometry[]): T.BufferGeometry {
@@ -167,8 +198,17 @@ export class GalaxyView {
   hitMeshes: T.Object3D[] = [];
   blackHoleVis: BlackHoleVis[] = [];
   private systemGroups: T.Group[] = [];
+  private sunCoronas: SunCoronaVis[] = [];
+  private planetExtras: PlanetExtraVis[] = [];
   private bhOrbitStars!: T.Points;
   private bhStarOrbits: CapturedStarOrbit[] = [];
+
+  private composer: EffectComposer | null = null;
+  private renderPass: RenderPass | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private outputPass: OutputPass | null = null;
+  private envRT: T.WebGLRenderTarget | null = null;
+  private cityScaleUniform = { value: Math.max(1, innerHeight) * 0.5 };
 
   camTarget = new T.Vector3(0, 0, 0);
   camGoal = new T.Vector3(0, 0, 0);
@@ -196,6 +236,15 @@ export class GalaxyView {
   private bridgeBeaconMat!: T.MeshBasicMaterial;
   private bridgeRadarSweep!: T.Mesh;
   private bridgeYokeGroup!: T.Group;
+  private bridgeHoloGlobe!: T.Mesh;
+  private bridgeHoloOrbitRing!: T.Group;
+  private bridgeHoloScanRing!: T.Mesh;
+  private bridgeHoloGlobeMat!: T.MeshBasicMaterial;
+  private bridgeHoloCoreMat!: T.MeshBasicMaterial;
+  private bridgeHoloRingMat!: T.MeshBasicMaterial;
+  private bridgeHoloScanMat!: T.MeshBasicMaterial;
+  private bridgeLedMesh!: T.InstancedMesh;
+  private bridgeLedsData: BridgeLedData[] = [];
   private savedCamFov = 48;
   private savedCamNear = 0.25;
   private shipCamExitBlend = 0;
@@ -256,7 +305,7 @@ export class GalaxyView {
   constructor(public canvas: HTMLCanvasElement, sim: Sim) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
 
     this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
@@ -264,11 +313,257 @@ export class GalaxyView {
     this.systemsRef = sim.systems;
     this.blackHolesRef = sim.blackHoles;
 
+    this.buildSpaceEnvironment();
     this.buildSkyAndLights();
     this.buildSpiralGalaxy(sim);
     this.buildPools();
     this.buildShipBridge();
+    this.buildComposer();
     this.resize();
+  }
+
+  private buildComposer(): void {
+    try {
+      const w = Math.max(1, innerWidth);
+      const h = Math.max(1, innerHeight);
+      const dpr = this.renderer.getPixelRatio();
+      const maxSamples = this.renderer.capabilities.isWebGL2
+        ? Math.min(4, this.renderer.capabilities.maxSamples || 0)
+        : 0;
+      const rt = new T.WebGLRenderTarget(Math.max(1, Math.floor(w * dpr)), Math.max(1, Math.floor(h * dpr)), {
+        type: T.HalfFloatType,
+        samples: maxSamples,
+      });
+      const composer = new EffectComposer(this.renderer, rt);
+      composer.setPixelRatio(dpr);
+      composer.setSize(w, h);
+
+      const renderPass = new RenderPass(this.scene, this.cam);
+      const bloomPass = new UnrealBloomPass(new T.Vector2(w, h), this.calm ? 0.18 : 0.36, 0.55, 0.96);
+      const outputPass = new OutputPass();
+
+      composer.addPass(renderPass);
+      composer.addPass(bloomPass);
+      composer.addPass(outputPass);
+
+      this.composer = composer;
+      this.renderPass = renderPass;
+      this.bloomPass = bloomPass;
+      this.outputPass = outputPass;
+    } catch {
+      this.composer = null;
+      this.renderPass = null;
+      this.bloomPass = null;
+      this.outputPass = null;
+    }
+  }
+
+  private renderActiveScene(targetScene: T.Scene, targetCam: T.Camera, isSurface: boolean): void {
+    if (this.composer && this.renderPass && this.bloomPass && this.outputPass) {
+      this.renderPass.scene = targetScene;
+      this.renderPass.camera = targetCam;
+      if (isSurface) {
+        this.bloomPass.strength = this.calm ? 0.14 : 0.2;
+        this.bloomPass.threshold = 1.06;
+        this.bloomPass.radius = 0.45;
+      } else {
+        this.bloomPass.strength = this.calm ? 0.18 : 0.36;
+        this.bloomPass.threshold = 0.96;
+        this.bloomPass.radius = 0.55;
+      }
+      this.composer.render();
+      return;
+    }
+    this.renderer.render(targetScene, targetCam);
+  }
+
+  private buildSpaceEnvironment(): void {
+    try {
+      const pmrem = new T.PMREMGenerator(this.renderer);
+      const envScene = new T.Scene();
+      const tempGeos: T.BufferGeometry[] = [];
+      const tempMats: T.Material[] = [];
+
+      // Deep indigo cosmic dome with subtle galactic plane nebula band for realistic horizon reflections
+      const domeGeo = new T.SphereGeometry(20, 24, 16);
+      const domeMat = new T.ShaderMaterial({
+        side: T.BackSide,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+        `,
+        fragmentShader: `
+          varying vec3 vDir;
+          void main() {
+            vec3 d = normalize(vDir);
+            vec3 nadir = vec3(0.03, 0.04, 0.10);
+            vec3 zenith = vec3(0.05, 0.08, 0.20);
+            vec3 base = mix(nadir, zenith, smoothstep(-0.85, 0.85, d.y));
+            float band = exp(-pow(d.y * 3.2, 2.0));
+            vec3 galBand = mix(vec3(0.09, 0.18, 0.36), vec3(0.20, 0.12, 0.28), 0.5 + 0.5 * d.x);
+            base += galBand * band * 0.72;
+            gl_FragColor = vec4(base, 1.0);
+          }
+        `,
+      });
+      tempGeos.push(domeGeo);
+      tempMats.push(domeMat);
+      envScene.add(new T.Mesh(domeGeo, domeMat));
+
+      const addLobe = (
+        radius: number,
+        pos: [number, number, number],
+        hex: number,
+        intensity: number,
+        opacity = 1.0,
+      ) => {
+        const g = new T.SphereGeometry(radius, 14, 10);
+        const m = new T.MeshBasicMaterial({
+          color: new T.Color(hex).multiplyScalar(intensity),
+          transparent: opacity < 1,
+          opacity,
+          blending: opacity < 1 ? T.AdditiveBlending : T.NormalBlending,
+          depthWrite: opacity >= 1,
+        });
+        tempGeos.push(g);
+        tempMats.push(m);
+        const mesh = new T.Mesh(g, m);
+        mesh.position.set(pos[0], pos[1], pos[2]);
+        envScene.add(mesh);
+      };
+
+      // Warm golden sun lobe aligned with key directional light (180, 260, 140)
+      addLobe(2.4, [6.2, 8.8, 4.9], 0xffdfa8, 2.6);
+      addLobe(4.8, [6.2, 8.8, 4.9], 0xffb866, 0.85, 0.45);
+
+      // Cool cyan nebula lobe opposite key for crisp starlight metallic contrast
+      addLobe(5.8, [-8.8, 3.6, -6.2], 0x38bdf8, 1.25, 0.65);
+      addLobe(4.2, [-4.2, -2.4, 8.4], 0x818cf8, 0.85, 0.55);
+
+      // Subtle grazing starlight rim highlights for sleek titanium hull bevel glints
+      addLobe(1.45, [9.6, 1.4, -7.2], 0xdbeafe, 1.9);
+      addLobe(1.3, [-6.4, 7.6, 7.4], 0xe0f2fe, 1.65);
+      addLobe(2.2, [0.4, -5.2, -9.4], 0xfdba74, 0.95, 0.55);
+
+      this.envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.95;
+
+      for (const g of tempGeos) g.dispose();
+      for (const m of tempMats) m.dispose();
+      pmrem.dispose();
+    } catch {
+      this.envRT = null;
+    }
+  }
+
+  private makePlanetCloudTex(): T.CanvasTexture {
+    const w = 256;
+    const h = 128;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+
+    const hash3 = (ix: number, iy: number, iz: number): number => {
+      let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647);
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const noise3 = (x: number, y: number, z: number): number => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const iz = Math.floor(z);
+      const fx = x - ix;
+      const fy = y - iy;
+      const fz = z - iz;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const uz = fz * fz * (3 - 2 * fz);
+      const c000 = hash3(ix, iy, iz);
+      const c100 = hash3(ix + 1, iy, iz);
+      const c010 = hash3(ix, iy + 1, iz);
+      const c110 = hash3(ix + 1, iy + 1, iz);
+      const c001 = hash3(ix, iy, iz + 1);
+      const c101 = hash3(ix + 1, iy, iz + 1);
+      const c011 = hash3(ix, iy + 1, iz + 1);
+      const c111 = hash3(ix + 1, iy + 1, iz + 1);
+      const x00 = c000 + (c100 - c000) * ux;
+      const x10 = c010 + (c110 - c010) * ux;
+      const x01 = c001 + (c101 - c001) * ux;
+      const x11 = c011 + (c111 - c011) * ux;
+      const y0 = x00 + (x10 - x00) * uy;
+      const y1 = x01 + (x11 - x01) * uy;
+      return y0 + (y1 - y0) * uz;
+    };
+    const fbm = (x: number, y: number, z: number): number =>
+      noise3(x, y, z) * 0.52 +
+      noise3(x * 2.03 + 11.4, y * 2.03 - 7.1, z * 2.03 + 3.7) * 0.27 +
+      noise3(x * 4.11 - 5.2, y * 4.11 + 13.8, z * 4.11 - 9.3) * 0.14 +
+      noise3(x * 8.17 + 19.1, y * 8.17 - 4.6, z * 8.17 + 14.2) * 0.07;
+
+    for (let py = 0; py < h; py++) {
+      const v = (py + 0.5) / h;
+      const phi = v * Math.PI;
+      const sinP = Math.sin(phi);
+      const cosP = Math.cos(phi);
+      const swirl = 0.48 * Math.sin(phi * 3.0);
+      for (let px = 0; px < w; px++) {
+        const u = px / w;
+        const theta = u * Math.PI * 2 + swirl;
+        const sx = sinP * Math.cos(theta);
+        const sy = cosP;
+        const sz = sinP * Math.sin(theta);
+        const w0 = noise3(sx * 2.2 + 4.1, sy * 2.2, sz * 2.2 - 2.3) - 0.5;
+        const n = fbm(sx * 2.6 + w0 * 0.85, sy * 3.4, sz * 2.6 - w0 * 0.85);
+        const alpha = T.MathUtils.smoothstep(n, 0.49, 0.78);
+        const idx = (py * w + px) * 4;
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = Math.round(alpha * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = T.RepeatWrapping;
+    tex.wrapT = T.ClampToEdgeWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
+    return tex;
+  }
+
+  private makeCanopyGlareTex(): T.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d')!;
+    // Soft corner specular sheen fading smoothly to zero toward center so zero hard edges show
+    const g = ctx.createRadialGradient(12, 12, 2, 12, 12, 118);
+    g.addColorStop(0, 'rgba(210, 240, 255, 0.95)');
+    g.addColorStop(0.28, 'rgba(148, 215, 255, 0.55)');
+    g.addColorStop(0.62, 'rgba(90, 175, 245, 0.14)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+
+    // Subtle angled glass micro-streak near the frame strut
+    ctx.strokeStyle = 'rgba(225, 245, 255, 0.45)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(4, 34);
+    ctx.lineTo(38, 4);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(165, 224, 255, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(4, 58);
+    ctx.lineTo(62, 4);
+    ctx.stroke();
+
+    const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
+    return tex;
   }
 
   get elapsedSec(): number {
@@ -715,22 +1010,30 @@ export class GalaxyView {
 
       const sun = new T.Mesh(
         new T.IcosahedronGeometry(sys.sunRadius, 3),
-        new T.MeshBasicMaterial({ color: sys.color, toneMapped: false }),
+        new T.MeshBasicMaterial({ color: new T.Color(sys.color).multiplyScalar(1.36), toneMapped: false }),
       );
       sysGroup.add(sun);
 
-      const corona = new T.Sprite(
-        new T.SpriteMaterial({
-          map: this.glowTex,
-          color: sys.coronaColor,
-          transparent: true,
-          opacity: 0.88,
-          blending: T.AdditiveBlending,
-          depthWrite: false,
-        }),
-      );
-      corona.scale.setScalar(sys.sunRadius * 6.5);
+      const coronaMat = new T.SpriteMaterial({
+        map: this.glowTex,
+        color: sys.coronaColor,
+        transparent: true,
+        opacity: 0.88,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+      });
+      const corona = new T.Sprite(coronaMat);
+      const baseCoronaScale = sys.sunRadius * 6.5;
+      corona.scale.setScalar(baseCoronaScale);
       sysGroup.add(corona);
+      this.sunCoronas.push({
+        corona,
+        mat: coronaMat,
+        baseScale: baseCoronaScale,
+        phase: sys.id * 1.37 + 0.45,
+        speed: 1.12 + (sys.id % 5) * 0.19,
+        lastCalm: false,
+      });
 
       // Draw crisp orbit rings in local system space so they travel with the orbiting Sun
       for (const pid of sys.planetIds) {
@@ -753,9 +1056,202 @@ export class GalaxyView {
       this.scene.add(sysGroup);
     }
 
-    // 5. Compact Realistic Orbiting Planets
+    // 5. Compact Realistic Orbiting Planets + Fresnel Atmospheric Scattering, Clouds & Night-Side Colony City Lights
+    const fresnelSphereGeo = new T.SphereGeometry(1, 28, 20);
+    const cloudSphereGeo = new T.SphereGeometry(1, 24, 18);
+    const cloudTex = this.makePlanetCloudTex();
+
+    // Shared per-biome Fresnel scattering rim materials (5 total for zero shader bloat)
+    const fresnelMats = BIOMES.map(
+      (b) =>
+        new T.ShaderMaterial({
+          side: T.FrontSide,
+          transparent: true,
+          depthWrite: false,
+          blending: T.AdditiveBlending,
+          uniforms: {
+            uColor: { value: new T.Color(b.palette.atmo) },
+            uIntensity: { value: 0.86 },
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            void main() {
+              vec4 mv = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mv.xyz);
+              gl_Position = projectionMatrix * mv;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform float uIntensity;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            void main() {
+              float fresnel = pow(1.0 - max(dot(normalize(vNormal), normalize(vViewDir)), 0.0), 3.0);
+              gl_FragColor = vec4(uColor * uIntensity, fresnel * 0.72);
+            }
+          `,
+        }),
+    );
+
+    const cloudMats: Record<number, T.MeshStandardMaterial> = {
+      0: new T.MeshStandardMaterial({
+        map: cloudTex,
+        color: 0xf4f9ff,
+        transparent: true,
+        opacity: 0.44,
+        roughness: 0.9,
+        metalness: 0.0,
+        depthWrite: false,
+      }),
+      3: new T.MeshStandardMaterial({
+        map: cloudTex,
+        color: 0xdbf0ff,
+        transparent: true,
+        opacity: 0.36,
+        roughness: 0.88,
+        metalness: 0.0,
+        depthWrite: false,
+      }),
+      4: new T.MeshStandardMaterial({
+        map: cloudTex,
+        color: 0xfff2cc,
+        transparent: true,
+        opacity: 0.32,
+        roughness: 0.86,
+        metalness: 0.0,
+        depthWrite: false,
+      }),
+    };
+
+    const cityDotDir = new T.Vector3();
+    const hubDirs: T.Vector3[] = [];
     for (const bp of sim.blueprints) {
       const vis = buildPlanetVisual(bp);
+
+      // 5a. Fresnel atmospheric scattering rim halo at bp.radius * 1.14
+      const fresnelRim = new T.Mesh(fresnelSphereGeo, fresnelMats[bp.biome] || fresnelMats[0]);
+      fresnelRim.scale.setScalar(bp.radius * 1.14);
+      vis.root.add(fresnelRim);
+
+      // 5b. Drifting procedural cloud layer sphere at bp.radius * 1.045 on Terran (0), Cryo (3), and Relic (4)
+      let cloudMesh: T.Mesh | null = null;
+      let cloudSpeed = 0;
+      const pr = rng(bp.seed + 7717);
+      if (bp.biome === 0 || bp.biome === 3 || bp.biome === 4) {
+        cloudMesh = new T.Mesh(cloudSphereGeo, cloudMats[bp.biome]);
+        cloudMesh.scale.setScalar(bp.radius * 1.045);
+        cloudMesh.rotation.z = bp.tilt;
+        cloudMesh.rotation.y = pr() * Math.PI * 2;
+        cloudSpeed = bp.spin * 1.38 + (bp.biome === 0 ? 0.065 : 0.048);
+        vis.root.add(cloudMesh);
+      }
+
+      // 5c. Colony night-side city lights clustered on land (visible when p.owner !== null)
+      const cityGroup = new T.Group();
+      cityGroup.visible = false;
+      const cityRng = rng(bp.seed + 4242);
+      hubDirs.length = 0;
+      const hubCount = 5;
+      for (let hIdx = 0; hIdx < hubCount; hIdx++) {
+        let bestX = 1;
+        let bestY = 0;
+        let bestZ = 0;
+        let bestH = -99;
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const theta = cityRng() * Math.PI * 2;
+          const phi = Math.acos((cityRng() * 2 - 1) * 0.82);
+          const nx = Math.sin(phi) * Math.cos(theta);
+          const ny = Math.cos(phi);
+          const nz = Math.sin(phi) * Math.sin(theta);
+          const th = samplePlanetTerrain(nx, ny, nz, bp.seed, bp.biome);
+          if (th > bestH) {
+            bestH = th;
+            bestX = nx;
+            bestY = ny;
+            bestZ = nz;
+          }
+          if (th >= 0.01) break;
+        }
+        hubDirs.push(new T.Vector3(bestX, bestY, bestZ).normalize());
+      }
+
+      const cityPts: number[] = [];
+      const cityBrt: number[] = [];
+      const dotsPerHub = 7;
+      for (const hub of hubDirs) {
+        for (let dIdx = 0; dIdx < dotsPerHub; dIdx++) {
+          const spread = dIdx === 0 ? 0.02 : 0.06 + cityRng() * 0.22;
+          cityDotDir
+            .set(
+              hub.x + (cityRng() - 0.5) * spread * 2,
+              hub.y + (cityRng() - 0.5) * spread * 2,
+              hub.z + (cityRng() - 0.5) * spread * 2,
+            )
+            .normalize();
+          const hVal = samplePlanetTerrain(cityDotDir.x, cityDotDir.y, cityDotDir.z, bp.seed, bp.biome);
+          const rad = bp.radius * (1 + Math.max(0.005, hVal) + 0.024);
+          cityPts.push(cityDotDir.x * rad, cityDotDir.y * rad, cityDotDir.z * rad);
+          cityBrt.push(dIdx === 0 ? 1.0 : 0.52 + cityRng() * 0.48);
+        }
+      }
+
+      const cityGeo = new T.BufferGeometry();
+      cityGeo.setAttribute('position', new T.BufferAttribute(new Float32Array(cityPts), 3));
+      cityGeo.setAttribute('aBright', new T.BufferAttribute(new Float32Array(cityBrt), 1));
+      const cityMat = new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        blending: T.AdditiveBlending,
+        uniforms: {
+          uFactionColor: { value: new T.Color(0x38bdf8) },
+          uKeyDir: { value: KEY_LIGHT_DIR },
+          uScale: this.cityScaleUniform,
+          uMap: { value: this.glowTex },
+        },
+        vertexShader: `
+          attribute float aBright;
+          uniform vec3 uKeyDir;
+          uniform float uScale;
+          varying float vVis;
+          void main() {
+            vec3 wNorm = normalize((modelMatrix * vec4(normalize(position), 0.0)).xyz);
+            float ndl = dot(wNorm, uKeyDir);
+            // Bright on the shadowed night hemisphere, gentle warm glimmer across twilight & day side
+            float nightBias = mix(0.24, 1.0, smoothstep(0.32, -0.22, ndl));
+            vVis = aBright * nightBias;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            gl_Position = projectionMatrix * mvPosition;
+            gl_PointSize = clamp((1.35 + aBright * 0.85) * (uScale / max(1.0, -mvPosition.z)), 1.6, 5.2);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uFactionColor;
+          uniform sampler2D uMap;
+          varying float vVis;
+          void main() {
+            vec4 tex = texture2D(uMap, gl_PointCoord);
+            if (tex.a < 0.05) discard;
+            vec3 warmCity = mix(vec3(1.0, 0.92, 0.72), uFactionColor, 0.62);
+            gl_FragColor = vec4(warmCity * 1.18, tex.a * vVis * 0.92);
+          }
+        `,
+      });
+      const cityPoints = new T.Points(cityGeo, cityMat);
+      cityGroup.add(cityPoints);
+      vis.body.add(cityGroup);
+
+      this.planetExtras.push({
+        cloudMesh,
+        cloudSpeed,
+        cityGroup,
+        cityMat,
+        lastCityFaction: -1,
+      });
+
       this.planetVisuals.push(vis);
       this.planetLivePos.push(new T.Vector3(bp.x, bp.y, bp.z));
       this.hitMeshes.push(vis.hitSphere);
@@ -766,7 +1262,13 @@ export class GalaxyView {
   private buildPools(): void {
     this.ships = new T.InstancedMesh(
       buildShipGeometry(),
-      new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.35, flatShading: true }),
+      new T.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.34,
+        metalness: 0.52,
+        envMapIntensity: 1.15,
+        flatShading: true,
+      }),
       520,
     );
     this.ships.frustumCulled = false;
@@ -940,9 +1442,10 @@ export class GalaxyView {
     const hullMat = new T.MeshStandardMaterial({
       color: 0x334155,
       emissive: 0x0b1a2e,
-      emissiveIntensity: 0.45,
-      roughness: 0.32,
-      metalness: 0.72,
+      emissiveIntensity: 0.42,
+      roughness: 0.38,
+      metalness: 0.74,
+      envMapIntensity: 1.15,
       flatShading: true,
     });
     const accentMat = new T.MeshBasicMaterial({
@@ -1046,9 +1549,10 @@ export class GalaxyView {
     const hullMat = new T.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x0b1a2e,
-      emissiveIntensity: 0.55,
-      roughness: 0.28,
-      metalness: 0.68,
+      emissiveIntensity: 0.48,
+      roughness: 0.34,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
       flatShading: true,
     });
     const thrusterMat = new T.MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false });
@@ -1155,6 +1659,7 @@ export class GalaxyView {
 
     const tex = new T.CanvasTexture(c);
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
     tex.anisotropy = 4;
     return tex;
   }
@@ -1163,11 +1668,11 @@ export class GalaxyView {
     const c = document.createElement('canvas');
     c.width = c.height = 256;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#121b2b';
+    ctx.fillStyle = '#182438';
     ctx.fillRect(0, 0, 256, 256);
 
     // Metallic deck grating ribs
-    ctx.fillStyle = '#1f2d44';
+    ctx.fillStyle = '#273854';
     for (let y = 8; y < 256; y += 16) {
       for (let x = 8; x < 256; x += 32) {
         const off = ((y / 16) | 0) % 2 === 0 ? 0 : 16;
@@ -1186,7 +1691,7 @@ export class GalaxyView {
     ctx.lineTo(128, 256);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(96, 165, 250, 0.16)';
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.2)';
     ctx.lineWidth = 1;
     ctx.strokeRect(6, 6, 116, 116);
     ctx.strokeRect(134, 6, 116, 116);
@@ -1195,6 +1700,7 @@ export class GalaxyView {
 
     const tex = new T.CanvasTexture(c);
     tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
     tex.anisotropy = 4;
     return tex;
   }
@@ -1205,48 +1711,80 @@ export class GalaxyView {
     c.height = 256;
     const ctx = c.getContext('2d')!;
 
-    // Deep holographic glass backdrop
+    // Deep high-contrast holographic obsidian glass backdrop
     const bg = ctx.createLinearGradient(0, 0, 0, 256);
-    bg.addColorStop(0, '#041224');
-    bg.addColorStop(0.5, '#071b33');
-    bg.addColorStop(1, '#04101f');
+    bg.addColorStop(0, '#020b16');
+    bg.addColorStop(0.5, '#051629');
+    bg.addColorStop(1, '#020a14');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 256);
 
-    // Subtle scanlines
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.045)';
-    for (let y = 0; y < 256; y += 4) ctx.fillRect(0, y, 512, 1);
-
-    // Outer tactical bezel frame & section dividers
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(6, 6, 500, 244);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 1.5;
+    // High-contrast vector star-chart coordinate gridlines across full console screen
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(186, 16);
-    ctx.lineTo(186, 240);
-    ctx.moveTo(334, 16);
-    ctx.lineTo(334, 240);
+    for (let x = 24; x < 504; x += 24) {
+      ctx.moveTo(x + 0.5, 10);
+      ctx.lineTo(x + 0.5, 246);
+    }
+    for (let y = 24; y < 248; y += 24) {
+      ctx.moveTo(10, y + 0.5);
+      ctx.lineTo(502, y + 0.5);
+    }
     ctx.stroke();
 
-    // --- LEFT SECTION: TACTICAL STAR-RADAR (center 96, 134, radius 66) ---
-    ctx.fillStyle = '#7dd3fc';
+    // Subtle crisp CRT scanlines
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.045)';
+    for (let y = 0; y < 256; y += 4) ctx.fillRect(0, y, 512, 1);
+
+    // Outer tactical bezel frame, corner reticles & section dividers
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(6, 6, 500, 244);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.52)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(186, 12);
+    ctx.lineTo(186, 244);
+    ctx.moveTo(334, 12);
+    ctx.lineTo(334, 244);
+    ctx.stroke();
+
+    // Header underline bars
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.fillRect(10, 10, 172, 24);
+    ctx.fillRect(190, 10, 140, 24);
+    ctx.fillRect(338, 10, 164, 24);
+
+    // --- LEFT SECTION: NAV VECTOR & STAR-CHART RADAR (center 96, 134, radius 66) ---
+    ctx.fillStyle = '#e0f2fe';
     ctx.font = 'bold 12px monospace';
-    ctx.fillText('STAR-RADAR // 360', 22, 28);
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillText('LIVE', 146, 28);
+    ctx.fillText('NAV VECTOR', 18, 26);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('LIVE', 144, 26);
 
     const rcx = 96;
     const rcy = 134;
     const rMax = 66;
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.48)';
+    ctx.lineWidth = 1.3;
     for (const frac of [0.33, 0.66, 1.0]) {
       ctx.beginPath();
       ctx.arc(rcx, rcy, rMax * frac, 0, Math.PI * 2);
       ctx.stroke();
     }
+    // Azimuthal bearing ticks every 30 deg
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.55)';
+    ctx.lineWidth = 1.2;
+    for (let deg = 0; deg < 360; deg += 30) {
+      const rad = (deg * Math.PI) / 180;
+      const rIn = deg % 90 === 0 ? rMax - 8 : rMax - 4;
+      ctx.beginPath();
+      ctx.moveTo(rcx + Math.cos(rad) * rIn, rcy + Math.sin(rad) * rIn);
+      ctx.lineTo(rcx + Math.cos(rad) * (rMax + 3), rcy + Math.sin(rad) * (rMax + 3));
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
     ctx.beginPath();
     ctx.moveTo(rcx - rMax - 6, rcy);
     ctx.lineTo(rcx + rMax + 6, rcy);
@@ -1254,15 +1792,27 @@ export class GalaxyView {
     ctx.lineTo(rcx, rcy + rMax + 6);
     ctx.stroke();
 
-    // Static radar blips (planets, core, fleets)
+    // Plotted active navigation trajectory vector line + target lock diamond
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(rcx, rcy);
+    ctx.lineTo(rcx + 26, rcy - 24);
+    ctx.lineTo(rcx + 42, rcy - 44);
+    ctx.stroke();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(rcx + 21, rcy - 29, 10, 10);
+
+    // High-contrast radar blips (planets, core, fleets)
     const blips: [number, number, string, number][] = [
-      [0, 0, '#ffffff', 3.2],
-      [26, -24, '#38bdf8', 3.5],
-      [-34, -18, '#38bdf8', 3.0],
-      [42, 16, '#f59e0b', 3.4],
-      [-22, 36, '#34d399', 2.8],
-      [14, -48, '#fb7185', 3.0],
-      [-46, 12, '#7dd3fc', 2.4],
+      [0, 0, '#ffffff', 3.4],
+      [26, -24, '#38bdf8', 3.6],
+      [-34, -18, '#38bdf8', 3.1],
+      [42, 16, '#fbbf24', 3.5],
+      [-22, 36, '#34d399', 3.0],
+      [14, -48, '#fb7185', 3.2],
+      [-46, 12, '#7dd3fc', 2.6],
     ];
     for (const [bx, by, bcol, br] of blips) {
       ctx.fillStyle = bcol;
@@ -1270,90 +1820,114 @@ export class GalaxyView {
       ctx.arc(rcx + bx, rcy + by, br, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = 'rgba(125, 211, 252, 0.78)';
-    ctx.font = '10px monospace';
-    ctx.fillText('RNG 420 LY   HDG 000', 22, 234);
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('RNG 420 LY  HDG 042', 18, 236);
 
-    // --- CENTER SECTION: WARP-CORE & DRIVE HARMONICS ---
-    ctx.fillStyle = '#38bdf8';
+    // --- CENTER SECTION: WARP CORE 98% & SOROBAN SYNC ---
+    ctx.fillStyle = '#e0f2fe';
     ctx.font = 'bold 12px monospace';
-    ctx.fillText('WARP CORE // LOCK', 198, 28);
+    ctx.fillText('WARP CORE 98%', 198, 26);
 
     // Circular warp flux ring
     const wcx = 260;
-    const wcy = 96;
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    const wcy = 92;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
     ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.arc(wcx, wcy, 38, 0, Math.PI * 2);
+    ctx.arc(wcx, wcy, 36, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.arc(wcx, wcy, 38, -Math.PI * 0.72, Math.PI * 0.92);
+    ctx.arc(wcx, wcy, 36, -Math.PI * 0.72, Math.PI * 0.94);
     ctx.stroke();
 
-    ctx.strokeStyle = '#f59e0b';
+    ctx.strokeStyle = '#fbbf24';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(wcx, wcy, 29, -Math.PI * 0.45, Math.PI * 0.55);
+    ctx.arc(wcx, wcy, 27, -Math.PI * 0.48, Math.PI * 0.62);
     ctx.stroke();
 
-    ctx.fillStyle = '#e0f2fe';
+    ctx.fillStyle = '#f0f9ff';
     ctx.font = 'bold 15px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('98.4%', wcx, wcy + 5);
+    ctx.fillText('98%', wcx, wcy + 5);
     ctx.textAlign = 'left';
 
-    // Plasma drive harmonic waveform
+    // Plasma drive harmonic waveform over crisp vector baseline
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(196, 160);
+    ctx.lineTo(326, 160);
+    ctx.stroke();
+
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    for (let x = 198; x <= 322; x += 3) {
-      const t = (x - 198) / 124;
-      const y = 172 + Math.sin(t * Math.PI * 4) * 14 * Math.sin(t * Math.PI);
-      if (x === 198) ctx.moveTo(x, y);
+    for (let x = 196; x <= 326; x += 3) {
+      const t = (x - 196) / 130;
+      const y = 160 + Math.sin(t * Math.PI * 4) * 14 * Math.sin(t * Math.PI);
+      if (x === 196) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    for (let x = 198; x <= 322; x += 3) {
-      const t = (x - 198) / 124;
-      const y = 172 + Math.cos(t * Math.PI * 6) * 9 * Math.sin(t * Math.PI);
-      if (x === 198) ctx.moveTo(x, y);
+    for (let x = 196; x <= 326; x += 3) {
+      const t = (x - 196) / 130;
+      const y = 160 + Math.cos(t * Math.PI * 6) * 9 * Math.sin(t * Math.PI);
+      if (x === 196) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
 
-    // Warp status bars
-    ctx.fillStyle = '#7dd3fc';
-    ctx.font = '10px monospace';
-    ctx.fillText('FLUX NOMINAL  0.84c', 198, 212);
+    // SOROBAN SYNC badge & ledger finality bars
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.16)';
+    ctx.fillRect(196, 192, 130, 18);
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(196, 192, 130, 18);
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillText('SOROBAN SYNC', 216, 205);
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath();
+    ctx.arc(206, 201, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
     for (let i = 0; i < 10; i++) {
-      ctx.fillStyle = i < 8 ? '#38bdf8' : '#f59e0b';
-      ctx.fillRect(198 + i * 12, 220, 9, 12);
+      ctx.fillStyle = i < 8 ? '#38bdf8' : '#fbbf24';
+      ctx.fillRect(198 + i * 12.6, 220, 9.5, 13);
     }
 
-    // --- RIGHT SECTION: HULL INTEGRITY & DEFLECTOR SHIELDS ---
-    ctx.fillStyle = '#38bdf8';
+    // --- RIGHT SECTION: SHIELD MATRIX & HULL INTEGRITY ---
+    ctx.fillStyle = '#e0f2fe';
     ctx.font = 'bold 12px monospace';
-    ctx.fillText('HULL INTEGRITY', 350, 28);
+    ctx.fillText('SHIELD MATRIX', 350, 26);
 
-    // Top-down wireframe cruiser silhouette + cyan deflector arc
+    // Top-down wireframe cruiser silhouette + double cyan deflector arcs
     const scx = 420;
     const scy = 104;
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.ellipse(scx, scy, 44, 54, 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.48)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.ellipse(scx, scy, 50, 60, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
-    ctx.strokeStyle = '#e0f2fe';
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#f0f9ff';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(scx, scy - 40);
     ctx.lineTo(scx + 14, scy - 4);
@@ -1369,21 +1943,22 @@ export class GalaxyView {
     ctx.stroke();
 
     // Hull & Shield segmented bars
-    ctx.fillStyle = '#34d399';
+    ctx.fillStyle = '#6ee7b7';
     ctx.font = 'bold 11px monospace';
     ctx.fillText('HULL 100%', 348, 184);
     for (let i = 0; i < 12; i++) {
       ctx.fillStyle = '#34d399';
-      ctx.fillRect(348 + i * 12, 190, 9, 10);
+      ctx.fillRect(348 + i * 12, 190, 9.5, 10);
     }
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = '#7dd3fc';
     ctx.fillText('SHLD 100%', 348, 218);
     for (let i = 0; i < 12; i++) {
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(348 + i * 12, 224, 9, 10);
+      ctx.fillRect(348 + i * 12, 224, 9.5, 10);
     }
 
     const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
     tex.anisotropy = 4;
     return tex;
   }
@@ -1394,51 +1969,83 @@ export class GalaxyView {
     c.height = 256;
     const ctx = c.getContext('2d')!;
 
-    ctx.fillStyle = '#051120';
+    ctx.fillStyle = '#030d1a';
     ctx.fillRect(0, 0, 256, 256);
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.04)';
+
+    // High-contrast vector star-chart gridlines
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let p = 24; p < 248; p += 24) {
+      ctx.moveTo(p + 0.5, 10);
+      ctx.lineTo(p + 0.5, 246);
+      ctx.moveTo(10, p + 0.5);
+      ctx.lineTo(246, p + 0.5);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.04)';
     for (let y = 0; y < 256; y += 4) ctx.fillRect(0, y, 256, 1);
 
-    ctx.strokeStyle = mode === 'throttle' ? '#f59e0b' : '#38bdf8';
+    ctx.strokeStyle = mode === 'throttle' ? '#fbbf24' : '#38bdf8';
     ctx.lineWidth = 3;
     ctx.strokeRect(8, 8, 240, 240);
 
+    // Header band
+    ctx.fillStyle = mode === 'throttle' ? 'rgba(245, 158, 11, 0.16)' : 'rgba(56, 189, 248, 0.16)';
+    ctx.fillRect(12, 12, 232, 28);
+
     if (mode === 'throttle') {
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 16px monospace';
-      ctx.fillText('THRUST // DRIVE', 22, 34);
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 14px monospace';
+      ctx.fillText('NAV VECTOR // DRIVE', 20, 31);
 
       // 6 segmented vertical thrust & reactor output bars
-      const levels = [9, 10, 8, 10, 9, 7];
+      const levels = [9, 10, 8, 10, 9, 8];
       for (let colIdx = 0; colIdx < 6; colIdx++) {
         const bx = 26 + colIdx * 35;
-        for (let seg = 0; seg < 11; seg++) {
-          const by = 186 - seg * 12;
+        for (let seg = 0; seg < 10; seg++) {
+          const by = 168 - seg * 12;
           const lit = seg < levels[colIdx];
           ctx.fillStyle = !lit
-            ? 'rgba(56, 189, 248, 0.12)'
+            ? 'rgba(56, 189, 248, 0.15)'
             : seg >= 8
-              ? '#f59e0b'
+              ? '#fbbf24'
               : '#38bdf8';
           ctx.fillRect(bx, by, 24, 8);
         }
       }
       ctx.fillStyle = '#e0f2fe';
       ctx.font = 'bold 13px monospace';
-      ctx.fillText('ION CORE  94%  TEMP OK', 22, 224);
+      ctx.fillText('WARP CORE 98%  OK', 22, 206);
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText('SOROBAN SYNC // LOCKED', 22, 230);
     } else {
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 16px monospace';
-      ctx.fillText('DEFENSE // GRID', 22, 34);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.font = 'bold 14px monospace';
+      ctx.fillText('SHIELD MATRIX', 20, 31);
 
-      // Quadrant shield emitter arc ring
+      // Quadrant shield emitter arc ring + inner hex vector guide
       const cx = 128;
-      const cy = 114;
+      const cy = 112;
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.32)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let k = 0; k <= 6; k++) {
+        const a = (k / 6) * Math.PI * 2 - Math.PI / 6;
+        const hx = cx + Math.cos(a) * 34;
+        const hy = cy + Math.sin(a) * 34;
+        if (k === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.stroke();
+
       const quads = [
         [-Math.PI * 0.72, -Math.PI * 0.28, '#38bdf8'],
-        [-Math.PI * 0.22, Math.PI * 0.22, '#38bdf8'],
+        [-Math.PI * 0.22, Math.PI * 0.22, '#34d399'],
         [Math.PI * 0.28, Math.PI * 0.72, '#38bdf8'],
-        [Math.PI * 0.78, Math.PI * 1.22, '#f59e0b'],
+        [Math.PI * 0.78, Math.PI * 1.22, '#fbbf24'],
       ] as const;
       for (const [a0, a1, colHex] of quads) {
         ctx.strokeStyle = colHex;
@@ -1447,23 +2054,24 @@ export class GalaxyView {
         ctx.arc(cx, cy, 48, a0, a1);
         ctx.stroke();
       }
-      ctx.fillStyle = '#e0f2fe';
-      ctx.font = 'bold 14px monospace';
+      ctx.fillStyle = '#f0f9ff';
+      ctx.font = 'bold 13px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('SHIELD', cx, cy + 5);
+      ctx.fillText('MATRIX', cx, cy + 4);
       ctx.textAlign = 'left';
 
-      // Weapons capacitor bars
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 12px monospace';
-      ctx.fillText('LASER CAP // ARMED', 24, 198);
+      // Soroban sync + Weapons capacitor bars
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 11px monospace';
+      ctx.fillText('SOROBAN SYNC // ARMED', 22, 196);
       for (let i = 0; i < 12; i++) {
-        ctx.fillStyle = i < 10 ? (i < 7 ? '#38bdf8' : '#f59e0b') : 'rgba(56,189,248,0.16)';
+        ctx.fillStyle = i < 10 ? (i < 7 ? '#38bdf8' : '#fbbf24') : 'rgba(56,189,248,0.18)';
         ctx.fillRect(24 + i * 17, 208, 13, 18);
       }
     }
 
     const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
     tex.anisotropy = 4;
     return tex;
   }
@@ -1480,44 +2088,49 @@ export class GalaxyView {
 
     const hullPlateMat = new T.MeshStandardMaterial({
       map: hullTex,
-      color: 0x3b4d68,
+      color: 0x4b607e,
       emissive: 0x162338,
       emissiveMap: hullTex,
-      emissiveIntensity: 0.92,
-      roughness: 0.42,
+      emissiveIntensity: 0.56,
+      roughness: 0.46,
       metalness: 0.68,
+      envMapIntensity: 1.15,
     });
     const floorDeckMat = new T.MeshStandardMaterial({
       map: floorTex,
-      color: 0x304056,
+      color: 0x3c4f6b,
       emissive: 0x121e31,
       emissiveMap: floorTex,
-      emissiveIntensity: 0.95,
-      roughness: 0.48,
+      emissiveIntensity: 0.58,
+      roughness: 0.56,
       metalness: 0.62,
+      envMapIntensity: 1.15,
     });
     const ribFrameMat = new T.MeshStandardMaterial({
-      color: 0x26354c,
+      color: 0x2f405c,
       emissive: 0x111e33,
-      emissiveIntensity: 0.88,
-      roughness: 0.34,
+      emissiveIntensity: 0.5,
+      roughness: 0.4,
       metalness: 0.78,
+      envMapIntensity: 1.15,
       flatShading: true,
     });
     const consoleTrimMat = new T.MeshStandardMaterial({
-      color: 0x455a76,
+      color: 0x4e6686,
       emissive: 0x19283f,
-      emissiveIntensity: 0.85,
-      roughness: 0.3,
+      emissiveIntensity: 0.48,
+      roughness: 0.38,
       metalness: 0.74,
+      envMapIntensity: 1.15,
       flatShading: true,
     });
     const bowMat = new T.MeshStandardMaterial({
-      color: 0x26354a,
+      color: 0x2e4058,
       emissive: 0x0b182c,
-      emissiveIntensity: 0.55,
-      roughness: 0.3,
-      metalness: 0.78,
+      emissiveIntensity: 0.44,
+      roughness: 0.42,
+      metalness: 0.76,
+      envMapIntensity: 1.15,
       flatShading: true,
     });
     this.bridgeHoloTrimMat = new T.MeshBasicMaterial({
@@ -1964,6 +2577,206 @@ export class GalaxyView {
     );
 
     // =========================================================================
+    // 6b. FLOATING 3D HOLOGRAPHIC TARGET-PLANET PROJECTOR (y = -0.34, z = -1.26)
+    // =========================================================================
+    const holoProjector = new T.Group();
+    holoProjector.position.set(0, -0.34, -1.26);
+
+    this.bridgeHoloGlobeMat = new T.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.72,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.bridgeHoloCoreMat = new T.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.14,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.bridgeHoloRingMat = new T.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.78,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.bridgeHoloScanMat = new T.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.52,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    // Miniature glowing wireframe geodesic target planet + translucent inner holo-core
+    this.bridgeHoloGlobe = new T.Mesh(new T.IcosahedronGeometry(0.072, 1), this.bridgeHoloGlobeMat);
+    this.bridgeHoloGlobe.rotation.z = 0.24;
+    const holoInnerCore = new T.Mesh(new T.IcosahedronGeometry(0.056, 1), this.bridgeHoloCoreMat);
+    this.bridgeHoloGlobe.add(holoInnerCore);
+    holoProjector.add(this.bridgeHoloGlobe);
+
+    // Tilted orbital ring + miniature orbiting fleet marker
+    const holoOrbitTilt = new T.Group();
+    holoOrbitTilt.rotation.set(0.32, 0, 0.26);
+    this.bridgeHoloOrbitRing = new T.Group();
+    const orbitTorus = new T.Mesh(
+      new T.TorusGeometry(0.112, 0.0028, 8, 40).rotateX(Math.PI / 2),
+      this.bridgeHoloRingMat,
+    );
+    const orbitMarker = new T.Mesh(new T.SphereGeometry(0.008, 6, 6), this.bridgeHoloScanMat);
+    orbitMarker.position.set(0.112, 0, 0);
+    this.bridgeHoloOrbitRing.add(orbitTorus, orbitMarker);
+    holoOrbitTilt.add(this.bridgeHoloOrbitRing);
+    holoProjector.add(holoOrbitTilt);
+
+    // Animated vertical holographic scan ring hugging the geodesic sphere curvature
+    this.bridgeHoloScanRing = new T.Mesh(
+      new T.RingGeometry(0.074, 0.086, 32).rotateX(-Math.PI / 2),
+      this.bridgeHoloScanMat,
+    );
+    holoProjector.add(this.bridgeHoloScanRing);
+
+    // Subtle upward projection cone & emitter base ring anchored on top of the dash
+    const holoCone = new T.Mesh(
+      new T.CylinderGeometry(0.068, 0.022, 0.095, 16, 1, true),
+      new T.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.11,
+        side: T.DoubleSide,
+        blending: T.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    holoCone.position.y = -0.075;
+    holoProjector.add(holoCone);
+
+    const emitterRing = new T.Mesh(
+      new T.RingGeometry(0.018, 0.032, 24).rotateX(-Math.PI / 2),
+      this.bridgeHoloRingMat,
+    );
+    emitterRing.position.y = -0.118;
+    holoProjector.add(emitterRing);
+    this.shipBridgeGroup.add(holoProjector);
+
+    // =========================================================================
+    // 6c. SUBTLE PANORAMIC CANOPY GLASS CORNER GLARE ACCENTS (center 100% clear)
+    // =========================================================================
+    const glareTex = this.makeCanopyGlareTex();
+    const canopyGlareMat = new T.MeshBasicMaterial({
+      map: glareTex,
+      color: 0xbbe6ff,
+      transparent: true,
+      opacity: 0.06,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      side: T.DoubleSide,
+      toneMapped: false,
+    });
+    const cornerGlareGeo = new T.PlaneGeometry(0.46, 0.42);
+    // 4 outer corners tucked right alongside the windshield A-pillars & brow/sill
+    const glareCorners: [number, number, number, number, number, number][] = [
+      [-1.02, 0.67, -1.59, 0.04, 0.12, 0],
+      [1.02, 0.67, -1.59, 0.04, -0.12, -Math.PI * 0.5],
+      [-1.03, -0.24, -1.58, -0.04, 0.12, Math.PI * 0.5],
+      [1.03, -0.24, -1.58, -0.04, -0.12, Math.PI],
+    ];
+    for (const [gx, gy, gz, rx, ry, rz] of glareCorners) {
+      const pane = new T.Mesh(cornerGlareGeo, canopyGlareMat);
+      pane.position.set(gx, gy, gz);
+      pane.rotation.set(rx, ry, rz);
+      this.shipBridgeGroup.add(pane);
+    }
+    // Delicate upper-corner glass glint inside the side observation window chamfers
+    const sideGlareGeo = new T.PlaneGeometry(0.32, 0.28);
+    for (const side of [-1, 1]) {
+      const sidePane = new T.Mesh(sideGlareGeo, canopyGlareMat);
+      sidePane.position.set(side * 1.29, 0.4, -1.42);
+      sidePane.rotation.set(0, -side * Math.PI * 0.5, side > 0 ? 0 : -Math.PI * 0.5);
+      this.shipBridgeGroup.add(sidePane);
+    }
+
+    // =========================================================================
+    // 6d. ANIMATED GLOWING CONSOLE STATUS LEDS (single InstancedMesh draw call)
+    // =========================================================================
+    const ledSpecs: { pos: [number, number, number]; rot: [number, number, number]; hex: number; speed: number; phase: number }[] = [];
+    const ledPalette = [0x38bdf8, 0x34d399, 0xfbbf24, 0x38bdf8, 0xe0f2fe, 0x34d399];
+    // 8 center console status LEDs
+    for (let i = 0; i < 8; i++) {
+      ledSpecs.push({
+        pos: [-0.26 + i * 0.074, -0.686, -1.075],
+        rot: [0.32, 0, 0],
+        hex: ledPalette[i % ledPalette.length],
+        speed: 2.1 + (i % 4) * 0.72,
+        phase: i * 0.85,
+      });
+    }
+    // 5 left + 5 right wing console status LEDs
+    for (const side of [-1, 1]) {
+      const yaw = -side * 0.52;
+      for (let i = 0; i < 5; i++) {
+        ledSpecs.push({
+          pos: [side * (0.56 + i * 0.068), -0.654, -1.0 - i * 0.036],
+          rot: [0.28, yaw, 0],
+          hex: ledPalette[(i + (side > 0 ? 2 : 0)) % ledPalette.length],
+          speed: 1.85 + ((i * 3) % 5) * 0.64,
+          phase: i * 1.15 + (side > 0 ? 2.1 : 0.4),
+        });
+      }
+    }
+    // 4 overhead ceiling instrumentation pod status LEDs
+    for (let i = 0; i < 4; i++) {
+      const ox = [-0.24, -0.16, 0.16, 0.24][i];
+      ledSpecs.push({
+        pos: [ox, 0.918, -0.778],
+        rot: [0.2, 0, 0],
+        hex: i === 0 || i === 3 ? 0xfbbf24 : 0x34d399,
+        speed: 2.4 + i * 0.55,
+        phase: i * 1.4,
+      });
+    }
+    // 2 rear airlock/reactor header status LEDs
+    for (let i = 0; i < 2; i++) {
+      ledSpecs.push({
+        pos: [i === 0 ? -0.4 : 0.4, 0.725, 1.258],
+        rot: [0, 0, 0],
+        hex: 0x34d399,
+        speed: 1.9 + i * 0.6,
+        phase: i * 2.2,
+      });
+    }
+
+    this.bridgeLedMesh = new T.InstancedMesh(
+      new T.BoxGeometry(0.015, 0.008, 0.015),
+      new T.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+      ledSpecs.length,
+    );
+    this.bridgeLedsData = [];
+    for (let i = 0; i < ledSpecs.length; i++) {
+      const spec = ledSpecs[i];
+      tmpEuler.set(spec.rot[0], spec.rot[1], spec.rot[2], 'YXZ');
+      tmpMat.makeRotationFromEuler(tmpEuler);
+      tmpMat.setPosition(spec.pos[0], spec.pos[1], spec.pos[2]);
+      this.bridgeLedMesh.setMatrixAt(i, tmpMat);
+      const baseCol = new T.Color(spec.hex);
+      this.bridgeLedMesh.setColorAt(i, baseCol);
+      this.bridgeLedsData.push({ baseCol, phase: spec.phase, speed: spec.speed });
+    }
+    this.bridgeLedMesh.instanceMatrix.needsUpdate = true;
+    if (this.bridgeLedMesh.instanceColor) this.bridgeLedMesh.instanceColor.needsUpdate = true;
+    this.shipBridgeGroup.add(this.bridgeLedMesh);
+
+    // =========================================================================
     // 7. EXTERIOR FORWARD STARSHIP BOW PRONGS & SWEPT WINGTIPS (outside windows)
     // =========================================================================
     const bowProngGeo = new T.ConeGeometry(0.22, 2.3, 4);
@@ -2058,12 +2871,23 @@ export class GalaxyView {
   resize(): void {
     const w = Math.max(1, innerWidth);
     const h = Math.max(1, innerHeight);
+    const dpr = Math.min(devicePixelRatio || 1, 1.75);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.setSize(Math.max(1, Math.floor(w * dpr)), Math.max(1, Math.floor(h * dpr)));
+    }
     this.cam.aspect = w / h;
     this.cam.updateProjectionMatrix();
+    const scaleVal = h * this.renderer.getPixelRatio() * 0.5;
     if (this.galaxyStarsMat) {
-      this.galaxyStarsMat.uniforms.uScale.value = h * this.renderer.getPixelRatio() * 0.5;
+      this.galaxyStarsMat.uniforms.uScale.value = scaleVal;
     }
+    this.cityScaleUniform.value = scaleVal;
     this.surfaceScene.resize(w / h);
   }
 
@@ -2445,6 +3269,25 @@ export class GalaxyView {
       grp.position.copy(v1);
     }
 
+    // Subtle breathing solar corona pulse on each of the 16 Suns (respecting this.calm)
+    for (let i = 0; i < this.sunCoronas.length; i++) {
+      const sc = this.sunCoronas[i];
+      if (this.calm) {
+        if (!sc.lastCalm) {
+          sc.corona.scale.setScalar(sc.baseScale);
+          sc.mat.opacity = 0.86;
+          sc.lastCalm = true;
+        }
+      } else {
+        sc.lastCalm = false;
+        const wave =
+          Math.sin(this.time * sc.speed + sc.phase) * 0.65 +
+          Math.sin(this.time * sc.speed * 1.73 + sc.phase * 2.1) * 0.35;
+        sc.corona.scale.setScalar(sc.baseScale * (1.0 + wave * 0.085));
+        sc.mat.opacity = 0.82 + wave * 0.12;
+      }
+    }
+
     // Update captured stellar streams whipping around all 4 Black Holes (Keplerian elliptical slingshots)
     if (this.bhOrbitStars && this.bhStarOrbits.length > 0) {
       const posAttr = this.bhOrbitStars.geometry.attributes.position as T.BufferAttribute;
@@ -2515,6 +3358,21 @@ export class GalaxyView {
       const fCol = FACTIONS[ps.faction].hex;
       (vis.halo.material as T.MeshBasicMaterial).color.setHex(fCol);
       (vis.halo.material as T.MeshBasicMaterial).opacity = ps.faction === 0 ? 0.35 : 0.78;
+
+      const extra = this.planetExtras[i];
+      if (extra) {
+        if (extra.cloudMesh && this.surfacePlanetId !== ps.id) {
+          extra.cloudMesh.rotation.y += extra.cloudSpeed * (this.calm ? 0.25 : 1.0) * dt;
+        }
+        const showCities = ps.owner !== null && this.surfacePlanetId !== ps.id;
+        if (extra.cityGroup.visible !== showCities) {
+          extra.cityGroup.visible = showCities;
+        }
+        if (showCities && extra.lastCityFaction !== ps.faction) {
+          extra.lastCityFaction = ps.faction;
+          (extra.cityMat.uniforms.uFactionColor.value as T.Color).setHex(fCol);
+        }
+      }
 
       const isSel = selectedIds.has(ps.id);
       const isHov = hoveredId === ps.id;
@@ -2929,7 +3787,7 @@ export class GalaxyView {
       const ps = sim.planets[this.surfacePlanetId];
       if (ps) {
         this.surfaceScene.update(sim, ps, dt, this.calm);
-        this.renderer.render(this.surfaceScene.scene, this.surfaceScene.cam);
+        this.renderActiveScene(this.surfaceScene.scene, this.surfaceScene.cam, true);
         return;
       }
     }
@@ -2958,7 +3816,7 @@ export class GalaxyView {
         if (!tracked || approachingDest) {
           this.exitShipCam();
           if (approachDestPos) {
-            this.focusPoint(approachDestPos.x, approachDestPos.z, 130);
+            this.focusPoint(approachDestPos.x, approachDestPos.y, approachDestPos.z, 130);
           }
         } else {
           inShipCam = true;
@@ -3017,6 +3875,37 @@ export class GalaxyView {
                   ? 0x38bdf8
                   : FACTIONS[shipCamFleet.faction]?.hex ?? 0x38bdf8;
             this.bridgeBeaconMat.color.setHex(beaconHex);
+            col.setHex(beaconHex);
+            this.bridgeHoloGlobeMat.color.copy(col).lerp(HOLO_CYAN_TINT, 0.25);
+            this.bridgeHoloCoreMat.color.copy(col);
+            this.bridgeHoloRingMat.color.copy(col).lerp(HOLO_WHITE_TINT, 0.35);
+            this.bridgeHoloScanMat.color.copy(col).lerp(HOLO_WHITE_TINT, 0.45);
+          }
+
+          // Animate floating 3D holographic target-planet projector above center console
+          if (this.bridgeHoloGlobe && this.bridgeHoloOrbitRing && this.bridgeHoloScanRing) {
+            const holoSpin = this.calm ? 0.15 : 1.0;
+            this.bridgeHoloGlobe.rotation.y += dt * 0.68 * holoSpin;
+            this.bridgeHoloOrbitRing.rotation.y -= dt * 0.94 * holoSpin;
+            const scanY = (this.calm ? 0 : Math.sin(this.time * 2.15)) * 0.064;
+            this.bridgeHoloScanRing.position.y = scanY;
+            const scanR = Math.sqrt(Math.max(0.18, 1.0 - (scanY / 0.074) * (scanY / 0.074)));
+            this.bridgeHoloScanRing.scale.set(scanR, 1, scanR);
+          }
+
+          // Animate glowing console status LEDs organically during flight
+          if (this.bridgeLedMesh && this.bridgeLedsData.length > 0) {
+            for (let i = 0; i < this.bridgeLedsData.length; i++) {
+              const led = this.bridgeLedsData[i];
+              const pulse = this.calm
+                ? 0.85
+                : 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(this.time * led.speed + led.phase));
+              col.copy(led.baseCol).multiplyScalar(pulse);
+              this.bridgeLedMesh.setColorAt(i, col);
+            }
+            if (this.bridgeLedMesh.instanceColor) {
+              this.bridgeLedMesh.instanceColor.needsUpdate = true;
+            }
           }
 
           // Stream warp-dust star streaks past the canopy (-z -> +z)
@@ -3085,7 +3974,7 @@ export class GalaxyView {
       this.blackHoleVis[i].halo.quaternion.copy(this.cam.quaternion);
     }
 
-    this.renderer.render(this.scene, this.cam);
+    this.renderActiveScene(this.scene, this.cam, false);
   }
 
   fleetScreenPos(sim: Sim, f: FleetSim): { x: number; y: number; visible: boolean } {

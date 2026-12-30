@@ -223,6 +223,15 @@ function buildTrooperLegGeo(): T.BufferGeometry {
   );
 }
 
+/** Luminous Trooper visor, plasma barrel & backpack status accent for crisp day/night readability. */
+function buildTrooperAccentsGeo(): T.BufferGeometry {
+  return joinGeos(
+    part(ball(0.228, 10), '#7dd3fc', [0, 1.88, 0.148], [0, 0, 0], [1.06, 0.64, 0.72]),
+    part(tube(0.052, 0.052, 0.56, 6), '#7dd3fc', [-0.04, 1.26, 1.06], [HP, 0, 0]),
+    part(box(0.22, 0.075, 0.05), '#fde047', [0, 1.48, -0.47]),
+  );
+}
+
 /**
  * 5 Distinct Non-Insect Vertebrate/Alien Ground Fauna Bodies (varied per planet via `FaunaProfile`).
  * Biome 0: Grazing Antelope | Biome 1: Armored Magma Drake | Biome 2: Frost Elk
@@ -732,9 +741,14 @@ const v2 = new T.Vector3();
 const v3 = new T.Vector3();
 const v4 = new T.Vector3();
 const v5 = new T.Vector3();
+const v6 = new T.Vector3();
+const v7 = new T.Vector3();
+const v8 = new T.Vector3();
 const upY = new T.Vector3(0, 1, 0);
 const fwdZ = new T.Vector3(0, 0, 1);
 const col = new T.Color();
+const cTmpA = new T.Color();
+const cTmpB = new T.Color();
 
 /**
  * Dedicated Three.js Scene rendered EXCLUSIVELY when inspecting a planet.
@@ -777,18 +791,38 @@ export class PlanetSurfaceScene {
   private sunLight!: T.DirectionalLight;
   private hemiLight!: T.HemisphereLight;
   private nightFill!: T.DirectionalLight;
+  private camRimLight!: T.DirectionalLight;
   private clouds!: T.InstancedMesh;
   private cloudDirs: { d: T.Vector3; axis: T.Vector3; s: number }[] = [];
 
-  // Articulated Troops (body + left leg + right leg)
+  // Procedural sky-matched PMREM environment state
+  private envRT: T.WebGLRenderTarget | null = null;
+  private envDirty = false;
+  private envBaking = false;
+  private pendingEnvPal: { skyTop: number; skyHorizon: number; ground: number } | null = null;
+  private pendingSysColor = 0xfff1bf;
+
+  // Dynamic biome/sun lighting colors (reused per frame, zero GC)
+  private baseSunColor = new T.Color(0xfff3d4);
+  private readonly sunsetTintColor = new T.Color(0xff8e47);
+  private biomeSkyHor = new T.Color(0x9ce2f8);
+  private biomeGround = new T.Color(0x4f9448);
+  private readonly nightHemiSky = new T.Color(0x5c86d8);
+  private readonly nightHemiGround = new T.Color(0x141b30);
+
+  // Articulated Troops (body + left leg + right leg + luminous visor/rifle accents)
   private troopBodies!: T.InstancedMesh;
   private troopLegsL!: T.InstancedMesh;
   private troopLegsR!: T.InstancedMesh;
+  private troopVisors: T.InstancedMesh | null = null;
+  private troopMat: T.MeshStandardMaterial | null = null;
 
   // Per-planet Non-Insect Ground Wildlife (body + articulated leg sets A/B)
   private wildBodies!: T.InstancedMesh;
   private wildLegsA!: T.InstancedMesh;
   private wildLegsB!: T.InstancedMesh;
+  private wildMat: T.MeshStandardMaterial | null = null;
+  private wildBaseEmissive = 0.14;
   private critters: CritterState[] = [];
   private faunaProfile: FaunaProfile | null = null;
 
@@ -796,7 +830,16 @@ export class PlanetSurfaceScene {
   private flyerBodies!: T.InstancedMesh;
   private flyerWingsL!: T.InstancedMesh;
   private flyerWingsR!: T.InstancedMesh;
+  private flyerMat: T.MeshStandardMaterial | null = null;
+  private flyerBaseEmissive = 0.24;
   private flyers: CritterState[] = [];
+
+  // Animated Ocean / Lava Sea & Citadel Guidance Beacon
+  private seaMat: T.MeshStandardMaterial | null = null;
+  private seaIsLava = false;
+  private seaShaderUniforms: { uTime: { value: number } } | null = null;
+  private citadelBeaconMat: T.ShaderMaterial | null = null;
+  private citadelBeaconGlow: T.Sprite | null = null;
 
   private orbitShuttles!: T.InstancedMesh;
   private citadelRadar: T.Group | null = null;
@@ -822,16 +865,29 @@ export class PlanetSurfaceScene {
 
   constructor() {
     this.moveFwd.addScaledVector(this.walkNormal, -this.moveFwd.dot(this.walkNormal)).normalize();
-    this.scene.background = new T.Color(0x02040c);
+    this.scene.background = new T.Color(0x010207);
     this.glowTex = this.makeRadialTex('rgba(255,255,255,1)', 'rgba(255,220,165,0.68)', 'rgba(90,175,255,0.18)');
     this.dustTex = this.makeRadialTex('rgba(255,255,255,0.5)', 'rgba(180,210,255,0.16)', 'rgba(0,0,0,0)');
 
-    // Real Atmospheric Scattering Dome: opaque/lush on Day Side -> sunset on Terminator -> transparent on Night Side
-    // so the REAL Spiral Galaxy, Black Holes, 16 Suns, and Sibling Planets shine through!
+    // Lazily enable PCFSoftShadowMap (once) and bake the sky-matched PMREM environment per planet
+    this.scene.onBeforeRender = (renderer) => {
+      if (!renderer.shadowMap.enabled) {
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = T.PCFSoftShadowMap;
+      }
+      if (this.envDirty && !this.envBaking && this.pendingEnvPal) {
+        this.envDirty = false;
+        this.updateEnvironment(renderer, this.pendingEnvPal, this.pendingSysColor);
+      }
+    };
+
+    // Real Atmospheric Scattering Dome: opaque/lush on Day Side -> golden-amber & rose-violet Terminator
+    // -> deep cosmic midnight on Night Side so the Spiral Galaxy, Black Holes, 16 Suns & Sibling Planets pop!
     this.skyMat = new T.ShaderMaterial({
       side: T.BackSide,
       transparent: true,
       depthWrite: false,
+      fog: false,
       uniforms: {
         uTop: { value: new T.Color(0x164e8f) },
         uHor: { value: new T.Color(0x9ce2f8) },
@@ -839,6 +895,7 @@ export class PlanetSurfaceScene {
         uSunCol: { value: new T.Color(0xfff1bf) },
         uLocalUp: { value: new T.Vector3(0, 1, 0) },
         uDay: { value: 1.0 },
+        uSunElev: { value: 0.5 },
         uTime: { value: 0 },
       },
       vertexShader: `
@@ -851,32 +908,42 @@ export class PlanetSurfaceScene {
       fragmentShader: `
         varying vec3 vDir;
         uniform vec3 uTop, uHor, uSunDir, uSunCol, uLocalUp;
-        uniform float uDay, uTime;
+        uniform float uDay, uSunElev, uTime;
 
         void main() {
           vec3 d = normalize(vDir);
-          float elev = dot(d, normalize(uLocalUp));
-          float h = smoothstep(-0.22, 0.56, elev);
+          vec3 up = normalize(uLocalUp);
+          vec3 sDir = normalize(uSunDir);
+          float elev = dot(d, up);
+          float h = smoothstep(-0.18, 0.58, elev);
+          float sd = max(0.0, dot(d, sDir));
 
-          // Day atmospheric Rayleigh gradient + subtle Mie forward-scattering halo around the parent Sun
+          // Day atmospheric Rayleigh gradient + Mie forward-scattering solar aureole
           vec3 daySky = mix(uHor, uTop, h);
-          float sd = max(0.0, dot(d, normalize(uSunDir)));
-          daySky += uSunCol * (pow(sd, 12.0) * 0.24 + pow(sd, 3.0) * 0.08) * uDay;
+          daySky += uSunCol * (pow(sd, 14.0) * 0.28 + pow(sd, 3.5) * 0.09) * uDay;
 
-          // Warm twilight / sunset scattering band along the day/night terminator
-          float twilight = exp(-pow((uDay - 0.34) * 3.4, 2.0)) * smoothstep(0.55, -0.12, elev);
-          vec3 sunsetCol = mix(vec3(0.95, 0.34, 0.16), vec3(0.62, 0.24, 0.52), h) * twilight;
+          // Rich Terminator scattering peak right near sunElev ~= 0:
+          // golden-amber horizon blaze toward the Sun transitioning into rose-violet Belt of Venus higher up
+          float termBand = exp(-pow((uSunElev - 0.01) / 0.21, 2.0));
+          float horMask = exp(-max(0.0, elev + 0.06) * 3.8) * smoothstep(-0.32, -0.02, elev);
+          float domeMask = smoothstep(0.68, -0.05, elev) * smoothstep(-0.34, -0.04, elev);
+          float sunSide = 0.35 + 0.65 * pow(sd, 1.8);
+          vec3 goldenAmber = mix(vec3(1.0, 0.44, 0.14), vec3(1.0, 0.72, 0.32), pow(sd, 3.0));
+          vec3 roseViolet = mix(vec3(0.78, 0.24, 0.48), vec3(0.26, 0.14, 0.42), smoothstep(0.06, 0.46, elev));
+          vec3 twilightCol = (goldenAmber * horMask * sunSide * 1.15 + roseViolet * domeMask * 0.58) * termBand;
 
-          // Faint biome-tinted atmospheric airglow near the horizon at night
-          vec3 nightAirglow = mix(uHor * 0.16, vec3(0.015, 0.025, 0.065), h);
+          // Deep cosmic midnight on Night Side (crisp dark void, never washed-out dusk-blue)
+          float nightRibbon = exp(-abs(elev + 0.02) * 11.0);
+          vec3 nightAirglow = vec3(0.004, 0.008, 0.022) + (uHor * 0.055 + vec3(0.012, 0.022, 0.052)) * nightRibbon;
 
-          vec3 colOut = mix(nightAirglow, daySky, smoothstep(0.05, 0.92, uDay)) + sunsetCol * 0.9;
+          vec3 colOut = mix(nightAirglow, daySky, smoothstep(0.06, 0.90, uDay)) + twilightCol;
 
-          // Alpha: lush opaque sky during day (veiling faint stars), fading to crystal-clear transparent void at night!
+          // Alpha: lush opaque sky during day, luminous twilight glow at terminator,
+          // dropping cleanly to crystal-clear transparent midnight void at night!
           float dayAlpha = mix(0.95, 0.78, h);
-          float nightAlpha = mix(0.16, 0.015, h);
-          float alpha = mix(nightAlpha, dayAlpha, smoothstep(0.04, 0.88, uDay));
-          alpha = clamp(alpha + twilight * 0.45, 0.0, 0.97);
+          float nightAlpha = mix(0.085, 0.0, smoothstep(-0.04, 0.26, elev));
+          float alpha = mix(nightAlpha, dayAlpha, smoothstep(0.04, 0.86, uDay));
+          alpha = clamp(alpha + termBand * (horMask * 0.52 + domeMask * 0.22), 0.0, 0.97);
 
           gl_FragColor = vec4(colOut, alpha);
           #include <tonemapping_fragment>
@@ -889,13 +956,36 @@ export class PlanetSurfaceScene {
     sky.renderOrder = -10;
     this.scene.add(this.celestialGroup, sky);
 
-    this.hemiLight = new T.HemisphereLight(0xd4ebff, 0x3b3348, 1.15);
-    this.sunLight = new T.DirectionalLight(0xfff3d4, 2.3);
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
-    // Soft cool moonlight / starlight fill on the night side so landmarks & wildlife stay readable
-    this.nightFill = new T.DirectionalLight(0x6088d8, 0.42);
-    this.nightFill.position.copy(this.sunDir).multiplyScalar(-220);
-    this.scene.add(this.hemiLight, this.sunLight, this.nightFill, this.worldGroup);
+    this.hemiLight = new T.HemisphereLight(0xd4ebff, 0x3b3348, 1.08);
+    this.sunLight = new T.DirectionalLight(0xfff3d4, 2.45);
+    this.sunLight.position.copy(this.sunDir).multiplyScalar(85);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.left = -36;
+    this.sunLight.shadow.camera.right = 36;
+    this.sunLight.shadow.camera.top = 36;
+    this.sunLight.shadow.camera.bottom = -36;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 175;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.06;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+
+    // Cool cosmic moon/starlight rim-fill on the night side (oriented dynamically above local horizon)
+    this.nightFill = new T.DirectionalLight(0x6e98eb, 0.45);
+    this.nightFill.position.copy(this.sunDir).multiplyScalar(-120);
+    // Subtle camera-side cool fill scaled gently on night side so forms never flatten to black silhouettes
+    this.camRimLight = new T.DirectionalLight(0x88b8ff, 0.14);
+    this.scene.add(
+      this.hemiLight,
+      this.sunLight,
+      this.sunLight.target,
+      this.nightFill,
+      this.nightFill.target,
+      this.camRimLight,
+      this.camRimLight.target,
+      this.worldGroup,
+    );
 
     // Battle VFX pools (dedicated to Surface Scene)
     this.beams = new T.InstancedMesh(
@@ -944,6 +1034,86 @@ export class PlanetSurfaceScene {
     return new T.CanvasTexture(c);
   }
 
+  /**
+   * Bake a lightweight sky-matched procedural PMREM environment map for metallic buildings,
+   * orbital structures, and trooper armor so they reflect real biome sky, ground bounce & sun highlights.
+   */
+  updateEnvironment(
+    renderer: T.WebGLRenderer,
+    pal: { skyTop: number; skyHorizon: number; ground: number },
+    sysColor: number,
+  ): void {
+    this.envBaking = true;
+    const prevRT = renderer.getRenderTarget();
+    const prevShadow = renderer.shadowMap.enabled;
+    const prevTone = renderer.toneMapping;
+    const prevExposure = renderer.toneMappingExposure;
+
+    const envScene = new T.Scene();
+    const envGeo = new T.SphereGeometry(12, 24, 16);
+    const envMat = new T.ShaderMaterial({
+      side: T.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTop: { value: new T.Color(pal.skyTop) },
+        uHor: { value: new T.Color(pal.skyHorizon) },
+        uGround: { value: new T.Color(pal.ground) },
+        uSunCol: { value: new T.Color(sysColor) },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform vec3 uTop, uHor, uGround, uSunCol;
+        void main() {
+          vec3 d = normalize(vDir);
+          float y = d.y;
+          vec3 skyHem = mix(uHor * 1.05, uTop * 1.18, smoothstep(0.0, 0.72, max(0.0, y)));
+          vec3 gndHem = mix(uHor * 0.58, uGround * 0.56 + vec3(0.04, 0.05, 0.08), smoothstep(0.0, 0.65, max(0.0, -y)));
+          vec3 c = y >= 0.0 ? skyHem : gndHem;
+          // Soft luminous horizon scattering belt
+          c += uHor * exp(-abs(y) * 8.5) * 0.24;
+          // Bright HDR solar specular disc + atmospheric corona
+          vec3 sunP = normalize(vec3(0.55, 0.56, 0.62));
+          float sd = max(0.0, dot(d, sunP));
+          c += uSunCol * (smoothstep(0.972, 0.996, sd) * 5.2 + pow(sd, 14.0) * 1.45 + pow(sd, 3.0) * 0.26);
+          // Cool opposite-hemisphere cosmic rim fill so metals glint from every viewing angle
+          vec3 rimP = normalize(vec3(-0.62, 0.34, -0.71));
+          float rd = max(0.0, dot(d, rimP));
+          c += vec3(0.38, 0.58, 0.96) * (pow(rd, 8.0) * 0.52 + pow(rd, 2.0) * 0.14);
+          gl_FragColor = vec4(c, 1.0);
+        }
+      `,
+    });
+    envScene.add(new T.Mesh(envGeo, envMat));
+
+    let pmrem: T.PMREMGenerator | null = null;
+    try {
+      renderer.shadowMap.enabled = false;
+      renderer.toneMapping = T.NoToneMapping;
+      pmrem = new T.PMREMGenerator(renderer);
+      const nextRT = pmrem.fromScene(envScene, 0.04, 0.1, 50, { size: 128 });
+      if (this.envRT) this.envRT.dispose();
+      this.envRT = nextRT;
+      this.scene.environment = nextRT.texture;
+    } finally {
+      if (pmrem) pmrem.dispose();
+      envGeo.dispose();
+      envMat.dispose();
+      renderer.toneMapping = prevTone;
+      renderer.toneMappingExposure = prevExposure;
+      renderer.shadowMap.enabled = prevShadow;
+      renderer.setRenderTarget(prevRT);
+      this.envBaking = false;
+    }
+  }
+
   private clearWorld(): void {
     this.worldGroup.clear();
     this.celestialGroup.clear();
@@ -959,6 +1129,8 @@ export class PlanetSurfaceScene {
     this.sparkList = [];
     this.faunaProfile = null;
     this.citadelRadar = null;
+    this.citadelBeaconMat = null;
+    this.citadelBeaconGlow = null;
     this.extractorGroup = null;
     this.extractorUpgradeMesh = null;
     this.extractorMat = null;
@@ -966,6 +1138,13 @@ export class PlanetSurfaceScene {
     this.shieldBeamMat = null;
     this.warpGateGroup = null;
     this.warpVortexMat = null;
+    this.troopVisors = null;
+    this.troopMat = null;
+    this.wildMat = null;
+    this.flyerMat = null;
+    this.seaMat = null;
+    this.seaShaderUniforms = null;
+    this.seaIsLava = false;
   }
 
   private keepGeo<G extends T.BufferGeometry>(g: G): G {
@@ -1087,6 +1266,7 @@ export class PlanetSurfaceScene {
         transparent: true,
         blending: T.AdditiveBlending,
         depthWrite: false,
+        fog: false,
         uniforms: {
           uTex: { value: this.glowTex },
           uBhDirs: { value: bhSkyDirs },
@@ -1176,6 +1356,7 @@ export class PlanetSurfaceScene {
             opacity: 0.11 + (1 - t) * 0.08,
             blending: T.AdditiveBlending,
             depthWrite: false,
+            fog: false,
           }),
         );
         const sp = new T.Sprite(spMat);
@@ -1198,6 +1379,7 @@ export class PlanetSurfaceScene {
           opacity: 0.28,
           blending: T.AdditiveBlending,
           depthWrite: false,
+          fog: false,
         }),
       );
       const bulgeSp = new T.Sprite(bulgeMat);
@@ -1230,6 +1412,7 @@ export class PlanetSurfaceScene {
               opacity: 1,
               depthWrite: false,
               toneMapped: false,
+              fog: false,
             }),
           ),
         );
@@ -1245,6 +1428,7 @@ export class PlanetSurfaceScene {
               opacity: 0.92,
               blending: T.AdditiveBlending,
               depthWrite: false,
+              fog: false,
             }),
           ),
         );
@@ -1261,6 +1445,7 @@ export class PlanetSurfaceScene {
               opacity: 0.56,
               blending: T.AdditiveBlending,
               depthWrite: false,
+              fog: false,
             }),
           ),
         );
@@ -1284,6 +1469,7 @@ export class PlanetSurfaceScene {
               opacity: 1,
               depthWrite: false,
               toneMapped: false,
+              fog: false,
             }),
           ),
         );
@@ -1299,6 +1485,7 @@ export class PlanetSurfaceScene {
               opacity: 0.88,
               blending: T.AdditiveBlending,
               depthWrite: false,
+              fog: false,
             }),
           ),
         );
@@ -1335,6 +1522,7 @@ export class PlanetSurfaceScene {
         new T.ShaderMaterial({
           transparent: true,
           depthWrite: false,
+          fog: false,
           uniforms: {
             uSunDir: { value: this.baseSunDir.clone() },
             uColA: { value: new T.Color(pal.low) },
@@ -1383,6 +1571,7 @@ export class PlanetSurfaceScene {
               opacity: 0.48,
               side: T.DoubleSide,
               depthWrite: false,
+              fog: false,
             }),
           ),
         );
@@ -1402,7 +1591,9 @@ export class PlanetSurfaceScene {
       // Pitch-black Event Horizon sphere (eclipses spiral galaxy stars behind it!)
       const horizon = new T.Mesh(
         this.keepGeo(new T.SphereGeometry(angR, 24, 16)),
-        this.keepMat(new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1, depthWrite: false })),
+        this.keepMat(
+          new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 1, depthWrite: false, fog: false }),
+        ),
       );
       horizon.renderOrder = -16;
       bhGrp.add(horizon);
@@ -1414,6 +1605,7 @@ export class PlanetSurfaceScene {
           depthWrite: false,
           side: T.DoubleSide,
           blending: T.AdditiveBlending,
+          fog: false,
           uniforms: {
             uTime: { value: 0 },
             uInner: { value: angR * 1.15 },
@@ -1459,6 +1651,7 @@ export class PlanetSurfaceScene {
           transparent: true,
           depthWrite: false,
           side: T.DoubleSide,
+          fog: false,
           uniforms: {
             uTime: { value: 0 },
             uSupermassive: { value: bh.isSupermassive ? 1.0 : 0.0 },
@@ -1543,6 +1736,7 @@ export class PlanetSurfaceScene {
             opacity: bh.isSupermassive ? 0.38 : 0.28,
             blending: T.AdditiveBlending,
             depthWrite: false,
+            fog: false,
           }),
         ),
       );
@@ -1619,11 +1813,23 @@ export class PlanetSurfaceScene {
     const pal = BIOMES[bp.biome].palette;
     const rr = rng(bp.seed + 777);
 
+    // Queue sky-matched procedural PMREM environment bake for metallic structures & armor
+    this.pendingEnvPal = pal;
+    this.pendingSysColor = sys.color;
+    this.envDirty = true;
+    this.baseSunColor.setHex(sys.color);
+    this.biomeSkyHor.setHex(pal.skyHorizon);
+    this.biomeGround.setHex(pal.ground);
+
     // Update sky & sunlight to match the planet's biome & parent Sun spectral class
+    const initSunDot = this.walkNormal.dot(this.sunDir);
+    this.dayFactor = T.MathUtils.smoothstep(initSunDot, -0.24, 0.30);
     this.skyMat.uniforms.uTop.value.setHex(pal.skyTop);
     this.skyMat.uniforms.uHor.value.setHex(pal.skyHorizon);
     this.skyMat.uniforms.uSunCol.value.setHex(sys.color);
     this.skyMat.uniforms.uSunDir.value.copy(this.sunDir);
+    this.skyMat.uniforms.uSunElev.value = initSunDot;
+    this.skyMat.uniforms.uDay.value = this.dayFactor;
     this.sunLight.color.setHex(sys.color);
 
     // 1. High-detail sculpted 3D globe terrain (48-unit radius)
@@ -1664,23 +1870,105 @@ export class PlanetSurfaceScene {
         flatShading: true,
       }),
     );
-    this.worldGroup.add(new T.Mesh(geo, groundMat));
+    const groundMesh = new T.Mesh(geo, groundMat);
+    groundMesh.receiveShadow = true;
+    this.worldGroup.add(groundMesh);
 
-    // 2. Ocean / Lava sea shell
-    const seaGeo = this.keepGeo(new T.IcosahedronGeometry(SURFACE_R * 0.996, 12));
+    // 2. Animated Shimmering Ocean / Pulsing Molten Lava Sea shell
+    const isLava = bp.biome === 1;
+    this.seaIsLava = isLava;
+    const seaGeo = this.keepGeo(new T.IcosahedronGeometry(SURFACE_R * 0.996, 16));
+    const seaUniforms = { uTime: { value: 0 } };
+    this.seaShaderUniforms = seaUniforms;
     const seaMat = this.keepMat(
       new T.MeshStandardMaterial({
         color: pal.water,
-        emissive: bp.biome === 1 ? 0xb82e00 : 0x000000,
-        emissiveIntensity: bp.biome === 1 ? 0.7 : 0,
-        roughness: bp.biome === 1 ? 0.35 : 0.16,
-        metalness: 0.2,
-        transparent: bp.biome !== 1,
-        opacity: bp.biome === 1 ? 1 : 0.85,
-        flatShading: true,
+        emissive: isLava ? 0xd93800 : 0x000000,
+        emissiveIntensity: isLava ? 0.85 : 0,
+        roughness: isLava ? 0.34 : 0.12,
+        metalness: isLava ? 0.14 : 0.28,
+        transparent: !isLava,
+        opacity: isLava ? 1 : 0.86,
+        flatShading: false,
       }),
     );
-    this.worldGroup.add(new T.Mesh(seaGeo, seaMat));
+    seaMat.customProgramCacheKey = () => (isLava ? 'surface-lava-sea-v1' : 'surface-water-sea-v1');
+    seaMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = seaUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uTime;
+          varying vec3 vSeaDir;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vSeaDir = normalize(position);
+          float swell = sin(vSeaDir.x * 16.0 + uTime * ${isLava ? '0.65' : '1.45'})
+                      * cos(vSeaDir.z * 17.5 - uTime * ${isLava ? '0.52' : '1.18'}) * ${isLava ? '0.045' : '0.075'}
+                      + sin(vSeaDir.y * 21.0 + uTime * ${isLava ? '0.78' : '1.85'}) * ${isLava ? '0.03' : '0.045'};
+          transformed += vSeaDir * swell;`,
+        );
+
+      if (isLava) {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uTime;
+            varying vec3 vSeaDir;`,
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            vec3 lp = vSeaDir * 13.5;
+            float lf1 = sin(lp.x + sin(lp.z * 0.82 + uTime * 0.34) * 1.4 + uTime * 0.22)
+                      * cos(lp.y * 1.12 - sin(lp.x * 0.74 - uTime * 0.28) * 1.25);
+            float lf2 = sin(lp.z * 1.65 - lp.y * 1.28 + uTime * 0.40)
+                      * cos(lp.x * 1.48 + lp.y * 0.92 - uTime * 0.26);
+            float lRidge = 1.0 - abs(lf1 * 0.65 + lf2 * 0.35);
+            float lVein = pow(clamp(lRidge, 0.0, 1.0), 4.0);
+            float lCore = pow(clamp(lRidge, 0.0, 1.0), 9.5);
+            diffuseColor.rgb *= mix(0.32, 1.05, lVein);
+            totalEmissiveRadiance = totalEmissiveRadiance * mix(0.22, 1.68, lVein)
+                                  + vec3(1.0, 0.78, 0.24) * lCore * 0.82;`,
+          );
+      } else {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uTime;
+            varying vec3 vSeaDir;`,
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+            vec3 wp = vSeaDir * 24.0;
+            float w1 = sin(wp.x * 1.15 + uTime * 1.65) * cos(wp.z * 1.32 - uTime * 1.25);
+            float w2 = sin(wp.y * 1.55 - wp.x * 0.85 + uTime * 2.05) * cos(wp.z * 1.1 + uTime * 1.4);
+            float wRipple = w1 * 0.55 + w2 * 0.45;
+            roughnessFactor = clamp(roughnessFactor + wRipple * 0.055, 0.06, 0.22);
+            diffuseColor.rgb += vec3(0.05, 0.11, 0.16) * max(0.0, wRipple);`,
+          )
+          .replace(
+            '#include <normal_fragment_maps>',
+            `#include <normal_fragment_maps>
+            vec3 wGrad = vec3(
+              cos(wp.x * 1.15 + uTime * 1.65) * sin(wp.z * 1.32 - uTime * 1.25),
+              cos(wp.y * 1.55 + uTime * 2.05) * 0.85,
+              sin(wp.x * 1.15 - uTime * 1.45) * cos(wp.z * 1.32 + uTime * 1.25)
+            ) * 0.075;
+            normal = normalize(normal + (viewMatrix * vec4(wGrad, 0.0)).xyz);`,
+          );
+      }
+    };
+    this.seaMat = seaMat;
+    const seaMesh = new T.Mesh(seaGeo, seaMat);
+    seaMesh.receiveShadow = true;
+    this.worldGroup.add(seaMesh);
 
     // 3. Biome Flora / Crystal / Monolith Landmarks scattered across land continents
     const propGeo = this.keepGeo(
@@ -1703,6 +1991,8 @@ export class PlanetSurfaceScene {
     );
     const propCount = 220;
     const props = new T.InstancedMesh(propGeo, propMat, propCount);
+    props.castShadow = true;
+    props.receiveShadow = true;
     let placed = 0;
     for (let i = 0; i < propCount * 4 && placed < propCount; i++) {
       const th = rr() * Math.PI * 2;
@@ -1724,12 +2014,12 @@ export class PlanetSurfaceScene {
     props.instanceMatrix.needsUpdate = true;
     this.worldGroup.add(props);
 
-    // Shared building vertex-colored standard material (crisp in day, subtly glowing on night side)
+    // Shared building vertex-colored standard material (metallic PMREM reflections + crisp shadows)
     const bldgMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        metalness: 0.42,
-        roughness: 0.36,
+        metalness: 0.48,
+        roughness: 0.32,
         emissive: pal.atmo,
         emissiveIntensity: 0.22,
         flatShading: true,
@@ -1743,26 +2033,102 @@ export class PlanetSurfaceScene {
       this.worldGroup.add(obj);
     };
 
-    // 4. Command Citadel at the North Pole (octagonal deck, ribbed geodesic dome, bridge tower, rotating radar dish)
+    // 4. Command Citadel at the North Pole (octagonal deck, ribbed geodesic dome, bridge tower, rotating radar dish + guidance beacon)
     const citadel = new T.Group();
     const citadelMesh = new T.Mesh(this.keepGeo(buildCommandCitadelGeo(pal.atmo, pal.gem)), bldgMat);
+    citadelMesh.castShadow = true;
+    citadelMesh.receiveShadow = true;
     citadel.add(citadelMesh);
     this.citadelRadar = new T.Group();
-    this.citadelRadar.add(new T.Mesh(this.keepGeo(buildRadarDishGeo(pal.gem)), bldgMat));
+    const radarMesh = new T.Mesh(this.keepGeo(buildRadarDishGeo(pal.gem)), bldgMat);
+    radarMesh.castShadow = true;
+    radarMesh.receiveShadow = true;
+    this.citadelRadar.add(radarMesh);
     this.citadelRadar.position.set(3.5, 5.6, 0);
     citadel.add(this.citadelRadar);
+
+    // Subtle vertical golden/cyan colony guidance beacon rising gently above the Command Citadel spire
+    this.citadelBeaconMat = this.keepMat(
+      new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: T.AdditiveBlending,
+        side: T.DoubleSide,
+        fog: false,
+        uniforms: {
+          uTime: { value: 0 },
+          uColA: { value: new T.Color(0xffd670) },
+          uColB: { value: new T.Color(pal.atmo).lerp(new T.Color(0x5ce6ff), 0.55) },
+          uIntensity: { value: 0.38 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vNormalV = normalize(normalMatrix * normal);
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vViewDir = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalV;
+          varying vec3 vViewDir;
+          uniform float uTime, uIntensity;
+          uniform vec3 uColA, uColB;
+          void main() {
+            float baseIn = smoothstep(0.0, 0.08, vUv.y);
+            float topOut = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 2.15);
+            float fresnel = pow(abs(dot(normalize(vNormalV), normalize(vViewDir))), 1.45);
+            float pulse = 0.78 + 0.22 * sin(vUv.y * 9.0 - uTime * 2.2);
+            vec3 colMix = mix(uColA, uColB, smoothstep(0.04, 0.72, vUv.y));
+            float alpha = baseIn * topOut * fresnel * pulse * uIntensity;
+            gl_FragColor = vec4(colMix * (1.15 + 0.35 * (1.0 - vUv.y)), alpha);
+          }
+        `,
+      }),
+    );
+    const citadelBeacon = new T.Mesh(
+      this.keepGeo(new T.CylinderGeometry(0.18, 1.32, 48, 14, 1, true).translate(0, 8.2 + 24, 0)),
+      this.citadelBeaconMat,
+    );
+    citadel.add(citadelBeacon);
+    this.citadelBeaconGlow = new T.Sprite(
+      this.keepMat(
+        new T.SpriteMaterial({
+          map: this.glowTex,
+          color: 0xffe49e,
+          transparent: true,
+          opacity: 0.62,
+          blending: T.AdditiveBlending,
+          depthWrite: false,
+          fog: false,
+        }),
+      ),
+    );
+    this.citadelBeaconGlow.position.set(0, 8.45, 0);
+    this.citadelBeaconGlow.scale.setScalar(3.4);
+    citadel.add(this.citadelBeaconGlow);
+
     placeOnSurface(citadel, new T.Vector3(0, 1, 0), -0.2);
     this.pois.push({ label: 'Command Citadel', dir: new T.Vector3(0, 1, 0), height: SURFACE_R + 9.2 });
 
     // 5a. Starport Landing Bay (day/mid hemisphere — always active)
     const starportDir = new T.Vector3(0.42, 0.56, 0.71).normalize();
     const starport = new T.Mesh(this.keepGeo(buildStarportGeo(pal.atmo)), bldgMat);
+    starport.castShadow = true;
+    starport.receiveShadow = true;
     placeOnSurface(starport, starportDir, -0.15);
     this.pois.push({ label: 'Starport Landing Bay', dir: starportDir, height: SURFACE_R + 5.4 });
 
     // 5b. Nightside Observatory (night/southern hemisphere — domed observatory + angled telescope barrel)
     const obsDir = new T.Vector3(0.16, -0.45, -0.88).normalize();
     const observatory = new T.Mesh(this.keepGeo(buildObservatoryGeo(pal.atmo, pal.gem)), bldgMat);
+    observatory.castShadow = true;
+    observatory.receiveShadow = true;
     placeOnSurface(observatory, obsDir, -0.15);
     this.pois.push({ label: 'Nightside Observatory', dir: obsDir, height: SURFACE_R + 6.4 });
 
@@ -1770,16 +2136,21 @@ export class PlanetSurfaceScene {
     this.extractorMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        metalness: 0.48,
-        roughness: 0.32,
+        metalness: 0.52,
+        roughness: 0.3,
         emissive: pal.gem,
         emissiveIntensity: 0.28,
         flatShading: true,
       }),
     );
     this.extractorGroup = new T.Group();
-    this.extractorGroup.add(new T.Mesh(this.keepGeo(buildExtractorBaseGeo(pal.gem)), this.extractorMat));
+    const extractorBaseMesh = new T.Mesh(this.keepGeo(buildExtractorBaseGeo(pal.gem)), this.extractorMat);
+    extractorBaseMesh.castShadow = true;
+    extractorBaseMesh.receiveShadow = true;
+    this.extractorGroup.add(extractorBaseMesh);
     this.extractorUpgradeMesh = new T.Mesh(this.keepGeo(buildExtractorUpgradeGeo(pal.gem)), this.extractorMat);
+    this.extractorUpgradeMesh.castShadow = true;
+    this.extractorUpgradeMesh.receiveShadow = true;
     this.extractorUpgradeMesh.visible = false;
     this.extractorGroup.add(this.extractorUpgradeMesh);
     this.extractorGroup.visible = false;
@@ -1787,7 +2158,10 @@ export class PlanetSurfaceScene {
 
     // 5d. Aegis Shield Generator Bastion (ps.shield >= 1; hexagonal fortress + 3 angled energy-emitter beams)
     this.shieldBastionGroup = new T.Group();
-    this.shieldBastionGroup.add(new T.Mesh(this.keepGeo(buildShieldBastionGeo(pal.atmo)), bldgMat));
+    const shieldBastionMesh = new T.Mesh(this.keepGeo(buildShieldBastionGeo(pal.atmo)), bldgMat);
+    shieldBastionMesh.castShadow = true;
+    shieldBastionMesh.receiveShadow = true;
+    this.shieldBastionGroup.add(shieldBastionMesh);
     this.shieldBeamMat = this.keepMat(
       new T.MeshBasicMaterial({
         color: 0x67e8f9,
@@ -1810,7 +2184,10 @@ export class PlanetSurfaceScene {
 
     // 5e. Warp Gate Megastructure (ps.warpGate >= 1; twin monolithic arches + swirling cyan vortex + vertical beam)
     this.warpGateGroup = new T.Group();
-    this.warpGateGroup.add(new T.Mesh(this.keepGeo(buildWarpGateArchGeo()), bldgMat));
+    const warpGateArchMesh = new T.Mesh(this.keepGeo(buildWarpGateArchGeo()), bldgMat);
+    warpGateArchMesh.castShadow = true;
+    warpGateArchMesh.receiveShadow = true;
+    this.warpGateGroup.add(warpGateArchMesh);
     this.warpVortexMat = this.keepMat(
       new T.ShaderMaterial({
         transparent: true,
@@ -1931,40 +2308,50 @@ export class PlanetSurfaceScene {
     this.shipyardRing.visible = false;
     this.worldGroup.add(this.shipyardRing);
 
-    // 8. Articulated Space Troopers (Body + Left Leg + Right Leg)
+    // 8. Articulated Space Troopers (Body + Left Leg + Right Leg + Emissive Visor/Rifle Accents)
     const troopMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.42,
-        metalness: 0.22,
-        emissive: 0x0f172a,
-        emissiveIntensity: 0.25,
+        roughness: 0.34,
+        metalness: 0.38,
+        emissive: 0x1e3a5f,
+        emissiveIntensity: 0.22,
       }),
     );
+    this.troopMat = troopMat;
     const tBodyGeo = this.keepGeo(buildTrooperBodyGeo());
     const tLegGeo = this.keepGeo(buildTrooperLegGeo());
+    const tAccentGeo = this.keepGeo(buildTrooperAccentsGeo());
+    const tAccentMat = this.keepMat(new T.MeshBasicMaterial({ vertexColors: true }));
     this.troopBodies = new T.InstancedMesh(tBodyGeo, troopMat, 28);
     this.troopLegsL = new T.InstancedMesh(tLegGeo, troopMat, 28);
     this.troopLegsR = new T.InstancedMesh(tLegGeo, troopMat, 28);
+    this.troopVisors = new T.InstancedMesh(tAccentGeo, tAccentMat, 28);
     for (const im of [this.troopBodies, this.troopLegsL, this.troopLegsR]) {
       im.frustumCulled = false;
+      im.castShadow = true;
+      im.receiveShadow = true;
       im.setColorAt(0, col.setHex(0x38bdf8));
       this.worldGroup.add(im);
     }
+    this.troopVisors.frustumCulled = false;
+    this.worldGroup.add(this.troopVisors);
 
     // 9. Per-Planet Non-Insect Vertebrate & Alien Wildlife (deterministic traits per `bp.seed`!)
     const fauna = getPlanetFaunaProfile(bp);
     this.faunaProfile = fauna;
 
+    this.wildBaseEmissive = bp.biome === 3 ? 0.26 : bp.biome === 0 ? 0.14 : 0.18;
     const wildMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.45,
-        metalness: bp.biome === 4 ? 0.35 : 0.08,
-        emissive: bp.biome === 3 || bp.biome === 4 ? fauna.glow : pal.gem,
-        emissiveIntensity: bp.biome === 3 ? 0.24 : 0.12,
+        roughness: 0.42,
+        metalness: bp.biome === 4 ? 0.38 : 0.1,
+        emissive: bp.biome === 0 ? pal.atmo : bp.biome === 3 || bp.biome === 4 ? fauna.glow : pal.gem,
+        emissiveIntensity: this.wildBaseEmissive,
       }),
     );
+    this.wildMat = wildMat;
     const wBodyGeo = this.keepGeo(buildWildlifeBodyGeo(bp.biome, fauna));
     const wLegAGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, fauna, 0));
     const wLegBGeo = this.keepGeo(buildWildlifeLegsGeo(bp.biome, fauna, 1));
@@ -1974,6 +2361,8 @@ export class PlanetSurfaceScene {
     this.wildLegsB = new T.InstancedMesh(wLegBGeo, wildMat, wildCount);
     for (const im of [this.wildBodies, this.wildLegsA, this.wildLegsB]) {
       im.frustumCulled = false;
+      im.castShadow = true;
+      im.receiveShadow = true;
       this.worldGroup.add(im);
     }
     for (let i = 0; i < wildCount; i++) {
@@ -1989,16 +2378,19 @@ export class PlanetSurfaceScene {
     }
 
     // Per-Planet Sky Fauna (Eagles, Wyverns, Sky-Mantas, Sky-Whales, Solar Phoenixes)
+    this.flyerBaseEmissive = bp.biome === 0 ? 0.16 : 0.32;
     const flyerMat = this.keepMat(
       new T.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.36,
+        roughness: 0.34,
+        metalness: bp.biome === 4 ? 0.28 : 0.08,
         transparent: bp.biome === 3,
         opacity: bp.biome === 3 ? 0.86 : 1.0,
         emissive: bp.biome === 2 || bp.biome === 3 || bp.biome === 4 ? fauna.flyerWing : pal.atmo,
-        emissiveIntensity: bp.biome === 0 ? 0.14 : 0.32,
+        emissiveIntensity: this.flyerBaseEmissive,
       }),
     );
+    this.flyerMat = flyerMat;
     const fBodyGeo = this.keepGeo(buildFlyerBodyGeo(bp.biome, fauna));
     const fWingLGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, fauna, -1));
     const fWingRGeo = this.keepGeo(buildFlyerWingGeo(bp.biome, fauna, 1));
@@ -2008,6 +2400,8 @@ export class PlanetSurfaceScene {
     this.flyerWingsR = new T.InstancedMesh(fWingRGeo, flyerMat, flyerCount);
     for (const im of [this.flyerBodies, this.flyerWingsL, this.flyerWingsR]) {
       im.frustumCulled = false;
+      im.castShadow = true;
+      im.receiveShadow = true;
       this.worldGroup.add(im);
     }
     for (let i = 0; i < flyerCount; i++) {
@@ -2082,18 +2476,49 @@ export class PlanetSurfaceScene {
     // Continuous per-planet axial rotation: Sun, sibling planets, Black Holes & 4-arm Spiral Galaxy revolve in lockstep
     this.rotAngle += this.rotSpeed * dt;
     this.sunDir.copy(this.baseSunDir).applyAxisAngle(upY, -this.rotAngle).normalize();
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(280);
-    this.nightFill.position.copy(this.sunDir).multiplyScalar(-220);
     this.skyMat.uniforms.uSunDir.value.copy(this.sunDir);
     this.celestialGroup.rotation.y = -this.rotAngle;
 
     // Real spherical Day / Twilight / Night lighting based on where you are relative to the live rotated Sun!
     const sunDot = this.walkNormal.dot(this.sunDir);
     this.dayFactor = T.MathUtils.smoothstep(sunDot, -0.24, 0.30);
+    const nightFactor = 1 - this.dayFactor;
+    const twilightGlow = Math.exp(-Math.pow((sunDot - 0.04) / 0.22, 2));
+
     this.skyMat.uniforms.uLocalUp.value.copy(this.walkNormal);
+    this.skyMat.uniforms.uSunElev.value = sunDot;
     this.skyMat.uniforms.uDay.value = this.dayFactor;
-    this.hemiLight.intensity = 0.28 + this.dayFactor * 0.92;
-    this.sunLight.intensity = 0.45 + this.dayFactor * 1.95;
+
+    // Smooth day -> golden-amber twilight -> cosmic midnight light & PMREM modulation
+    this.sunLight.color.copy(this.baseSunColor).lerp(this.sunsetTintColor, twilightGlow * 0.58);
+    this.sunLight.intensity = T.MathUtils.smoothstep(sunDot, -0.12, 0.25) * 2.45;
+    this.sunLight.castShadow = sunDot > -0.1;
+
+    this.hemiLight.color.copy(this.nightHemiSky).lerp(this.biomeSkyHor, this.dayFactor);
+    this.hemiLight.groundColor.copy(this.nightHemiGround).lerp(this.biomeGround, this.dayFactor * 0.72);
+    this.hemiLight.intensity = 0.36 + this.dayFactor * 0.72;
+    this.scene.environmentIntensity = 0.55 + this.dayFactor * 0.5;
+
+    // Animate ocean wave shimmer & pulsing molten volcanic lava veins ([0.65 .. 1.05])
+    if (this.seaShaderUniforms) this.seaShaderUniforms.uTime.value = this.time;
+    if (this.seaIsLava && this.seaMat) {
+      this.seaMat.emissiveIntensity = 0.85 + Math.sin(this.time * 1.8) * 0.2;
+    }
+
+    // Animate Command Citadel colony guidance beacon glow (subtly stronger on twilight/night side)
+    if (this.citadelBeaconMat) {
+      this.citadelBeaconMat.uniforms.uTime.value = this.time;
+      this.citadelBeaconMat.uniforms.uIntensity.value = 0.32 + nightFactor * 0.16;
+    }
+    if (this.citadelBeaconGlow) {
+      const gp = 3.2 + Math.sin(this.time * 2.4) * 0.35;
+      this.citadelBeaconGlow.scale.setScalar(gp);
+    }
+
+    // Subtle night-side accent readability boost on Troopers & Wildlife (never flat black silhouettes)
+    if (this.troopMat) this.troopMat.emissiveIntensity = 0.2 + nightFactor * 0.16;
+    if (this.wildMat) this.wildMat.emissiveIntensity = this.wildBaseEmissive + nightFactor * 0.16;
+    if (this.flyerMat) this.flyerMat.emissiveIntensity = this.flyerBaseEmissive + nightFactor * 0.14;
 
     // Update planetary & orbital structures to match planet's live on-chain state
     const fHex = FACTIONS[ps.faction].hex;
@@ -2147,6 +2572,7 @@ export class PlanetSurfaceScene {
     this.troopBodies.count = troopCount;
     this.troopLegsL.count = troopCount;
     this.troopLegsR.count = troopCount;
+    if (this.troopVisors) this.troopVisors.count = troopCount;
     const troopScale = 1.05;
     for (let i = 0; i < troopCount; i++) {
       const ring = i % 2 === 0 ? 0.56 : 0.34;
@@ -2166,7 +2592,7 @@ export class PlanetSurfaceScene {
       const stride = Math.sin(this.time * 7.5 + i * 1.7);
       const bob = Math.abs(stride) * 0.1;
 
-      // Body
+      // Body + glowing visor/rifle accents
       m4.compose(
         basePos.clone().addScaledVector(v1, bob),
         q4,
@@ -2174,6 +2600,7 @@ export class PlanetSurfaceScene {
       );
       this.troopBodies.setMatrixAt(i, m4);
       this.troopBodies.setColorAt(i, col.setHex(fHex));
+      if (this.troopVisors) this.troopVisors.setMatrixAt(i, m4);
 
       // Left leg (swings +stride)
       q4b.copy(q4).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), stride * 0.55));
@@ -2199,6 +2626,7 @@ export class PlanetSurfaceScene {
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
     }
+    if (this.troopVisors) this.troopVisors.instanceMatrix.needsUpdate = true;
 
     // Animate Per-Planet Non-Insect Ground Wildlife (quadruped diagonal trot / biped stride)
     const hipY = this.faunaProfile?.hipY ?? 0.82;
@@ -2308,6 +2736,45 @@ export class PlanetSurfaceScene {
     this.scene.getObjectByName('surface-sky')?.position.copy(this.cam.position);
     this.celestialGroup.position.copy(this.cam.position);
     for (const dm of this.bhDiskMats) dm.uniforms.uTime.value = this.time;
+
+    // Texel-snapped directional sun shadow frustum centered on the aerial camera's surface anchor
+    const camSurfaceAnchor = v5.copy(this.walkNormal).multiplyScalar(terrainR);
+    const refUp = Math.abs(this.sunDir.y) > 0.92 ? v7.set(1, 0, 0) : v7.set(0, 1, 0);
+    const lightRight = v8.crossVectors(refUp, this.sunDir).normalize();
+    const lightUp = v7.crossVectors(this.sunDir, lightRight).normalize();
+    const texelWorldSize = (36 * 2) / 1024;
+    const snapX = Math.round(camSurfaceAnchor.dot(lightRight) / texelWorldSize) * texelWorldSize;
+    const snapY = Math.round(camSurfaceAnchor.dot(lightUp) / texelWorldSize) * texelWorldSize;
+    const snapZ = camSurfaceAnchor.dot(this.sunDir);
+    const snappedAnchor = v6
+      .copy(lightRight)
+      .multiplyScalar(snapX)
+      .addScaledVector(lightUp, snapY)
+      .addScaledVector(this.sunDir, snapZ);
+
+    this.sunLight.target.position.copy(snappedAnchor);
+    this.sunLight.position.copy(snappedAnchor).addScaledVector(this.sunDir, 85);
+    this.sunLight.target.updateMatrixWorld();
+
+    // High cool cosmic moon/starlight rim-fill & subtle camera-side fill for night-side 3D readability
+    const nightDir = v6
+      .copy(this.walkNormal)
+      .multiplyScalar(0.68)
+      .addScaledVector(this.sunDir, -0.52)
+      .addScaledVector(moveRight, -0.38)
+      .normalize();
+    this.nightFill.target.position.copy(camSurfaceAnchor);
+    this.nightFill.position.copy(camSurfaceAnchor).addScaledVector(nightDir, 120);
+    this.nightFill.intensity = 0.16 + nightFactor * 0.72;
+    this.nightFill.target.updateMatrixWorld();
+
+    this.camRimLight.target.position.copy(camSurfaceAnchor);
+    this.camRimLight.position
+      .copy(this.cam.position)
+      .addScaledVector(this.walkNormal, 22)
+      .addScaledVector(moveRight, 34);
+    this.camRimLight.intensity = 0.08 + nightFactor * 0.34;
+    this.camRimLight.target.updateMatrixWorld();
 
     // Live Orbital Battle VFX overhead & on the terrain whenever planet is contested or under revealed attack!
     // Unrevealed stealth fleets waiting at arriveLedger must NOT trigger bombardment beams / explosions.

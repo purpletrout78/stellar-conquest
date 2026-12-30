@@ -646,10 +646,21 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
   transform: translate(-50%, -108%) scale(1.06);
 }
+.f-tag.poi,
+.f-tag.troop,
+.f-tag.ship,
+.f-tag.wild {
+  pointer-events: none;
+  cursor: default;
+}
 .f-tag.poi { border-color: var(--gold); color: var(--gold); }
 .f-tag.troop { border-color: var(--mint); color: #bbf7d0; }
 .f-tag.ship { border-color: var(--cyan); color: #bae6fd; }
 .f-tag.wild { border-color: #f472b6; color: #fbcfe8; }
+.f-tag.stealth-ready {
+  border-color: #e9d5ff;
+  box-shadow: 0 0 11px rgba(192, 132, 252, 0.6);
+}
 
 #route-tip {
   position: fixed;
@@ -991,6 +1002,13 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
   text-align: left;
   transition: opacity 0.12s ease;
 }
+#global-tip[hidden],
+#global-tip:empty {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 
 /* Clean Cinematic Ship Bridge View (#hud.ship-cam) */
 #hud.ship-cam #tl,
@@ -999,6 +1017,8 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #hud.ship-cam #dock,
 #hud.ship-cam #nomad-bar,
 #hud.ship-cam #spectate-bar,
+#hud.ship-cam #surface-bar,
+#hud.ship-cam #route-tip,
 #hud.ship-cam #hint,
 #hud.ship-cam #labels {
   display: none !important;
@@ -1014,7 +1034,10 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #hud.surface-cam #dock,
 #hud.surface-cam #nomad-bar,
 #hud.surface-cam #spectate-bar,
-#hud.surface-cam #hint {
+#hud.surface-cam #ship-cam-bar,
+#hud.surface-cam #route-tip,
+#hud.surface-cam #hint,
+#hud.surface-cam #labels {
   display: none !important;
 }
 #hud.surface-cam #surface-bar {
@@ -1050,19 +1073,26 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); }
 #banner span { display: block; margin-top: 6px; font-size: 14.5px; color: #e6eeff; }
 
 #toast {
-  position: absolute;
+  position: fixed;
   left: 50%;
   bottom: 185px;
   transform: translateX(-50%);
-  background: rgba(11, 18, 46, 0.95);
+  background: rgba(11, 18, 46, 0.96);
   border: 1px solid var(--cyan);
   border-radius: 10px;
   padding: 7px 14px;
   font-size: 12.5px;
+  line-height: 1.38;
+  max-width: min(560px, 92vw);
+  white-space: normal;
+  text-align: center;
+  pointer-events: none;
   opacity: 0;
   transition: opacity 0.2s;
-  white-space: nowrap;
-  z-index: 20;
+  z-index: 250;
+}
+body:has(#menu.on) #toast {
+  bottom: 24px;
 }
 #toast.on { opacity: 1; }
 
